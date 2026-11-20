@@ -527,6 +527,11 @@ export async function runLoop(client, protocol, {
       catch(error){phaseFailure('world','世界Boss首战',error);}
       finally{rewards?.defer('worldBoss',rewards.now()+Math.ceil(getEveryMs()/1000));}
     }
+    // 货轮整点刷新：下次检查不晚于服务器整点，避免新船刷新窗口落在检查间隔里被错过。
+    function nextTreasureHourAt() {
+      const offset = client.serverClockOffsetMs || 0;
+      return Math.floor((Date.now() + offset) / 3600000) * 3600000 + 3600000 - offset;
+    }
     async function checkTreasure() {
       if (stop.aborted || !treasureAutomationEnabled(getSettings()) || Date.now() < treasureAt) return;
       const checkedFollowVersion=followVersion;
@@ -550,7 +555,7 @@ export async function runLoop(client, protocol, {
           },
         });
       } catch (error) { phaseFailure('world', '万吨巨轮检查', error); }
-      finally { rewards?.expect('万吨巨轮',rewards.now()+(getSettings()?.treasure?.checkEverySeconds??15));treasureAt = followVersion!==checkedFollowVersion?0:Date.now() + (getSettings()?.treasure?.checkEverySeconds ?? 15) * 1000; cityFuelCeiling = null; }
+      finally { rewards?.expect('万吨巨轮',rewards.now()+(getSettings()?.treasure?.checkEverySeconds??15));treasureAt = followVersion!==checkedFollowVersion?0:Math.min(Date.now() + (getSettings()?.treasure?.checkEverySeconds ?? 15) * 1000, nextTreasureHourAt()); cityFuelCeiling = null; }
     }
 
     async function checkCityWar() {
@@ -637,7 +642,7 @@ export async function runLoop(client, protocol, {
       // 活动有独立开关；先执行当天活动，普通任务随后重读状态并共用预算，避免沿用消费前的快照。
       await checkWeeklyActivity();
       await checkAppointments();
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (!isEnabled && enabled('tasks')) {
         try {
           const survey = await surveyTasks(client, protocol, { config, player });
@@ -647,7 +652,7 @@ export async function runLoop(client, protocol, {
           });
         } catch (error) { phaseFailure('tasks', '任务检查', error); }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       // 详细设置下付费点金由基地计划独立执行，普通日常的进度与重置时间只属于免费点金。
       const dailyKeys = settings ? { ...dailyActionKeys, 1006: ['freeGold'] } : dailyActionKeys;
       if (Object.values(dailyKeys).some(keys => keys.some(enabled))) {
@@ -692,7 +697,7 @@ export async function runLoop(client, protocol, {
           }
         } catch (error) { phaseFailure('dailies', '日常检查', error); }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if(isEnabled&&settings&&enabled('pirate')){
         try{await runPirateSweeps(client,config,player,{getSettings,ledger:usageLedger,enabled:()=>enabled('pirate'),scheduler:rewards,report:entry=>{summary.dailies.results.push(entry);if(!entry.skipped)summary.dailies.planned++;stepLog('dailies')({...entry,title:entry.label,taskKey:'pirate'});}});}
         catch(error){const entry={title:'海盗日常扫荡',taskKey:'pirate',ok:false,error:error.message};summary.dailies.results.push(entry);stepLog('dailies')(entry);}
@@ -702,7 +707,7 @@ export async function runLoop(client, protocol, {
         summary.tasks = { planned: results.length, results };
         try { await claimAfkAdNow(); } catch (error) { phaseFailure('tasks', '闯关挂机广告收益', error); }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (isEnabled && enabled('adShop')) {
         await observed(['adShop'],()=>claimAdShop(client, config, { ...adChannel, player, getSettings, enabled: () => enabled('adShop'),
           schedule: rewards, report(entry) {
@@ -735,7 +740,7 @@ export async function runLoop(client, protocol, {
             summary.dailies.results.push(entry); if (!entry.skipped) summary.dailies.planned++; stepLog('dailies')({ ...entry, category: '试炼' });
           } });
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (isEnabled && serviceEnabled('worldOnlineRewards')) {
         try {
           const entry = await claimWorldOnlineReward(client, config, player, { ledger: usageLedger, enabled: () => serviceActive('worldOnlineRewards'), scheduler: rewards });
@@ -747,7 +752,7 @@ export async function runLoop(client, protocol, {
       if (isEnabled) {
         const extraReport=entry=>{summary.tasks.results.push(entry);if(!entry.skipped)summary.tasks.planned++;logReward(entry,'免费领奖');};
         for(const [key,service] of [['vipDailyGift',claimVipDaily],['guildTitleReward',claimGuildTitleReward],['limitedFreeGifts',claimLimitedFree],['weekHeroStar',claimWeekHeroStar],['pirateRankRewards',(c,f,o)=>claimOpenRank(c,f,o,3)],['warRankRewards',(c,f,o)=>claimOpenRank(c,f,o,4)],['festivalActiveRewards',claimFestivalActive],['battleReportRewards',claimReportRewards],['leagueCollect',claimLeagueCollect],['leaguePassRewards',claimLeaguePass],['weekSupplyFree',claimWeekSupply],['worldBossRewards',claimWorldBossDamage],['comicDrama',claimComicDrama],['tournamentDailyGift',claimTournamentDaily]]) {
-          await checkFactoryDue({ checkpoint: true });
+          await checkFactoryDue({ checkpoint: true }); await checkTreasure();
           if (!settings && key === 'weekHeroStar') continue;
           if(serviceEnabled(key))try{let reports=0;await service(client,config,{player,getSettings,allLevels:active('vipDaily'),enabled:()=>serviceActive(key),ledger:usageLedger,scheduler:rewards,report:entry=>{reports++;extraReport({...entry,taskKey:key});}});if(!reports)extraReport({taskKey:key,label:automationTasks.find(t=>t.key===key).label,skipped:true,reason:'已检查，当前没有新增可执行的领取动作'});}catch(error){extraReport({taskKey:key,label:automationTasks.find(t=>t.key===key).label,ok:false,error:error.message});}
         }
@@ -755,7 +760,7 @@ export async function runLoop(client, protocol, {
           riverHelp:riverActivity, compassDaily:compassActivity, compassAdGift:compassActivity, compassSpin:compassActivity, compassReward:compassActivity,
           merchantTrade:merchantActivity, merchantRewards:merchantActivity, beautyVotes:beautyActivity, beautyGift:beautyActivity };
         for (const [key,service] of Object.entries(activityServices)) {
-          await checkFactoryDue({ checkpoint: true });
+          await checkFactoryDue({ checkpoint: true }); await checkTreasure();
           if (!settings && (key === 'compassSpin' || key === 'seasonChest')) continue;
           if (key === 'merchantTrade') { await checkMerchant(); continue; }
           if (!serviceEnabled(key)) continue;
@@ -780,7 +785,7 @@ export async function runLoop(client, protocol, {
         if(enabled('festivalSign')||serviceEnabled('festivalFreeGift'))try{await observed(['festivalSign','festivalFreeGift'],()=>claimLinkageFree(client,config,{player,enabled:serviceActive,ledger:usageLedger,report:extraReport}));}catch(error){phaseFailure('tasks','酆都免费奖励',error);}
         if(enabled('heroAdRecruit')||enabled('antiqueAdRecruit'))try{await observed(['heroAdRecruit','antiqueAdRecruit'],()=>recruitWithSkipAds(client,config,{...adChannel,player,getSettings,enabled,ledger:usageLedger,report:extraReport,scheduler:rewards}));}catch(error){phaseFailure('tasks','免广告招募',error);}
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (isEnabled && enabled('heroRecruitRewards')) {
         await serviceHeroRecruitRewards(client, config, { player, enabled, scheduler: rewards, report(entry) {
           summary.tasks.results.push(entry);
@@ -832,14 +837,14 @@ export async function runLoop(client, protocol, {
       }
       // 兼容原有联盟服务；巨轮只由世界分类中的详细配置控制。
       // 新版调度服务与这些入口共享同一个账号队列；只有显式开启旧开关时才执行，避免重复请求。
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (isEnabled && legacyEnabled('guildAidHelp')) {
         try { await serviceGuildAid(client, protocol, config, { player, getSettings, enabled: () => legacyActive('guildAidHelp'), scheduler: rewards, report: serviceReport('dailies', '联盟互助') }); }
         catch (error) { phaseFailure('dailies', '联盟互助检查', error); }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       await runChallengeRound(client, config, { ...challengeOptions, mode: 'progression', report: serviceReport('dailies', '推关与试炼') });
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (!getSettings()?.progression && isEnabled && legacyEnabled('stageAuto')) {
         try { await serviceStageAuto(client, config, { player, enabled: () => legacyActive('stageAuto'), scheduler: rewards, isBusy: isStageBusy,
           executeBattle, report: serviceReport('dailies', '成长') }); }
@@ -920,7 +925,7 @@ export async function runLoop(client, protocol, {
           }, player?.level, rewards));
         } catch (error) { phaseFailure('tasks', '周活动检查', error); }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       if (groupEnabled('海面')) {
         const adSpeedUpResults = [];
         const adSpeedUpKeys = ['adSpeedUpProduce', 'adSpeedUpBuilding', 'adSpeedUpMuseum'];
@@ -1059,7 +1064,7 @@ export async function runLoop(client, protocol, {
           } catch (error) { phaseFailure('world', '贸易港', error); }
         }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       const latest = getSettings();
       if (hasBaseWork(latest)) {
         try {
@@ -1092,7 +1097,7 @@ export async function runLoop(client, protocol, {
           rewards?.expect('museum.display', rewards.now() + Math.ceil(getEveryMs() / 1000));
         } catch (error) { phaseFailure('world', '博物馆自动上架', error); }
       }
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       const heroSettings = getHeroSettings();
       if (heroSettings?.loop.heroes && heroSettings.heroes.enabled
         && (heroSettings.heroes.heroIds.length || heroSettings.heroes.showSkillReward) && !stop.aborted) {
@@ -1109,11 +1114,11 @@ export async function runLoop(client, protocol, {
         } catch (error) { phaseFailure('tasks', '自动英雄养成', error); }
       }
       await checkForge();
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
       await checkAntique();
       await checkExtended();
       await checkDispatch();
-      await checkFactoryDue({ checkpoint: true });
+      await checkFactoryDue({ checkpoint: true }); await checkTreasure();
     });
     mainRoundFinished = true;
     if (!scheduler.active()) break;
