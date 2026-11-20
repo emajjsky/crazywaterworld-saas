@@ -169,7 +169,9 @@ export function createGatewayProxy({ manager, store, state }) {
 
   async function handle(req, res, user, pathname) {
     // 顶层直接访问控制台时套上 shell（含退出/修改密码/配额顶栏）；shell 内 iframe 请求 dest=iframe，照常取控制台。
-    if (req.method === 'GET' && pathname === '/' && req.headers['sec-fetch-dest'] === 'document') {
+    // 不强依赖 sec-fetch-dest：部分 WebView/旧浏览器不发该头，只要不是 iframe/empty 的 HTML 导航都视为顶层。
+    const fetchDest = req.headers['sec-fetch-dest'];
+    if (req.method === 'GET' && pathname === '/' && String(req.headers.accept || '').includes('text/html') && fetchDest !== 'iframe' && fetchDest !== 'empty') {
       return redirect(res, '/platform/shell');
     }
     if (req.method === 'GET' && pathname === '/api/capture') {

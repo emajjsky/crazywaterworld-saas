@@ -2,17 +2,21 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = (n) => Number(n).toLocaleString('zh-CN');
 const hhmmss = (ts) => { const d = new Date(ts); const p = (x) => String(x).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const fmtDateTime = (ts) => new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+const isUnixSec = (k, v) => typeof v === 'number' && v > 1e8 && /(Time|At)$/.test(k);
 
 // 卡片注册表：overview 轻卡共用一次 /api/overview；重卡各自懒加载对应 fork 状态 API。
 const CARDS = [
   { id: 'role', title: '角色', src: 'overview' },
   { id: 'claimable', title: '可领奖励', src: 'overview' },
   { id: 'resources', title: '资源', src: 'overview' },
+  { id: 'items', title: '道具库存', src: 'overview' },
   { id: 'heroes', title: '英雄', src: 'overview' },
   { id: 'afk', title: '挂机收益', src: 'overview' },
   { id: 'water', title: '海面建筑', src: 'overview' },
   { id: 'resFields', title: '资源田', src: 'overview' },
   { id: 'monthCard', title: '月卡', src: 'overview' },
+  { id: 'weekCalendar', title: '周历活动', src: 'overview' },
   { id: 'fleets', title: '舰队编队', src: '/api/fleets/formation', heavy: true, ttl: 45000 },
   { id: 'trials', title: '试炼进度', src: '/api/trials', heavy: true, ttl: 60000 },
   { id: 'guild', title: '联盟', src: '/api/guild', heavy: true, ttl: 120000 },
@@ -66,7 +70,7 @@ function renderData(v, depth = 0) {
   if (Array.isArray(v)) {
     if (!v.length) return '<span class="empty">空</span>';
     if (v.every((x) => x && typeof x === 'object' && x.name != null)) {
-      return '<div class="chips">' + v.slice(0, 30).map((x) => `<span class="chip">${esc(x.name)}${x.num != null ? ' <b>' + fmt(x.num) + '</b>' : x.count != null ? ' <b>' + fmt(x.count) + '</b>' : ''}</span>`).join('') + (v.length > 30 ? `<span class="chip">+${v.length - 30}</span>` : '') + '</div>';
+      return '<div class="chips">' + v.slice(0, 30).map((x) => `<span class="chip">${esc(x.name)}${x.num != null ? ' <b>' + fmt(x.num) + '</b>' : x.count != null ? ' <b>' + fmt(x.count) + '</b>' : x.amount != null ? ' <b>' + fmt(x.amount) + '</b>' : ''}</span>`).join('') + (v.length > 30 ? `<span class="chip">+${v.length - 30}</span>` : '') + '</div>';
     }
     if (v.every((x) => x == null || typeof x !== 'object')) {
       return '<div class="chips">' + v.slice(0, 30).map((x) => `<span class="chip">${esc(x)}</span>`).join('') + '</div>';
@@ -80,7 +84,7 @@ function renderData(v, depth = 0) {
     const nested = [];
     for (const [k, val] of entries) {
       if (val != null && typeof val === 'object') { nested.push([k, val]); continue; }
-      html += `<span class="k">${esc(k)}</span><span class="v">${typeof val === 'number' ? fmt(val) : esc(val)}</span>`;
+      html += `<span class="k">${esc(k)}</span><span class="v">${isUnixSec(k, val) ? fmtDateTime(val) : typeof val === 'number' ? fmt(val) : esc(val)}</span>`;
     }
     html += '</div>';
     for (const [k, val] of nested) {
@@ -108,7 +112,18 @@ function renderOverviewCard(card) {
     case 'resources': return renderData(d.resources);
     case 'heroes': {
       const h = d.heroes || {};
-      return `<div class="kv"><span class="k">数量</span><span class="v">${fmt(h.count ?? 0)}</span><span class="k">总战力</span><span class="v">${fmt(h.power ?? 0)}</span></div>` + renderData(h.list);
+      const list = h.list || [];
+      const rows = list.slice(0, 12).map((x) => `<span class="k">${esc(x.heroId ?? x.name)}</span><span class="v">lv${x.level ?? '-'} · ${x.star ?? 0}星 · 战力${fmt(x.power ?? 0)}</span>`).join('');
+      return `<div class="kv"><span class="k">数量</span><span class="v">${fmt(h.count ?? 0)}</span><span class="k">总战力</span><span class="v">${fmt(h.power ?? 0)}</span>${rows}</div>` + (list.length > 12 ? `<span class="muted">另有 ${list.length - 12} 个英雄未列出</span>` : '');
+    }
+    case 'items': {
+      const it = d.items || {};
+      return `<div class="kv"><span class="k">种类</span><span class="v">${fmt(it.kinds ?? 0)}</span><span class="k">总数</span><span class="v">${fmt(it.total ?? 0)}</span></div>` + renderData(it.top);
+    }
+    case 'weekCalendar': {
+      const list = d.weekCalendar?.items || [];
+      if (!list.length) return '<span class="empty">空</span>';
+      return '<div class="kv">' + list.map((x) => `<span class="k">${esc(x.name)}</span><span class="v">${esc(x.stage ?? '')}${x.endTime ? ' · 至 ' + fmtDateTime(x.endTime) : ''}</span>`).join('') + '</div>';
     }
     case 'afk': return renderData(d.afk);
     case 'water': return renderData(d.water);
@@ -206,7 +221,7 @@ function buildCards() {
     if (prefs.hidden.includes(card.id)) continue;
     const el = document.createElement('section');
     el.className = 'dcard'; el.dataset.id = card.id;
-    el.innerHTML = `<div class="dcard-head"><span class="title">${esc(card.title)}</span><span class="spacer"></span><span class="badge"></span>${card.heavy ? '<button class="icon-btn" data-refresh>刷新</button>' : ''}</div><div class="dcard-body"><span class="loading">待加载</span></div>`;
+    el.innerHTML = `<div class="dcard-head"><span class="title">${esc(card.title)}</span><span class="spacer"></span><span class="badge" data-badge></span>${card.heavy ? '<button class="icon-btn" data-refresh>刷新</button>' : ''}</div><div class="dcard-body" data-body><span class="loading">待加载</span></div>`;
     $('grid').appendChild(el);
     cardEls.set(card.id, el);
     if (card.heavy) {
