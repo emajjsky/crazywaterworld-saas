@@ -2,9 +2,10 @@ import { displayMaterial } from './config.mjs';
 import { normalize } from './worlds.mjs';
 import { emitDiagnostic } from './trace-log.mjs';
 
-// V74 domestic mini-game builds: use the SDK's app/channel pair as well as the
-// live AdvChannelCfg switch. Unknown or overseas packages must not use this path.
-const apps = new Map([['1400', '14021170'], ['1422', '14021167']]);
+// V74 domestic builds: WeChat mini-game channels plus the official Yiworld APP
+// package (phone/SMS login). Use the SDK's app/channel pair as well as the live
+// AdvChannelCfg switch. Unknown or overseas packages must not use this path.
+const apps = new Map([['1400', '14021170'], ['1422', '14021167'], ['17001784', '14021102']]);
 const task = 'adShop';
 const title = '广告商店免广告领奖';
 const inProgress = new WeakSet();

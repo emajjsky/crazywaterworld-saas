@@ -130,4 +130,17 @@ for (const interrupt of ['取消', '跨日', '服务端拒绝']) {
   await f.run();
   assert(!names(f).includes('GotAdvRewardRequest'));
 }
+{
+  const f = fixture({ vip: 0 });
+  f.config.tables.AdvChannelCfg.data.push({ key: '17001784', isOpen: true, minAppVersion: '' });
+  f.options.clientInfo = { channelId: '17001784', appId: '14021102', originVersion: '' };
+  await f.run();
+  assert.deepEqual(f.products.map(p => p.gotTimes), [2, 1], '益世界 APP 渠道可领取广告商店');
+  const g = fixture({ vip: 0 });
+  g.config.tables.AdvChannelCfg.data.push({ key: '17001784', isOpen: true, minAppVersion: '' });
+  g.options.clientInfo = { channelId: '17001784', appId: '14021170', originVersion: '' };
+  await g.run();
+  assert.equal(g.calls.length, 0, '益世界渠道与错误的 appId 配对仍被拒绝');
+  assert.equal(g.log[0].skipped, true);
+}
 console.log('ad shop ok: channel and privilege checks, daily limits, per-item confirmation, cancellation and retry');
