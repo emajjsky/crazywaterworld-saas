@@ -82,6 +82,10 @@ body {
 .topbar .actions { display: flex; gap: 8px; align-items: center; }
 .topbar .username { font-size: 13px; color: var(--muted); }
 .console-frame { flex: 1; border: none; width: 100%; }
+.shell-tabs { display: flex; gap: 4px; padding: 6px 16px 0; background: var(--card); border-bottom: 1px solid var(--border); }
+.shell-tab { border: none; background: transparent; padding: 8px 16px; font-size: 13px; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.shell-tab:hover { color: var(--text); }
+.shell-tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
 .expired-icon { font-size: 40px; text-align: center; margin-bottom: 12px; }
 table.list { width: 100%; border-collapse: collapse; background: var(--card); border-radius: var(--radius); overflow: hidden; }
 table.list th, table.list td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; font-size: 13px; }

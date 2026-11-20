@@ -41,6 +41,18 @@ export function createUserApi({ store, proxy, uiDir }) {
       if (!isQuotaValid(auth.user)) return redirect(res, '/platform/expired');
       return serveStatic(res, uiDir, 'shell.html');
     }
+    if (req.method === 'GET' && pathname === '/platform/dashboard') {
+      const auth = authenticate(store, req, 'user');
+      if (!auth) return redirect(res, '/platform/login');
+      if (!isQuotaValid(auth.user)) return redirect(res, '/platform/expired');
+      return serveStatic(res, uiDir, 'dashboard.html');
+    }
+    if (req.method === 'GET' && pathname === '/platform/dashboard.js') {
+      return serveStatic(res, uiDir, 'dashboard.js');
+    }
+    if (req.method === 'GET' && pathname === '/platform/dashboard.css') {
+      return serveStatic(res, uiDir, 'dashboard.css');
+    }
 
     if (req.method === 'POST' && pathname === '/platform/api/login') {
       if (!limiter.check(clientKey(req))) {
