@@ -135,10 +135,10 @@ try {
     }
   });
 
-  test('汽油限制从旧文件、导入和旧页面保存中移除，保留其他资源与玩法设置', () => {
+  test('汽油限制和城战接续次数上限从旧文件、导入和旧页面保存中移除', () => {
     const expected = defaultSettings();
     Object.assign(expected.resources, { allowDiamonds: true, diamondDailyLimit: 1234, diamondThreshold: 50 });
-    Object.assign(expected.cityWar, { enabled: true, fleetIds: ['1远征船'], autoRepair: true, dailyDispatchLimit: 7, repairBelowPercent: 65 });
+    Object.assign(expected.cityWar, { enabled: true, fleetIds: ['1远征船'], autoRepair: true, nativeCommissionLimit: 2, repairBelowPercent: 65 });
     Object.assign(expected.treasure, { autoRepair: true, dailyDispatchLimit: 12, dailyDiamondLimit: 321 });
     Object.assign(expected.pirateHunt, { enabled: true, fleetIds: ['1远征船'], maxFailures: 4 });
     Object.assign(expected.silicon, { dailyRewardLimit: 5, dailyDiamondLimit: 200 });
@@ -149,13 +149,13 @@ try {
       radar: { petrolReserve: 1000, dailyPetrolLimit: 1 },
       pirateHunt: { petrolReserve: 1234, fuelBudget: 1 },
       treasure: { petrolReserve: 99999, maxRepairCost: 1, dailyRepairPetrolLimit: 1 },
-      cityWar: { petrolReserve: 99999, maxRepairCost: 1, dailyPetrolLimit: 1 },
+      cityWar: { petrolReserve: 99999, maxRepairCost: 1, dailyPetrolLimit: 1, dailyDispatchLimit: 7 },
       silicon: { petrolReserve: 99999, dailyPetrolLimit: 1 },
     };
     for (const [group, values] of Object.entries(retired)) Object.assign(legacy[group], values);
     legacy.silicon.fleets.forEach((fleet, index) => { fleet.maxRepairCost = index + 1; });
     const before = structuredClone(legacy);
-    for (const version of [1, 2, 3, SETTINGS_SCHEMA_VERSION]) {
+    for (const version of [1, 2, 3, 17, SETTINGS_SCHEMA_VERSION]) {
       fs.writeFileSync(file, JSON.stringify({ version, accounts: {
         fuel: { settingsVersion: version, revision: 8, settings: legacy },
         other: { settingsVersion: version, revision: 3, settings: legacy },
@@ -164,7 +164,7 @@ try {
       const loaded = loadAutomationSettings('fuel', { file });
       assert.deepEqual(loaded.settings, expected);
       assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version, settings: legacy }), expected);
-      assert.deepEqual(validateSettings(legacy), expected, '旧页面仍可保存，其汽油限制不再进入当前配置');
+      assert.deepEqual(validateSettings(legacy), expected, '旧页面仍可保存，已移除的限制不再进入当前配置');
       assert.deepEqual(fs.readFileSync(file), bytes, '读取不会隐式写盘');
       assert.deepEqual(legacy, before, '迁移不修改传入对象');
       const saved = saveAutomationSettings('fuel', legacy, { file, revision: loaded.revision });
@@ -190,10 +190,9 @@ try {
     assert.throws(() => validateSettings(invalid), error => !!error.fields?.['silicon.fleets.0.dailyAttackLimit']);
   });
 
-  test('移除城战加速共享日限额和单次上限，旧文件及旧页面保留逐队每日和全局钻石设置', () => {
+  test('移除城战加速总开关、共享日限额和单次上限，旧文件及旧页面保留逐队和全局钻石设置', () => {
     const expected = defaultSettings();
     Object.assign(expected.resources, { allowDiamonds: true, diamondDailyLimit: 1234, diamondThreshold: 80 });
-    expected.fleetSpeed.enabled = true;
     Object.assign(expected.fleetSpeed.fleets[0], {
       repair: true, march: false,
       repairDailyDiamonds: 200, marchDailyDiamonds: 120, repairSmartSave: true,
@@ -201,9 +200,9 @@ try {
     Object.assign(expected.fleetSpeed.fleets[1], { march: true, marchDailyDiamonds: 300 });
     assert(!Object.hasOwn(defaultSettings().fleetSpeed, 'dailyDiamondLimit'));
     assert(!Object.hasOwn(settingsUiRules().numbers, 'fleetSpeed.dailyDiamondLimit'));
-    for (const dailyDiamondLimit of [0, 1, 999999]) for (const version of [1, 2, 3, 12, SETTINGS_SCHEMA_VERSION]) {
+    for (const [enabled, dailyDiamondLimit] of [[false, 0], [false, 1], [true, 999999]]) for (const version of [1, 2, 3, 12, 16, SETTINGS_SCHEMA_VERSION]) {
       const legacy = structuredClone(expected);
-      legacy.fleetSpeed.dailyDiamondLimit = dailyDiamondLimit;
+      Object.assign(legacy.fleetSpeed, { enabled, dailyDiamondLimit });
       Object.assign(legacy.fleetSpeed.fleets[0], { repairMaxDiamonds: dailyDiamondLimit, marchMaxDiamonds: 10 });
       legacy.fleetSpeed.fleets[1].marchMaxDiamonds = 40;
       const before = structuredClone(legacy);
@@ -232,7 +231,7 @@ try {
     for (const mutate of [
       settings => { settings.fleetSpeed.fleets[0].repairDailyDiamonds = -1; },
       settings => { settings.resources.diamondDailyLimit = -1; },
-      settings => { settings.fleetSpeed.enabled = 'true'; },
+      settings => { settings.fleetSpeed.fleets[0].repair = 'true'; },
     ]) {
       const invalid = structuredClone(expected); mutate(invalid);
       assert.throws(() => validateSettings(invalid));
@@ -450,7 +449,7 @@ try {
     assert.throws(() => importAutomationSettings(unknown), /不支持/);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 14);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 20);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;
@@ -464,6 +463,60 @@ try {
     assert.equal(exported.version, SETTINGS_SCHEMA_VERSION);
     assert.deepEqual(importAutomationSettings(exported), migrated);
     assert.deepEqual(importAutomationSettings(exportAutomationSettings(importAutomationSettings(exported))), migrated);
+  });
+  test('旧配置和已打开的页面移除六项锻造与套装限制，保留其他选择', () => {
+    const expected = defaultSettings();
+    Object.assign(expected.forge, { universal: true, universalReserve: 8, recipeIds: ['1001'] });
+    Object.assign(expected.antique, { suit: true, suitQualities: ['BLUE'] });
+    const old = structuredClone(expected);
+    Object.assign(old.forge, { goldReserve: 50, materialReserve: 20, dailyLimit: 1, dailyGoldLimit: 100 });
+    Object.assign(old.antique, { goldReserve: 80, dailyGoldLimit: 60 });
+    const document = { format: SETTINGS_FORMAT, version: 18, settings: old };
+    assert.deepEqual(importAutomationSettings(document), expected);
+    fs.writeFileSync(file, JSON.stringify({ version: 18, accounts: { test: { settingsVersion: 18, revision: 7, settings: old } } }));
+    assert.deepEqual(loadAutomationSettings('test', { file }).settings, expected);
+    const saved = saveAutomationSettings('test', old, { file, revision: 7 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)).accounts.test.settings, expected);
+    assert.deepEqual(exportAutomationSettings(saved.settings).settings, expected);
+  });
+  test('旧硅矿等级按舰队迁移为多选，空选可以保存和导入', () => {
+    const old = defaultSettings(), levels = ['PURPLE', 'BLUE', 'ORANGE'];
+    old.silicon.fleets.forEach((fleet, index) => { delete fleet.tiers; fleet.tier = levels[index]; });
+    fs.writeFileSync(file, JSON.stringify({ version: 19, accounts: { test: { settingsVersion: 19, revision: 1, settings: old } } }));
+    const loaded = loadAutomationSettings('test', { file }).settings;
+    assert.deepEqual(loaded.silicon.fleets.map(fleet => fleet.tiers), levels.map(tier => [tier]));
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 19, settings: old }), loaded);
+    assert.deepEqual(validateSettings(old), loaded);
+    loaded.silicon.fleets[1].tiers = [];
+    const saved = saveAutomationSettings('test', loaded, { file, revision: 1 });
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(saved.settings)), loaded);
+  });
+  test('旧货轮开关迁移为类型多选，保留兜底和显式空选', () => {
+    const all = ['ORANGE', 'PURPLE', 'BLUE'];
+    assert.deepEqual(defaultSettings().treasure.qualities, all);
+    for (const version of [1, 15]) for (const flag of [true, false, undefined]) {
+      const old = defaultSettings();
+      delete old.treasure.qualities;
+      if (flag !== undefined) old.treasure.onlyTenThousand = flag;
+      Object.assign(old.treasure, { fallbackEnabled: true, fallbackQualities: ['BLUE'] });
+      const expected = { ...old.treasure, qualities: flag ? ['ORANGE'] : all };
+      delete expected.onlyTenThousand;
+      fs.writeFileSync(file, JSON.stringify({ version, accounts: { test: { settingsVersion: version, revision: 7, settings: old } } }));
+      const before = fs.readFileSync(file);
+      const loaded = loadAutomationSettings('test', { file });
+      assert.deepEqual(loaded.settings.treasure, expected);
+      assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version, settings: old }).treasure, expected);
+      assert.deepEqual(fs.readFileSync(file), before);
+      const saved = saveAutomationSettings('test', loaded.settings, { file, revision: 7 });
+      assert.deepEqual(loadAutomationSettings('test', { file }).settings.treasure, expected);
+      assert.deepEqual(exportAutomationSettings(saved.settings).settings.treasure, expected);
+      if (flag !== undefined) assert.deepEqual(validateSettings(old).treasure, expected, '已打开的旧版页面可以保存');
+    }
+    const both = defaultSettings();
+    Object.assign(both.treasure, { onlyTenThousand: false, qualities: [] });
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 15, settings: both }).treasure.qualities, []);
+    both.treasure.onlyTenThousand = 'false';
+    assert.throws(() => validateSettings(both), error => !!error.fields?.['treasure.onlyTenThousand']);
   });
   test('保存一个账号不会将未迁移的其他账号误标为当前版本', () => {
     const old = { revision: 8, savedAt: 'legacy-time', settings: legacySettings() };

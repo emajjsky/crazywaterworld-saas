@@ -469,6 +469,9 @@ node tools/selftest-describe.mjs    # 字段布局还原自检
 - 人口由客户端计算，`population = GameParamCfg 初始人口 + Σ 已建成民居当前等级的「人口增加」`，
   `maxPopulation = GameParamCfg 初始人口上限(10) + Σ「人口上限」`。协议里没有，计划器只能按同样口径离线复算。
 - `DispFactory{factoryQ:[{idx, productId, finishTime}], finishedProducts[], autoProductId}`。
+- 微信 v76 客户端在已建成工厂升级时仍可打开 `FactoryPop`。普通下单检查当前建筑等级、配方材料、库存和队列空间。首次建造中的 0 级地块尚不能生产。
+- `TipsDescCfg` 的「自动生产」说明和 `MonthCardCfg.effectList` 确认有效普通月卡提供「第二生产位」，两件产品可同时加工。当前高级月卡和 VIP 等级表均未单独提供这一效果。月卡按服务器时间判断，`endTime = -1` 表示永久。
+- 同一工厂按 `factoryQ` 的数组顺序排队，`idx` 标识任务。每个已开工任务采用各自的 `finishTime`。临近月卡到期时，尚未开工的任务仅在预计能于到期前完成时计入第二位。跨到期时的实际开工行为尚无服务端样本。
 - 常量散在几张 param 表里：`制造位上限=6` 在 `BuildingProduceParamCfg`，
   `产品存量初始上限=50`、`初始人口上限=10` 在 `GameParamCfg`，`订单每日上限=40` 在 `OrderParamCfg`。
   按名字查时要跨表查，只查一张表会拿到 0（本轮踩过：制造位上限读成 0，导致所有工厂都被判定为队列已满）。
@@ -494,11 +497,7 @@ node tools/selftest-describe.mjs    # 字段布局还原自检
 `finishedProducts` 立刻清空，`生鱼片 18→19`、`淡水 15→16`、`布匹 12→13`、`救生衣 9→10`，
 响应体是 `{"products":{"asset":[{"type":0,"id":"生鱼片","num":1}]}}`。
 
-实测（排产）：`StartFactoryProduceRequest` 入队时 `finishTime` 就是当前时刻，
-5 秒内该队列项消失并出现在 `finishedProducts` —— 即这条请求一次只产 1 件且**即时完成**，
-`BuildingProduceCfg.produceTime`（90/300 秒）在界面上是倒计时展示，不是这条请求的等待时间。
-所以循环里每轮「收成品 + 排产」是正常的一进一出，不是重复发同一个请求：
-只有当队列里已经有同一个 `productId` 时计划器才会跳过（此时它会去挑别的配方）。
+每条 `StartFactoryProduceRequest` 排入一件产品。早期账号实测中，有任务在入队后 5 秒内就进入了 `finishedProducts`。排产核对同时检查在产队列和待收数量，实际开工的任务以各自的服务端 `finishTime` 为准。需求缺多件时，同一产品可在队列中出现多次。
 
 ### 12.4 资源田：静态数据在客户端地图 bundle 里
 
@@ -644,7 +643,7 @@ node tools/selftest-describe.mjs    # 字段布局还原自检
 | --- | --- | --- |
 | 联盟订单 | 游戏配置 → 世界 → 联盟订单 | 保留原有独立服务。 |
 | 联盟情报派遣、舰队维修 | 游戏配置 → 世界 → 联盟情报 | 开启联盟情报自动处理后，由详细情报模块接管。 |
-| 装备制造领取、续产 | 挂机配置 → 装备 → 装备自动锻造 | 选择工厂并开启总开关后，分别控制自动领取和续产，只领取无需配方。原生模式需月卡权益，启用后由游戏自身处理，本组工具配方、保留量、预算及分解暂停；保存后需运行挂机同步，预览不执行动作。 |
+| 装备制造领取、续产 | 挂机配置 → 装备 → 装备自动锻造 | 选择工厂并开启总开关后，分别控制自动领取和续产，只领取无需配方。原生模式需月卡权益，启用后由游戏自身处理，工具的配方和万能材料设置暂停生效，自动分解也会暂停；保存后需运行挂机同步，预览不执行动作。 |
 | 博物馆领奖、探险 | 游戏配置 → 基地 → 博物馆探宝 | 基地执行总开关与自动探宝同时开启时，由详细博物馆模块接管。 |
 | 海兽成熟领取、培育 | 游戏配置 → 基地 → 海兽培育室 | 基地执行总开关与海兽培育总开关同时开启时，由详细海兽模块接管。 |
 
@@ -731,11 +730,12 @@ node tools/selftest-describe.mjs    # 字段布局还原自检
 
 ## 15. 装备分解、海兽放生与城战选城（v76）
 
-- `DispEquip.star` 是锻造随机得到的装备星级，自动分解要求 `level <= 1`、`refineLv == 0` 且没有属性洗练记录。蓝、紫、橙海兽的 0–5 星由 `PetBreedLevelCfg` 按培育等级随机获得，天然高星可参与所选品质的自动放生。红色海兽出生为 0 星，`star > 0` 时保留。海兽还须满足 `level <= 1`、`grade == 0`、无附加属性、洗练或进阶投喂记录，并完成值守与编队占用检查。
-- 分解和放生在对应模块每轮检查中扫描库存。上次结果待确认时，完整库存中已消失的 UID 自动核销，已确认 UID 保留标记以避免旧库存回显后重复发送。在场 UID 经过两次占用、品质和养成复核后可重试同一 UID，已穿戴、上阵或养成的对象会保留并解除旧待确认记录。账号连接、设置变化或暂停会中止发送前检查。
+- `DispEquip.star` 是锻造随机得到的装备星级，自动分解要求 `level <= 1`、`refineLv == 0` 且没有属性洗练记录。
+- 自动放生处理所选品质的海兽，包括已升级、升星、进阶或洗练的海兽。值守、主队、舰队、远征、极限试炼和积分赛编队中的海兽会跳过。巅峰擂台赛开放且本人取得参赛资格时，还会核对 `TournamentFormationResponse.team[].formation.petUid`。批量放生被拒时会回读占用和库存，确认有海兽刚被占用后，仅重试原批次中仍符合条件的 UID。
+- 分解和放生在对应模块每轮检查中扫描库存。上次结果待确认时，完整库存中已消失的 UID 自动核销，已确认 UID 保留标记以避免旧库存回显后重复发送。在场 UID 连续两次符合对应的分解或放生条件时可重试，否则解除旧待确认记录。账号连接、设置变化或暂停会中止发送前检查。
 - 当前协议没有 `LeagueFormationRequest`；本人的积分赛编队从 `LeagueInfoResponse.ownFormations`（字段 5，重复 `LeagueFormation`）读取，`LeagueFormationResponse` 只用于保存编队。
 - `WorldCity` 的本盟现场数量由 `attackFleetNum + priorityAtkFleetNum` 加上 `battlePoints` 中左侧非 NPC 且属于本盟的交战点组成；已同步在途舰队从 `WorldInfoResponse.fleets` 读取：`state == 2`、`targetCityId` 为目标城、`owner.guildId` 为本盟，并按 `owner.playerId` 排除 MyFleets 已统计的本人舰队。归属或数量无法确认时不当作 0。
-- `SetFleetAutoFightRequest { buildingIds[], isOn }` 没有配套响应；关闭后回读 `MyFleetsResponse.fleets[].autoFight.isOn` 确认。城战原生委任设置 -1 按 VIP 额度等待，0 关闭后接管，N 表示原生先用 N 次再关闭。
+- `SetFleetAutoFightRequest { buildingIds[], isOn }` 没有配套响应；关闭后回读 `MyFleetsResponse.fleets[].autoFight.isOn` 确认。VIP 配置确认原生委任未解锁时，工具直接接管所选舰队。已解锁时，设置 -1 按 VIP 额度等待，0 关闭后接管，N 表示原生先用 N 次再关闭。
 
 ### 城战防守与逐队职责（#28）
 
@@ -753,6 +753,16 @@ node tools/selftest-describe.mjs    # 字段布局还原自检
 - 维修门槛沿用配置“攻城战消耗耐久”和用户比例，不将其等同所有战斗实际扣除：配置说明对城防 NPC 与对玩家舰队的消耗不同，未发现单独的防守耐久参数。
 
 验证使用虚构账号和真实协议编解码的离线夹具，未进行真实账号城战派遣。
+
+### 世界地图点城操作
+
+手动调动使用 `MoveFleetsToCityRequest`，每次只发送玩家选中的一支舰队。可随时免费前往其他本盟城市，进攻使用本盟宣战记录、当前城战时间和距离报价。选舰时同时读取本人舰队和已建成的舰队编队，并排除驻外、已预留和派遣结果待确认的舰队。手动进攻的汽油计入城战用量，次数单独记录。
+
+宣战使用 `DeclareWarRequest { cityId }`。界面从 `GuildInfoResponse.myTitle` 核对盟主或副盟主身份，同时检查本盟已有目标数、相邻领地、黑潮范围、赛季城市等级和干扰器。提交后读取 `WarDeclarationResponse.declarations`，匹配本盟和目标城后显示成功。
+
+点「前往」可将舰队调往本盟城池，包括正在受攻的城池。高级募兵使用 `CityRecruitDefenceRequest`，资格取自 `VipLevelCfg`，每枚令牌的增兵数取自 `GuildParamCfg`。发出后核对本城守军增长和个人联盟募兵令扣减。
+
+设置联盟集结使用 `SetAssembleCityRequest`，回读 `WarDeclarationResponse.assembleCityId`。可在本盟已宣战或正在受攻的非主城间切换。撤销宣战使用 `CancelDeclareWarRequest`，本盟至少保留一个进攻目标，费用取自 `WorldParamCfg` 的「取消宣战消耗」。原宣战期内目标消失、城池归属相符且个人钻石扣减符合报价后才确认。
 
 ## 16. 藏品养成协议（v76）
 
