@@ -620,14 +620,14 @@ html:has(.world-map-detail:modal) { overflow:hidden }
   #log-top-count { min-width:0; overflow:hidden; text-overflow:ellipsis }
   #hint { grid-column:1 / -1; grid-row:5; white-space:normal }
   /* 底部导航按实际入口数量均分一行。 */
-  #tabs { position:fixed; inset:auto 0 0; z-index:40; display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:0; width:100%; margin:0; padding:4px calc(4px + env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) calc(4px + env(safe-area-inset-left)); overflow:visible; background:var(--background); border-top:1px solid var(--border) }
+  #tabs { position:fixed; inset:auto 0 0; z-index:40; display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:0; width:100%; margin:0; padding:4px calc(4px + env(safe-area-inset-right)) calc(4px + max(8px, env(safe-area-inset-bottom))) calc(4px + env(safe-area-inset-left)); overflow:visible; background:var(--background); border-top:1px solid var(--border) }
   .nav-tab { flex-direction:column; justify-content:center; gap:2px; height:48px; padding:0; font-size:11px; min-width:0 }
   .nav-tab svg { width:20px; height:20px }
   .nav-full { display:none }
   .nav-short { display:inline }
-  .deck { padding-block:16px calc(76px + env(safe-area-inset-bottom)) }
+  .deck { padding-block:16px calc(76px + max(8px, env(safe-area-inset-bottom))) }
   .resource-tabs { display:flex; width:100% }
-  .help-popover { left:16px !important; right:16px; top:auto !important; bottom:calc(68px + env(safe-area-inset-bottom)); width:auto; max-width:none !important; max-height:50dvh !important }
+  .help-popover { left:16px !important; right:16px; top:auto !important; bottom:calc(68px + max(8px, env(safe-area-inset-bottom))); width:auto; max-width:none !important; max-height:50dvh !important }
   .world-map-scroll { height:min(52vh,420px); min-height:260px }
   .world-map-toolbar input[type=range] { flex:1 1 90px; width:auto }
   .overview-task-filter select { flex:0 1 112px }
