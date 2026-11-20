@@ -7,6 +7,9 @@
   "scripts": {
     "build:ui": "npm run build:server-ui && npm run build:client",
     "start": "node src/app.mjs",
+    "gateway": "node gateway/server.mjs",
+    "gateway:init-admin": "node gateway/init-admin.mjs",
+    "gateway:test": "node gateway/selftest.mjs",
     "test": "npm run check:ui && npm run test:client && npm run typecheck && npm run test:accounts && node tools/selftest-storage-transactions.mjs && node tools/selftest-settings-version.mjs && node tools/selftest-settings-recovery.mjs && node tools/selftest-settings-recovery-http.mjs && node tools/selftest-console-version.mjs && node tools/selftest-console-version-http.mjs && node tools/selftest-console-version-ui.mjs && node tools/selftest-pending-operation.mjs && node tools/selftest-guard-lifecycle.mjs && node tools/selftest-loop-scheduler.mjs && node tools/selftest-platform-recovery.mjs && node tools/selftest-capture-recovery-http.mjs && npm run test:config && npm run test:core && npm run test:progression && npm run test:production && npm run test:extra && npm run test:silicon-overview && npm run test:resource-fields",
     "test:resource-fields": "node tools/selftest-resource-field-settings.mjs && node tools/selftest-resource-fields.mjs && node tools/selftest-resource-fields-loop.mjs && node tools/selftest-resource-fields-http.mjs",
     "test:resource-fields:browser": "npm run build:ui && node tools/selftest-resource-fields-browser.mjs",

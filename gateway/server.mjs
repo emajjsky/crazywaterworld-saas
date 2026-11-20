@@ -1,0 +1,138 @@
+import http from 'node:http';
+import path from 'node:path';
+import { createStore } from './lib/store.mjs';
+import { createWorkerManager } from './lib/workers.mjs';
+import { createGatewayProxy } from './lib/proxy.mjs';
+import { createLogStore } from './lib/logs.mjs';
+import { createUserApi } from './lib/user-api.mjs';
+import { createAdminApi } from './lib/admin.mjs';
+import { authenticate } from './lib/auth.mjs';
+import { isQuotaValid, msUntilNextBeijingMidnight } from './lib/quota.mjs';
+import { sendJson, readJsonBody, redirect } from './lib/http.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+const dataDir = process.env.GW_DATA_DIR ? path.resolve(process.env.GW_DATA_DIR) : path.join(root, 'data');
+const platformDir = path.join(dataDir, 'platform');
+const userPort = Number(process.env.GW_USER_PORT ?? 8080);
+const adminPort = Number(process.env.GW_ADMIN_PORT ?? 9080);
+const internalPort = Number(process.env.GW_INTERNAL_PORT ?? 18999);
+const workerPortBase = Number(process.env.GW_WORKER_PORT_BASE ?? 18000);
+const uiDir = path.join(import.meta.dirname, 'ui');
+const startedAt = Date.now();
+
+const passthroughEnv = {};
+for (const key of ['CW_PROTO_BUNDLE', 'CW_RESOURCE_APP_VERSION', 'CW_RESOURCE_DIR', 'CW_CONFIG_PACK', 'CW_PROTOCOL_LOG_MAX_BYTES']) {
+  if (process.env[key]) passthroughEnv[key] = process.env[key];
+}
+
+const store = createStore(platformDir);
+const logs = createLogStore(platformDir);
+const manager = createWorkerManager({
+  root,
+  dataDir,
+  store,
+  portBase: workerPortBase,
+  logSinkUrl: `http://127.0.0.1:${internalPort}/internal/logs`,
+  passthroughEnv,
+});
+const proxy = createGatewayProxy({ manager, store });
+const userApi = createUserApi({ store, proxy, uiDir });
+const adminApi = createAdminApi({ store, manager, logs, uiDir, startedAt });
+
+function wrap(handler) {
+  return (req, res) => {
+    Promise.resolve(handler(req, res)).catch((error) => {
+      console.error(`[gateway] ${req.method} ${req.url} 处理失败:`, error.message);
+      if (!res.headersSent) sendJson(res, 500, { error: 'internal', message: '服务内部错误' });
+      else res.end();
+    });
+  };
+}
+
+const userServer = http.createServer(wrap(async (req, res) => {
+  const pathname = new URL(req.url, 'http://localhost').pathname;
+  if (pathname.startsWith('/platform/')) {
+    return userApi.handle(req, res, pathname);
+  }
+  const auth = authenticate(store, req, 'user');
+  const wantsHtml = String(req.headers.accept || '').includes('text/html');
+  if (!auth) {
+    if (wantsHtml) return redirect(res, '/platform/login');
+    return sendJson(res, 401, { error: 'unauthorized' });
+  }
+  if (!isQuotaValid(auth.user)) {
+    if (wantsHtml) return redirect(res, '/platform/expired');
+    return sendJson(res, 403, { error: 'quota_expired', message: '配额已到期，请联系管理员分配' });
+  }
+  return proxy.handle(req, res, auth.user, pathname);
+}));
+
+const adminServer = http.createServer(wrap(async (req, res) => {
+  const pathname = new URL(req.url, 'http://localhost').pathname;
+  if (pathname.startsWith('/platform/admin') || pathname.startsWith('/api/admin/')) {
+    return adminApi.handle(req, res, pathname);
+  }
+  if (pathname === '/') return redirect(res, '/platform/admin');
+  return sendJson(res, 404, { error: 'not_found' });
+}));
+
+const internalServer = http.createServer(wrap(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'POST' && url.pathname === '/internal/logs') {
+    const uid = url.searchParams.get('uid');
+    if (!uid || !store.findUser(uid)) return sendJson(res, 404, { error: 'unknown_uid' });
+    const body = await readJsonBody(req, 4 * 1024 * 1024);
+    const count = logs.append(uid, body.entries);
+    return sendJson(res, 200, { ok: true, count });
+  }
+  if (req.method === 'GET' && url.pathname === '/internal/health') {
+    return sendJson(res, 200, { ok: true, uptimeSeconds: Math.round((Date.now() - startedAt) / 1000) });
+  }
+  return sendJson(res, 404, { error: 'not_found' });
+}));
+
+function scheduleMidnight() {
+  const delay = msUntilNextBeijingMidnight() + 1000;
+  setTimeout(() => {
+    manager.sweepExpired();
+    const removed = logs.cleanup();
+    console.log(`[gateway] 北京零点检查完成，清理过期日志文件 ${removed} 个`);
+    scheduleMidnight();
+  }, delay).unref();
+}
+
+async function main() {
+  store.pruneSessions();
+  setInterval(() => store.pruneSessions(), 3600000).unref();
+  scheduleMidnight();
+  logs.cleanup();
+
+  for (const user of store.gameUsers()) {
+    if (isQuotaValid(user)) manager.ensureRunning(user);
+  }
+
+  internalServer.listen(internalPort, '127.0.0.1');
+  userServer.listen(userPort, '0.0.0.0', () => {
+    console.log(`[gateway] 用户端 http://0.0.0.0:${userPort}（登录 /platform/login）`);
+  });
+  adminServer.listen(adminPort, '0.0.0.0', () => {
+    console.log(`[gateway] 管理端 http://0.0.0.0:${adminPort}（/platform/admin）`);
+  });
+  console.log(`[gateway] 数据目录 ${dataDir}，worker 端口基址 ${workerPortBase}，用户上限 20`);
+  if (store.allUsers().filter((u) => u.role === 'admin').length === 0) {
+    console.log('[gateway] 尚未初始化管理员：node gateway/init-admin.mjs <用户名> <密码>');
+  }
+}
+
+function shutdown() {
+  console.log('[gateway] 收到退出信号，停止所有 worker…');
+  manager.stopAll();
+  userServer.close();
+  adminServer.close();
+  internalServer.close();
+  setTimeout(() => process.exit(0), 6000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+main();

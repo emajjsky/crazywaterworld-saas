@@ -1,0 +1,14 @@
+{
+  "name": "crazywaterworld-gateway",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "start": "node server.mjs",
+    "init-admin": "node init-admin.mjs",
+    "test": "node selftest.mjs"
+  },
+  "dependencies": {
+    "http-proxy": "^1.18.1"
+  }
+}

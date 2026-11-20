@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>管理端 · 疯狂水世界</title>
+<link rel="stylesheet" href="/platform/admin/style.css">
+</head>
+<body>
+<div class="admin-wrap">
+  <div class="admin-head">
+    <h1>疯狂水世界 · 管理端</h1>
+    <span class="spacer"></span>
+    <span class="muted" id="admin-name"></span>
+    <button class="btn ghost small" id="admin-password-btn">修改密码</button>
+    <button class="btn ghost small" id="logout-btn">退出</button>
+  </div>
+
+  <div class="stat-row" id="stats"></div>
+
+  <div class="panel">
+    <h2>用户与配额</h2>
+    <div class="filters">
+      <input id="new-username" placeholder="新用户名">
+      <input id="new-password" placeholder="初始密码（≥6位）">
+      <input id="new-note" placeholder="备注（可选）">
+      <button class="btn small" id="create-btn">创建用户</button>
+      <span class="muted" id="user-count"></span>
+    </div>
+    <table class="list">
+      <thead>
+        <tr><th>用户</th><th>游戏账号</th><th>配额</th><th>worker</th><th>备注</th><th>操作</th></tr>
+      </thead>
+      <tbody id="user-rows"></tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <h2>操作日志（保留 7 天）</h2>
+    <div class="filters">
+      <select id="log-uid"><option value="">全部用户</option></select>
+      <select id="log-level">
+        <option value="">全部级别</option>
+        <option value="info">info</option>
+        <option value="warn">warn</option>
+        <option value="error">error</option>
+      </select>
+      <input id="log-keyword" placeholder="关键词">
+      <button class="btn small" id="log-search">查询</button>
+    </div>
+    <div id="log-list"></div>
+  </div>
+</div>
+
+<div class="modal-back" id="modal" style="display:none">
+  <div class="modal">
+    <h3 id="modal-title">配置</h3>
+    <pre id="modal-body"></pre>
+    <button class="btn ghost small" id="modal-close">关闭</button>
+  </div>
+</div>
+
+<script src="/platform/admin/admin.js"></script>
+</body>
+</html>

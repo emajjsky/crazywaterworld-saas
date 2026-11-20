@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>配额已到期 · 疯狂水世界</title>
+<link rel="stylesheet" href="/platform/style.css">
+</head>
+<body>
+<div class="center-wrap">
+  <div class="card">
+    <div class="expired-icon">⏳</div>
+    <h1>配额已到期</h1>
+    <p class="sub" id="info">使用额度已用完，挂机已停止。<br>请联系管理员分配配额后继续使用。</p>
+    <button class="btn" id="refresh-btn">刷新状态</button>
+    <p class="error-msg"><a href="#" id="logout-link" style="color:var(--muted)">退出登录</a></p>
+  </div>
+</div>
+<script>
+async function check() {
+  const res = await fetch('/platform/api/me');
+  if (res.status === 401) { location.href = '/platform/login'; return; }
+  const me = await res.json();
+  if (me.quotaValid) { location.href = '/platform/shell'; return; }
+  document.getElementById('info').innerHTML =
+    `${me.username}，使用额度已用完，挂机已停止。<br>请联系管理员分配配额后继续使用。`;
+}
+check();
+document.getElementById('refresh-btn').addEventListener('click', check);
+document.getElementById('logout-link').addEventListener('click', async (e) => {
+  e.preventDefault();
+  await fetch('/platform/api/logout', { method: 'POST' });
+  location.href = '/platform/login';
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>管理端登录 · 疯狂水世界</title>
+<link rel="stylesheet" href="/platform/admin/style.css">
+</head>
+<body>
+<div class="center-wrap">
+  <form class="card" id="login-form">
+    <h1>管理端</h1>
+    <p class="sub">账号与配额管理</p>
+    <div class="field">
+      <label for="username">账号</label>
+      <input id="username" name="username" autocomplete="username" required autofocus>
+    </div>
+    <div class="field">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+    </div>
+    <button class="btn" type="submit" id="submit-btn">登 录</button>
+    <p class="error-msg" id="error"></p>
+  </form>
+</div>
+<script>
+const form = document.getElementById('login-form');
+const errorEl = document.getElementById('error');
+const btn = document.getElementById('submit-btn');
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  errorEl.textContent = '';
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: form.username.value.trim(), password: form.password.value }),
+    });
+    const data = await res.json();
+    if (!res.ok) { errorEl.textContent = data.message || '登录失败'; return; }
+    location.href = '/platform/admin';
+  } catch {
+    errorEl.textContent = '网络错误，请重试';
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
