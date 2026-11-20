@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import httpProxy from 'http-proxy';
-import { readJsonBody, sendJson } from './http.mjs';
+import { readJsonBody, sendJson, redirect } from './http.mjs';
 import { stripExportDocument, buildSettingsImport, renameTransferLabels, TRANSFER_MAX_BYTES } from './transfer.mjs';
 
 const BLOCKED_PATTERNS = [
@@ -135,6 +135,10 @@ export function createGatewayProxy({ manager, store }) {
   }
 
   async function handle(req, res, user, pathname) {
+    // 顶层直接访问控制台时套上 shell（含退出/修改密码/配额顶栏）；shell 内 iframe 请求 dest=iframe，照常取控制台。
+    if (req.method === 'GET' && pathname === '/' && req.headers['sec-fetch-dest'] === 'document') {
+      return redirect(res, '/platform/shell');
+    }
     if (req.method === 'GET' && pathname === '/api/capture') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(CAPTURE_IDLE_STATE));

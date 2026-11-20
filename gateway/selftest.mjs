@@ -269,6 +269,14 @@ try {
     assert.equal(body.recovery.pending, false);
   });
 
+  await test('HTTP：顶层访问控制台套用 shell，iframe 请求不重定向', async () => {
+    const top = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'document', ...userJar.header() }, redirect: 'manual' });
+    assert.equal(top.status, 302);
+    assert.equal(top.headers.get('location'), '/platform/shell');
+    const embedded = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() }, redirect: 'manual' });
+    assert.notEqual(embedded.status, 302, 'iframe 请求不能被重定向，否则 shell 嵌套循环');
+  });
+
   await test('HTTP：未绑定账号时导入配置被拒', async () => {
     const document = { format: 'crazywaterworld-accounts', version: 1, includeSettings: true,
       accounts: [{ settings: { format: 'crazywaterworld-automation', version: 14, settings: {} } }] };
