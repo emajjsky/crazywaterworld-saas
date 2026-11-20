@@ -256,8 +256,8 @@ try {
   });
 
   await test('HTTP：停用渠道被屏蔽，采集状态返回空闲', async () => {
-    for (const [method, route] of [['POST', '/api/capture/start'], ['POST', '/api/accounts/alipay-login/start'], ['POST', '/api/accounts/douyin-login/start']]) {
-      const res = await fetch(`${userBase}${route}`, { method, headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{}' });
+    for (const [method, route] of [['POST', '/api/capture/start'], ['POST', '/api/accounts/alipay-login/start'], ['POST', '/api/accounts/douyin-login/start'], ['POST', '/api/accounts/wechat-login/start'], ['GET', '/api/accounts/wechat-login/status'], ['POST', '/api/accounts/wechat-login/save']]) {
+      const res = await fetch(`${userBase}${route}`, { method, headers: { 'content-type': 'application/json', ...userJar.header() }, body: method === 'GET' ? undefined : '{}' });
       assert.equal(res.status, 403, route);
       assert.equal((await res.json()).error, 'channel_disabled', route);
     }

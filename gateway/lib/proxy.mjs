@@ -9,13 +9,14 @@ const BLOCKED_PATTERNS = [
   /^\/api\/capture(\/|$)/,
   /^\/api\/accounts\/alipay-login\//,
   /^\/api\/accounts\/douyin-login\//,
+  /^\/api\/accounts\/wechat-login\//,
 ];
 
 const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>启动中</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#444}p{font-size:14px}</style></head><body><p>控制台启动中，请稍候…</p></body></html>`;
 
 const HIDE_CHANNELS_CSS = '<style id="gw-channel-hide">'
   + 'button[data-login-channel="alipay"],button[data-login-channel="wechat"],'
-  + 'button[data-login-channel="douyin-qr"],button[data-login-channel="douyin"],'
+  + 'button[data-login-channel="wechat-qr"],button[data-login-channel="douyin"],'
   + '#account-add-channels details,#account-export-only{display:none!important}'
   + '</style>';
 
