@@ -102,6 +102,10 @@ export function createGatewayProxy({ manager, store }) {
     if (req.method === 'POST' && pathname === '/api/accounts/phone-login/save' && accountCount(uid) >= 1) {
       return { status: 403, body: { error: 'account_limit', message: '每个平台用户只能绑定一个游戏账号，请先删除现有账号' } };
     }
+    // 上游多区服角色会新增账号条目，同样受 1 用户 1 账号硬限制。
+    if (req.method === 'POST' && pathname === '/api/worlds/save-role') {
+      return { status: 403, body: { error: 'account_limit', message: '每个平台用户只能绑定一个游戏账号，不支持保存多区服角色' } };
+    }
     return null;
   }
 

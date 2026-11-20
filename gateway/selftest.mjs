@@ -297,6 +297,9 @@ try {
     const res = await fetch(`${userBase}/api/accounts/phone-login/save`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{}' });
     assert.equal(res.status, 403);
     assert.equal((await res.json()).error, 'account_limit');
+    const role = await fetch(`${userBase}/api/worlds/save-role`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{"confirm":true,"worldId":1001001}' });
+    assert.equal(role.status, 403, '多区服角色保存同样受 1 账号硬限制');
+    assert.equal((await role.json()).error, 'account_limit');
     const document = { format: 'crazywaterworld-accounts', version: 1, includeSettings: true,
       accounts: [{ settings: { format: 'crazywaterworld-automation', version: 14, settings: {} } }] };
     for (const route of ['/api/accounts/import/preview', '/api/accounts/export']) {
