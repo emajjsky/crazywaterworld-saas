@@ -135,9 +135,16 @@ export function createGatewayProxy({ manager, store }) {
   }
 
   async function handle(req, res, user, pathname) {
-    // 顶层直接访问控制台时套上 shell（含退出/修改密码/配额顶栏）；shell 内 iframe 请求 dest=iframe，照常取控制台。
-    if (req.method === 'GET' && pathname === '/' && req.headers['sec-fetch-dest'] === 'document') {
-      return redirect(res, '/platform/shell');
+    // 顶层访问控制台一律套 shell（含退出/修改密码/配额顶栏），不再强依赖 sec-fetch-dest。
+    // 仅排除 shell 自身的 iframe 取控制台：现代浏览器看 dest=iframe；不发 Sec-Fetch 头的
+    // 客户端看 Referer 是否为 /platform/shell，两者都识别不了才会重定向，避免嵌套循环。
+    if (req.method === 'GET' && pathname === '/' && String(req.headers.accept || '').includes('text/html')) {
+      const dest = req.headers['sec-fetch-dest'];
+      let shellFrame = dest === 'iframe';
+      if (!shellFrame && !dest) {
+        try { shellFrame = new URL(String(req.headers.referer || '')).pathname === '/platform/shell'; } catch {}
+      }
+      if (!shellFrame && dest !== 'empty') return redirect(res, '/platform/shell');
     }
     if (req.method === 'GET' && pathname === '/api/capture') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });

@@ -275,6 +275,11 @@ try {
     assert.equal(top.headers.get('location'), '/platform/shell');
     const embedded = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() }, redirect: 'manual' });
     assert.notEqual(embedded.status, 302, 'iframe 请求不能被重定向，否则 shell 嵌套循环');
+    const legacyTop = await fetch(`${userBase}/`, { headers: { accept: 'text/html', ...userJar.header() }, redirect: 'manual' });
+    assert.equal(legacyTop.status, 302, '不发 sec-fetch-dest 的客户端顶层访问也必须套 shell，否则无退出顶栏');
+    assert.equal(legacyTop.headers.get('location'), '/platform/shell');
+    const legacyFrame = await fetch(`${userBase}/`, { headers: { accept: 'text/html', referer: `${userBase}/platform/shell`, ...userJar.header() }, redirect: 'manual' });
+    assert.notEqual(legacyFrame.status, 302, '无 Sec-Fetch 头时 shell iframe 靠 Referer 识别，不能重定向');
   });
 
   await test('HTTP：未绑定账号时导入配置被拒', async () => {
