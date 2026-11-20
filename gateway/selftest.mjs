@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,8 +9,6 @@ import { beijingDay, addDays, grantDays, remainingDays, isQuotaValid, msUntilNex
 import { createStore, MAX_USERS } from './lib/store.mjs';
 import { hashPassword, verifyPassword, createSession, readCookie } from './lib/auth.mjs';
 import { createLogStore } from './lib/logs.mjs';
-import { createStateCache } from './lib/state.mjs';
-import { createGatewayProxy } from './lib/proxy.mjs';
 import { stripExportDocument, buildSettingsImport, renameTransferLabels } from './lib/transfer.mjs';
 
 const gatewayDir = path.dirname(fileURLToPath(import.meta.url));
@@ -151,79 +148,6 @@ await test('传输：导出剥离身份字段，导入只套用配置到已有�
   assert.ok(renamed.includes('已导入账号'), '渠道兜底文案不受影响');
 });
 
-await test('状态缓存：TTL 新鲜度、观看窗口、查询计数与级联清理', () => {
-  const s = createStateCache();
-  assert.ok(s.isStatePath('/api/overview'));
-  assert.ok(!s.isStatePath('/api/accounts'));
-  const now = 1_000_000;
-  assert.equal(s.isFresh('u', '/api/overview', now), false);
-  s.set('u', '/api/overview', { a: 1 }, now);
-  assert.equal(s.isFresh('u', '/api/overview', now + 29_999), true);
-  assert.equal(s.isFresh('u', '/api/overview', now + 30_000), false);
-  assert.deepEqual(s.get('u', '/api/overview').data, { a: 1 });
-  assert.equal(s.stats('u', now).watching, false);
-  s.touch('u', now);
-  assert.equal(s.stats('u', now + 59_999).watching, true);
-  assert.equal(s.stats('u', now + 60_000).watching, false);
-  assert.equal(s.watchingCount(now + 1000), 1);
-  s.countQuery('u');
-  s.countQuery('u');
-  assert.equal(s.stats('u', now).queries, 2);
-  s.clearUser('u');
-  assert.equal(s.get('u', '/api/overview'), null);
-  assert.equal(s.stats('u', now).lastSeen, null);
-  assert.equal(s.watchingCount(now), 0);
-});
-
-await test('代理缓存：回源回填、新鲜命中、上游故障回退陈旧、未就绪 503', async () => {
-  let hits = 0;
-  let mode = 'ok';
-  const upstream = http.createServer((req, res) => {
-    hits += 1;
-    res.writeHead(mode === 'fail' ? 500 : 200, { 'content-type': 'application/json' });
-    res.end(mode === 'fail' ? '{"error":"boom"}' : JSON.stringify({ overview: true, n: hits }));
-  });
-  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
-  const upPort = upstream.address().port;
-  let workerState = 'running';
-  const manager = { ensureRunning: () => ({ state: workerState, port: upPort }), userDataDir: () => temporary, get: () => null, status: () => [] };
-  const s = createStateCache();
-  const proxy = createGatewayProxy({ manager, store: {}, state: s });
-  const front = http.createServer((req, res) => {
-    proxy.handle(req, res, { id: 'u1', enabled: true }, new URL(req.url, 'http://localhost').pathname);
-  });
-  await new Promise((r) => front.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${front.address().port}`;
-  const hdr = { 'x-gw-dashboard': '1' };
-  try {
-    const first = await fetch(`${base}/api/overview`, { headers: hdr });
-    assert.equal(first.status, 200);
-    assert.equal(first.headers.get('x-gw-cached'), '0');
-    assert.equal(first.headers.get('x-gw-stale'), '0');
-    assert.equal(hits, 1);
-    const second = await fetch(`${base}/api/overview`, { headers: hdr });
-    assert.equal(second.headers.get('x-gw-cached'), '1');
-    assert.equal(hits, 1, '新鲜命中不应回源');
-    s.set('u1', '/api/overview', { overview: true, n: 1 }, Date.now() - 999_999);
-    mode = 'fail';
-    const stale = await fetch(`${base}/api/overview`, { headers: hdr });
-    assert.equal(stale.status, 200);
-    assert.equal(stale.headers.get('x-gw-stale'), '1');
-    assert.equal(stale.headers.get('x-gw-cached'), '1');
-    assert.deepEqual(await stale.json(), { overview: true, n: 1 });
-    s.clearUser('u1');
-    workerState = 'starting';
-    const starting = await fetch(`${base}/api/overview`, { headers: hdr });
-    assert.equal(starting.status, 503);
-    assert.equal((await starting.json()).error, 'worker_starting');
-    const plain = await fetch(`${base}/api/overview`);
-    assert.equal(plain.status, 503, '无 dashboard 头走普通代理分支');
-  } finally {
-    await new Promise((r) => front.close(r));
-    await new Promise((r) => upstream.close(r));
-  }
-});
-
 const userPort = await freePort();
 const adminPort = await freePort();
 const internalPort = await freePort();
@@ -331,29 +255,6 @@ try {
     assert.ok([502, 503].includes(proxied.status), `本机无协议包，worker 无法就绪，期望 502/503，实际 ${proxied.status}`);
   });
 
-  await test('HTTP：dashboard 路由鉴权与静态资源', async () => {
-    const anon = await fetch(`${userBase}/platform/dashboard`, { redirect: 'manual' });
-    assert.equal(anon.status, 302);
-    assert.equal(anon.headers.get('location'), '/platform/login');
-    const page = await fetch(`${userBase}/platform/dashboard`, { headers: userJar.header() });
-    assert.equal(page.status, 200);
-    assert.ok((await page.text()).includes('/platform/dashboard.js'));
-    assert.equal((await fetch(`${userBase}/platform/dashboard.js`)).status, 200);
-    assert.equal((await fetch(`${userBase}/platform/dashboard.css`)).status, 200);
-  });
-
-  await test('HTTP：dashboard 需求驱动拉取与观看监控', async () => {
-    const res = await fetch(`${userBase}/api/overview`, { headers: { 'x-gw-dashboard': '1', ...userJar.header() } });
-    assert.ok([502, 503].includes(res.status), `本机 worker 未就绪，期望 502/503，实际 ${res.status}`);
-    const overview = await (await fetch(`${adminBase}/api/admin/overview`, { headers: adminJar.header() })).json();
-    assert.ok(overview.watchingUsers >= 1, '发起 dashboard 请求后应记为正在观看');
-    const users = await (await fetch(`${adminBase}/api/admin/users`, { headers: adminJar.header() })).json();
-    const row = users.users.find((u) => u.id === uid);
-    assert.equal(row.presence.watching, true);
-    assert.equal(row.presence.queries, 0, 'worker 未就绪不应计入实际查询');
-    assert.ok(row.presence.lastSeen > 0);
-  });
-
   await test('HTTP：停用渠道被屏蔽，采集状态返回空闲', async () => {
     for (const [method, route] of [['POST', '/api/capture/start'], ['POST', '/api/accounts/alipay-login/start'], ['POST', '/api/accounts/douyin-login/start'], ['POST', '/api/accounts/wechat-login/start'], ['GET', '/api/accounts/wechat-login/status'], ['POST', '/api/accounts/wechat-login/save']]) {
       const res = await fetch(`${userBase}${route}`, { method, headers: { 'content-type': 'application/json', ...userJar.header() }, body: method === 'GET' ? undefined : '{}' });
@@ -374,9 +275,6 @@ try {
     assert.equal(top.headers.get('location'), '/platform/shell');
     const embedded = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() }, redirect: 'manual' });
     assert.notEqual(embedded.status, 302, 'iframe 请求不能被重定向，否则 shell 嵌套循环');
-    const legacy = await fetch(`${userBase}/`, { headers: { accept: 'text/html', ...userJar.header() }, redirect: 'manual' });
-    assert.equal(legacy.status, 302, '不发 sec-fetch-dest 的客户端顶层访问也应套 shell');
-    assert.equal(legacy.headers.get('location'), '/platform/shell');
   });
 
   await test('HTTP：未绑定账号时导入配置被拒', async () => {

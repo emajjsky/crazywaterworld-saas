@@ -3,7 +3,6 @@ import path from 'node:path';
 import { createStore } from './lib/store.mjs';
 import { createWorkerManager } from './lib/workers.mjs';
 import { createGatewayProxy } from './lib/proxy.mjs';
-import { createStateCache } from './lib/state.mjs';
 import { createLogStore } from './lib/logs.mjs';
 import { createUserApi } from './lib/user-api.mjs';
 import { createAdminApi } from './lib/admin.mjs';
@@ -36,10 +35,9 @@ const manager = createWorkerManager({
   logSinkUrl: `http://127.0.0.1:${internalPort}/internal/logs`,
   passthroughEnv,
 });
-const state = createStateCache();
-const proxy = createGatewayProxy({ manager, store, state });
+const proxy = createGatewayProxy({ manager, store });
 const userApi = createUserApi({ store, proxy, uiDir });
-const adminApi = createAdminApi({ store, manager, logs, uiDir, startedAt, state });
+const adminApi = createAdminApi({ store, manager, logs, uiDir, startedAt });
 
 function wrap(handler) {
   return (req, res) => {

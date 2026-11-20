@@ -15,7 +15,7 @@ function readJsonFile(file) {
   }
 }
 
-export function createAdminApi({ store, manager, logs, uiDir, startedAt, state }) {
+export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
   const limiter = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   setInterval(() => limiter.sweep(), 60000).unref();
 
@@ -51,7 +51,6 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt, state }
       allocations: user.allocations ?? [],
       workerState: worker?.proc ? worker.state : 'stopped',
       gameAccount: gameAccountSummary(user.id),
-      presence: state ? state.stats(user.id) : { lastSeen: null, watching: false, queries: 0 },
     };
   }
 
@@ -118,7 +117,6 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt, state }
         userLimit: MAX_USERS,
         activeQuota: users.filter((u) => isQuotaValid(u)).length,
         runningWorkers: manager.status().filter((s) => s.worker.state === 'running').length,
-        watchingUsers: state ? state.watchingCount() : 0,
         workers: manager.status(),
         uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
         memoryMb: Math.round(process.memoryUsage().rss / 1048576),
@@ -213,7 +211,6 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt, state }
       if (req.method === 'DELETE' && action === '') {
         manager.remove(user.id);
         logs.removeUser(user.id);
-        state?.clearUser(user.id);
         store.removeUser(user.id);
         return sendJson(res, 200, { ok: true });
       }

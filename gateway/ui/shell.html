@@ -18,21 +18,9 @@
       <button class="btn ghost small" id="logout-btn">退出</button>
     </div>
   </div>
-  <div class="shell-tabs" id="shell-tabs">
-    <button class="shell-tab active" data-src="/platform/dashboard">游戏信息</button>
-    <button class="shell-tab" data-src="/">挂机配置</button>
-  </div>
-  <iframe class="console-frame" id="console" src="/platform/dashboard" allow="clipboard-write"></iframe>
+  <iframe class="console-frame" id="console" src="/" allow="clipboard-write"></iframe>
 </div>
 <script>
-const frame = document.getElementById('console');
-document.getElementById('shell-tabs').addEventListener('click', (e) => {
-  const tab = e.target.closest('.shell-tab');
-  if (!tab || tab.classList.contains('active')) return;
-  document.querySelectorAll('.shell-tab').forEach((t) => t.classList.toggle('active', t === tab));
-  frame.src = tab.dataset.src;
-});
-
 async function loadMe() {
   const res = await fetch('/platform/api/me');
   if (res.status === 401) { location.href = '/platform/login'; return; }

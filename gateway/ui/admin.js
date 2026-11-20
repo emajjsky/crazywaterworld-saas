@@ -33,7 +33,6 @@ async function loadOverview() {
     ['用户', `${data.userCount} / ${data.userLimit}`],
     ['配额有效', data.activeQuota],
     ['运行中 worker', data.runningWorkers],
-    ['正在观看', data.watchingUsers ?? 0],
     ['网关内存', `${data.memoryMb} MB`],
     ['运行时长', `${Math.floor(data.uptimeSeconds / 3600)} 小时`],
   ].map(([lbl, num]) => `<div class="stat"><div class="num">${esc(num)}</div><div class="lbl">${esc(lbl)}</div></div>`).join('');
@@ -60,15 +59,6 @@ function accountCell(user) {
   return `${esc(name)} <span class="muted">s${esc(acc.worldId ?? '?')}</span> ${auto}`;
 }
 
-function presenceCell(user) {
-  const p = user.presence;
-  if (!p || !p.lastSeen) return '<span class="muted">从未观看</span>';
-  const watch = p.watching ? '<span class="tag ok">正在看</span>' : '<span class="tag off">离开</span>';
-  const ago = Math.max(0, Math.round((Date.now() - p.lastSeen) / 1000));
-  const when = ago < 60 ? `${ago} 秒前` : ago < 3600 ? `${Math.round(ago / 60)} 分钟前` : `${Math.round(ago / 3600)} 小时前`;
-  return `${watch}<br><span class="muted">${when} · 查询 ${p.queries}</span>`;
-}
-
 async function loadUsers() {
   const data = await api('/api/admin/users');
   users = data.users;
@@ -80,7 +70,6 @@ async function loadUsers() {
       <td>${accountCell(u)}</td>
       <td>${quotaTag(u)}</td>
       <td>${workerTag(u)}</td>
-      <td>${presenceCell(u)}</td>
       <td>${esc(u.note) || '<span class="muted">-</span>'}</td>
       <td><div class="row-actions">
         <button class="btn small" data-act="quota" data-id="${esc(u.id)}">分配配额</button>

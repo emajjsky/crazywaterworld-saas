@@ -36,41 +36,11 @@ const CAPTURE_IDLE_STATE = {
   qr: { kind: 'none', note: '此部署不支持微信采集，请使用手机号密码或验证码登录。' },
 };
 
-export function createGatewayProxy({ manager, store, state }) {
+export function createGatewayProxy({ manager, store }) {
   const proxy = httpProxy.createProxyServer({ changeOrigin: true, ws: false, selfHandleResponse: true });
-
-  function sendState(res, data, ts, stale, cached) {
-    res.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-gw-updated-at': String(ts),
-      'x-gw-stale': stale ? '1' : '0',
-      'x-gw-cached': cached ? '1' : '0',
-    });
-    res.end(JSON.stringify(data));
-  }
 
   proxy.on('proxyRes', (proxyRes, req, res) => {
     const type = String(proxyRes.headers['content-type'] || '');
-    if (req.__gwState && type.includes('application/json')) {
-      const chunks = [];
-      proxyRes.on('data', (chunk) => chunks.push(chunk));
-      proxyRes.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        const { uid, path: apiPath, stale } = req.__gwState;
-        if (proxyRes.statusCode === 200) {
-          try {
-            const data = JSON.parse(raw);
-            state.set(uid, apiPath, data);
-            return sendState(res, data, Date.now(), false, false);
-          } catch {}
-        }
-        if (stale) return sendState(res, stale.data, stale.ts, true, true);
-        res.writeHead(proxyRes.statusCode, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(raw);
-      });
-      return;
-    }
     if (req.__gwStripExport && type.includes('application/json')) {
       const chunks = [];
       proxyRes.on('data', (chunk) => chunks.push(chunk));
@@ -105,9 +75,6 @@ export function createGatewayProxy({ manager, store, state }) {
   });
 
   proxy.on('error', (err, req, res) => {
-    if (req.__gwState?.stale && !res.headersSent) {
-      return sendState(res, req.__gwState.stale.data, req.__gwState.stale.ts, true, true);
-    }
     if (res.headersSent) {
       res.end();
       return;
@@ -169,38 +136,12 @@ export function createGatewayProxy({ manager, store, state }) {
 
   async function handle(req, res, user, pathname) {
     // 顶层直接访问控制台时套上 shell（含退出/修改密码/配额顶栏）；shell 内 iframe 请求 dest=iframe，照常取控制台。
-    // 不强依赖 sec-fetch-dest：部分 WebView/旧浏览器不发该头，只要不是 iframe/empty 的 HTML 导航都视为顶层。
-    const fetchDest = req.headers['sec-fetch-dest'];
-    if (req.method === 'GET' && pathname === '/' && String(req.headers.accept || '').includes('text/html') && fetchDest !== 'iframe' && fetchDest !== 'empty') {
+    if (req.method === 'GET' && pathname === '/' && req.headers['sec-fetch-dest'] === 'document') {
       return redirect(res, '/platform/shell');
     }
     if (req.method === 'GET' && pathname === '/api/capture') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(CAPTURE_IDLE_STATE));
-      return;
-    }
-    // 游戏信息 dashboard：需求驱动的状态缓存。仅带 X-GW-Dashboard 头的白名单 GET 走缓存，
-    // 不影响 fork 控制台自身的同名 API 调用。缓存新鲜直接给；否则回源 worker 并回填。
-    if (state && req.method === 'GET' && req.headers['x-gw-dashboard'] === '1' && state.isStatePath(pathname)) {
-      state.touch(user.id);
-      const cached = state.get(user.id, pathname);
-      if (state.isFresh(user.id, pathname)) return sendState(res, cached.data, cached.ts, false, true);
-      const entry = manager.ensureRunning(user);
-      if (!entry) {
-        if (cached) return sendState(res, cached.data, cached.ts, true, true);
-        res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'quota_expired', message: '配额已到期，请联系管理员分配' }));
-        return;
-      }
-      if (entry.state !== 'running') {
-        if (cached) return sendState(res, cached.data, cached.ts, true, true);
-        res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'retry-after': '2' });
-        res.end(JSON.stringify({ error: 'worker_starting' }));
-        return;
-      }
-      state.countQuery(user.id);
-      req.__gwState = { uid: user.id, path: pathname, stale: cached };
-      proxy.web(req, res, { target: `http://127.0.0.1:${entry.port}`, headers: { 'accept-encoding': 'identity' } });
       return;
     }
     if (req.method === 'POST' && pathname === '/api/accounts/export') {
