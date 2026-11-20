@@ -412,6 +412,21 @@ await test('验证码冷却绑定手机号，改手机号清空旧验证码', as
   assert.equal(f.node('phone-send-code').disabled, false);
 });
 
+await test('手机号自动填充格式归一化后再发送短信与登录', async () => {
+  for (const raw of ['138 0013 8000', '+8613800138000', '008613800138000', '138-0013-8000']) {
+    const f = fixture();
+    f.click('phone-sms-tab');
+    f.input('phone-number', raw);
+    await f.sendCode();
+    assert.equal(f.node('phone-number').value, '13800138000', '输入框应回写归一化号码');
+    assert.deepEqual(f.calls('/send-code')[0].payload, { confirm: true, phone: '13800138000' });
+    assert.match(f.node('phone-send-code').textContent, /60 秒/, '冷却计时须绑定归一化号码');
+    f.input('phone-code', '123456');
+    await f.submit('sms');
+    assert.deepEqual(f.calls()[0].payload, { confirm: true, phone: '13800138000', code: '123456' });
+  }
+});
+
 await test('登录预览到期后阻止保存，返回后清理服务端预览', async () => {
   const f = fixture();
   addMultipleRoles(f);

@@ -22,7 +22,7 @@ function phoneHint(text, bad = false) {
 }
 
 function updateSmsButton() {
-  const left = Math.max(0, Math.ceil(((smsCooldowns.get($('phone-number').value.trim()) || 0) - Date.now()) / 1000));
+  const left = Math.max(0, Math.ceil(((smsCooldowns.get(normalizePhone($('phone-number').value)) || 0) - Date.now()) / 1000));
   $('phone-send-code').disabled = phoneBusy || left > 0;
   $('phone-send-code').textContent = left > 0 ? left + ' 秒后重新获取' : '获取验证码';
 }
@@ -59,6 +59,11 @@ function phoneInvalid(id, message) {
   $(id).focus();
 }
 
+// 手机 tel 自动填充/通讯录常带入空格、连字符或 +86 前缀，校验前先归一化为 11 位号码。
+function normalizePhone(value) {
+  return String(value ?? '').replace(/[\s\-().]/g, '').replace(/^(?:\+?86|0086)/, '');
+}
+
 function concealPhonePassword() {
   $('phone-password').type = 'password';
   $('phone-password-toggle').textContent = '显示';
@@ -69,10 +74,10 @@ function concealPhonePassword() {
 function switchPhoneMode(mode) {
   if (phoneBusy) return;
   const password = mode === 'password';
-  if (!password && !$('phone-number').value && /^1[3-9][0-9]{9}$/.test($('phone-account').value.trim())) {
-    $('phone-number').value = $('phone-account').value.trim();
+  if (!password && !$('phone-number').value && /^1[3-9][0-9]{9}$/.test(normalizePhone($('phone-account').value))) {
+    $('phone-number').value = normalizePhone($('phone-account').value);
   }
-  if (password && !$('phone-account').value) $('phone-account').value = $('phone-number').value.trim();
+  if (password && !$('phone-account').value) $('phone-account').value = normalizePhone($('phone-number').value);
   phoneMode = mode;
   for (const name of ['password', 'sms']) {
     const selected = name === mode;
@@ -306,7 +311,8 @@ $('phone-password-panel').onsubmit = event => {
 $('phone-sms-panel').onsubmit = event => {
   event.preventDefault();
   if (phoneBusy) return;
-  const phone = $('phone-number').value.trim();
+  const phone = normalizePhone($('phone-number').value);
+  $('phone-number').value = phone;
   const code = $('phone-code').value.trim();
   if (!/^1[3-9][0-9]{9}$/.test(phone)) return phoneInvalid('phone-number', '请输入 APP 绑定的 11 位大陆手机号。');
   if (!code) return phoneInvalid('phone-code', '请输入短信验证码，可先点击「获取验证码」。');
@@ -315,7 +321,8 @@ $('phone-sms-panel').onsubmit = event => {
 
 $('phone-send-code').onclick = () => {
   if (phoneBusy || $('phone-send-code').disabled) return;
-  const phone = $('phone-number').value.trim();
+  const phone = normalizePhone($('phone-number').value);
+  $('phone-number').value = phone;
   if (!/^1[3-9][0-9]{9}$/.test(phone)) return phoneInvalid('phone-number', '请输入 APP 绑定的 11 位大陆手机号。');
   const generation = phoneGeneration;
   openConfirm('发送短信验证码', [el('p', null, '将向 ' + phone + ' 发送 APP 登录验证码。')], async () => {
