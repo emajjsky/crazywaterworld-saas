@@ -88,7 +88,6 @@ function fixture({ navigation = false } = {}) {
     const closeHelpTip = () => {};
     const location = { get hash() { return env.hash; } };
     const history = { replaceState(state, title, hash) { env.hash = hash; } };
-    const Option = function(text, value) { const option = el('option', '', text); option.value = value; return option; };
     const clear = node => { for (const child of [...node.children]) child.remove(); return node; };
     configRenderUsage = () => {};
     configUpdateState = () => {};
@@ -156,7 +155,7 @@ test('军备竞赛主项平铺且参数可展开收起，全天参与与积分�
   assert(!group.fields.some(field => /(?:Start|End)$/.test(field.key) || field.kind === 'time'));
   assert.deepEqual(f.widget('weeklyActivity.petStop').spec.options, [['allDay','全天参与'],['score','达到积分值时']]);
   const ids = [...f.editor.groups.values()].filter(item => item.category === 'daily').map(item => item.id);
-  assert.equal(ids.indexOf('ad-rewards'), ids.indexOf('daily-actions') + 1);
+  assert.equal(ids.indexOf('ad-rewards'), ids.indexOf('discount-shop') + 1);
   const panel = f.env.node('config-group-weekly-activities');
   assert.equal(panel.querySelectorAll('details').length, 0);
   assert.equal(panel.querySelectorAll('.config-field-section').length, 0);
@@ -208,7 +207,7 @@ test('军备竞赛主项平铺且参数可展开收起，全天参与与积分�
 test('英雄、藏品、装备各有唯一设置入口，原有分组书签指向新分类', () => {
   const f = fixture({ navigation: true }); f.renderPage();
   const categories = {
-    heroes: ['heroes', 'hero-recruit'],
+    heroes: ['heroes', 'hero-recruit', 'appointments'],
     antique: ['antique', 'antique-recruit'],
     equipment: ['forge'],
   };
@@ -218,11 +217,12 @@ test('英雄、藏品、装备各有唯一设置入口，原有分组书签指�
       f.env.hash = '#config-group-' + group; f.applyHash();
       assert(visible(f.env.node('config-group-' + group)));
       assert.equal(f.editor.category, category);
-      assert.equal(f.env.node('config-preview-scope').value, 'module:' + group);
+      assert.equal(f.editor.selectedGroups[category], group);
     }
   }
   for (const [id, keys] of Object.entries({
-    'hero-recruit': ['schedule.freeRecruit', 'schedule.ticketRecruit', 'schedule.heroAdRecruit', 'schedule.heroRecruitRewards'],
+    'hero-recruit': ['schedule.freeRecruit', 'schedule.heroAdRecruit', 'schedule.heroRecruitRewards'],
+    appointments: ['appointments.enabled', 'appointments.priorities'],
     'antique-recruit': ['schedule.freeAntiqueRecruit', 'schedule.antiqueAdRecruit', 'schedule.antiqueRecruitRewards'],
   })) assert.deepEqual(new Set(f.editor.groups.get(id).fields.map(field => field.key)), new Set(keys));
   for (const key of ['schedule.equipmentCollect', 'schedule.equipmentCraft']) {
@@ -231,7 +231,7 @@ test('英雄、藏品、装备各有唯一设置入口，原有分组书签指�
   f.env.hash = '#config-group-equipment-legacy'; f.applyHash();
   assert(visible(f.env.node('config-group-forge')));
   assert.equal(f.editor.category, 'equipment');
-  assert.equal(f.env.node('config-preview-scope').value, 'module:forge');
+  assert.equal(f.editor.selectedGroups.equipment, 'forge');
   f.env.hash = '#config-group-daily-collections'; f.applyHash();
   assert(visible(f.env.node('config-group-hero-recruit')));
   assert.equal(f.env.saves, 0);
@@ -265,7 +265,7 @@ test('建筑与多分组分类切换、键盘导航和旧链接都能定位同�
   f.activateGroup('farm');
   f.env.node('config-family-construction').onclick();
   assert(visible(f.env.node('config-group-building')));
-  assert.equal(f.env.node('config-preview-scope').value, 'module:building');
+  assert.equal(f.editor.selectedGroups.base, 'building');
   assert.equal(f.env.hash, '#config-group-building');
   f.env.node('config-family-construction').onkeydown({ key: 'ArrowRight', preventDefault() {} });
   assert(visible(f.env.node('config-group-farm')), '再次进入生产保留上次选择');
@@ -306,10 +306,12 @@ test('所有显式父项位于同组，字段无重复且依赖无环', () => {
   for (const [child, parent] of [
     ['farm.crops', 'farm.customPlant'], ['pet.quality', 'pet.breed'],
     ['forge.universalReserve', 'forge.universal'], ['museum.matchedFactor', 'museum.materialFactor'],
-    ['merchant.autoBuyPointers', 'merchant.autoSpeedUp'], ['merchant.pointerDailyDiamondLimit', 'merchant.autoBuyPointers'],
+    ['merchant.pointerDailyDiamondLimit', 'merchant.autoBuyPointers'],
     ['silicon.fleets.0.huntPlayers', 'silicon.fleets.0.huntEnabled'],
     ['antique.targetStar', 'antique.star'],
     ['cityWar.recallLeadMinutes', 'cityWar.recallSilicon'], ['treasure.recallLeadMinutes', 'treasure.recallSilicon'],
+    ['treasure.chaseNames', 'treasure.chase'], ['treasure.chaseWindows', 'treasure.chase'], ['treasure.chaseSpeedUp', 'treasure.chase'],
+    ['treasure.chaseTargetSeconds', 'treasure.chaseSpeedUp'], ['treasure.chaseDailyDiamondLimit', 'treasure.chaseSpeedUp'],
     ['treasure.outboundSpeedUp', 'treasure.marchSpeedUp'], ['treasure.marchTargetSeconds', 'treasure.outboundSpeedUp'],
     ['treasure.returnSpeedUp', 'treasure.marchSpeedUp'], ['treasure.returnTargetSeconds', 'treasure.returnSpeedUp'], ['treasure.dailyDiamondLimit', 'treasure.outboundSpeedUp'], ['treasure.returnDailyDiamondLimit', 'treasure.returnSpeedUp'],
   ]) assert.equal(fields.get(child)?.parent, parent, child);
@@ -343,6 +345,21 @@ test('设置页不再出现汽油保留量或消费上限，其他资源约束�
   const f=fixture();f.renderPage();
   for(const key of ['worldBoss.petrolReserve','radar.petrolReserve','radar.dailyPetrolLimit','pirateHunt.petrolReserve','pirateHunt.fuelBudget','treasure.petrolReserve','treasure.maxRepairCost','treasure.dailyRepairPetrolLimit','cityWar.petrolReserve','cityWar.maxRepairCost','cityWar.dailyPetrolLimit','silicon.petrolReserve','silicon.dailyPetrolLimit','silicon.fleets.0.maxRepairCost'])assert.equal(f.widget(key),undefined,key);
   assert(f.widget('resources.diamondDailyLimit'));
+});
+
+test('海盗设置只为免费扫荡显示种类选择，自动首杀按类设置连败上限', () => {
+  const f = fixture(); f.renderPage();
+  for (const key of ['pirateHunt.types', 'pirateHunt.maxLevel']) assert.equal(f.widget(key), undefined);
+  assert.equal(f.widget('pirateSweep.type'), undefined);
+  const sweep = f.widget('pirateSweep.types').spec;
+  assert.equal(sweep.kind, 'multi');
+  assert.equal(sweep.label, '免费扫荡目标');
+  assert.deepEqual(sweep.options.map(option => option[0]), ['1', '2', '3']);
+  f.set('pirateSweep.types', ['1','3']);
+  assert(!f.widget('pirateSweep.times1').node.hidden);
+  assert(f.widget('pirateSweep.times2').node.hidden);
+  assert(!f.widget('pirateSweep.times3').node.hidden);
+  assert.equal(f.widget('pirateHunt.maxFailures').spec.label, '每类连续战败上限');
 });
 
 test('海兽、博物馆和情报只展示统一配置，探宝单开关直接展开参数', () => {
@@ -508,22 +525,24 @@ test('不连续的培育参数跟随所属开关，并保持同级设置顺序',
   assert.equal(f.widget('pet.quality').node.parentElement, breed.childPanel);
 });
 
-test('三级开关关闭隐藏全部后代，重新启用保留子开关与预算', () => {
+test('指南针加速与钻石补购可分别设置，关闭补购保留预算', () => {
   const f = fixture();
   Object.assign(f.editor.draft.merchant, { autoSpeedUp: true, autoBuyPointers: true, pointerDailyDiamondLimit: 300 });
   f.mount(f.merchantFields.filter(field => [
     'merchant.autoSpeedUp', 'merchant.autoBuyPointers', 'merchant.pointerDailyDiamondLimit',
   ].includes(field.key)));
-  const parent = f.widget('merchant.autoSpeedUp'), purchase = f.widget('merchant.autoBuyPointers');
+  const purchase = f.widget('merchant.autoBuyPointers');
   const budget = f.widget('merchant.pointerDailyDiamondLimit');
-  assert(!visible(budget.node),'已开启的配置也默认收起');f.expand('merchant.autoSpeedUp','merchant.autoBuyPointers');
+  assert(!visible(budget.node),'已开启的配置也默认收起');f.expand('merchant.autoBuyPointers');
   assert(visible(budget.node));
   f.set('merchant.autoSpeedUp', false);
-  assert(!visible(purchase.node)); assert(!visible(budget.node));
+  assert(visible(purchase.node)); assert(visible(budget.node));
   assert.equal(f.editor.draft.merchant.autoBuyPointers, true);
   assert.equal(f.editor.draft.merchant.pointerDailyDiamondLimit, 300);
-  f.set('merchant.autoSpeedUp', true);
-  assert(visible(budget.node)); assert.equal(parent.disclosure.getAttribute('aria-expanded'), 'true');
+  f.set('merchant.autoBuyPointers', false);
+  assert(!visible(budget.node)); assert.equal(f.editor.draft.merchant.pointerDailyDiamondLimit, 300);
+  f.set('merchant.autoBuyPointers', true);
+  assert(visible(budget.node)); assert.equal(purchase.disclosure.getAttribute('aria-expanded'), 'true');
 });
 
 test('三支硅矿舰队仅展示去程和回城的加速开关、阈值和预算', () => {
@@ -613,22 +632,22 @@ test('更换已收起的下拉模式保持收起，显式展开后按条件显�
   assert.equal(f.env.saves, 2);
 });
 
-test('收起子组与关闭多层开关时焦点回到仍可见的父控件', () => {
+test('收起预算或关闭钻石补购时焦点回到购买开关', () => {
   const f = fixture();
   Object.assign(f.editor.draft.merchant, { autoSpeedUp: true, autoBuyPointers: true });
   f.mount(f.merchantFields.filter(field => [
     'merchant.autoSpeedUp', 'merchant.autoBuyPointers', 'merchant.pointerDailyDiamondLimit',
   ].includes(field.key)));
-  const parent = f.widget('merchant.autoSpeedUp'), purchase = f.widget('merchant.autoBuyPointers');
+  const purchase = f.widget('merchant.autoBuyPointers');
   const budget = f.widget('merchant.pointerDailyDiamondLimit');
-  f.expand('merchant.autoSpeedUp','merchant.autoBuyPointers');
+  f.expand('merchant.autoBuyPointers');
   budget.control.focus(); purchase.disclosure.onclick();
   assert(!visible(budget.node)); assert.equal(f.env.focused, purchase.control);
   assert.equal(f.env.saves, 0);
   purchase.disclosure.onclick(); budget.control.focus();
-  f.set('merchant.autoSpeedUp', false);
-  assert(!visible(purchase.node)); assert(!visible(budget.node));
-  assert.equal(f.env.focused, parent.control); assert(visible(parent.control));
+  f.set('merchant.autoBuyPointers', false);
+  assert(visible(purchase.node)); assert(!visible(budget.node));
+  assert.equal(f.env.focused, purchase.control); assert(visible(purchase.control));
 });
 
 test('模块主控单独置顶后子项回到组级，各字段只渲染一次', () => {
@@ -646,6 +665,28 @@ test('模块主控单独置顶后子项回到组级，各字段只渲染一次',
       }
     }
   }
+});
+
+test('任务与领奖沿用图鉴和 VIP 的偏好，旧总开关可在挂机配置启停', () => {
+  const f = fixture({ navigation: true });
+  const { draft } = f.editor;
+  draft.schedule.fishBook = draft.schedule.vipDaily = true;
+  f.renderPage();
+  const rewards = f.editor.groups.get('rewards');
+  for (const key of ['schedule.fishBook', 'activityAutomation.vip', 'schedule.vipDaily', 'schedule.vipDailyGift']) {
+    assert.equal(rewards.fields.filter(field => field.key === key).length, 1);
+  }
+  assert.equal(f.widget('schedule.fishBook').control.getAttribute('aria-checked'), 'false');
+  f.set('schedule.fishBook', true);
+  assert.equal(f.editor.draft.activityAutomation.fish, true);
+  assert.equal(f.editor.draft.schedule.fishBook, true);
+  f.set('schedule.fishBook', false);
+  assert.equal(f.editor.draft.schedule.fishBook, false);
+  f.set('activityAutomation.vip', true);
+  assert.equal(f.widget('schedule.vipDaily').control.getAttribute('aria-checked'), 'true');
+  assert.equal(f.widget('schedule.vipDailyGift').control.getAttribute('aria-checked'), 'false');
+  f.set('activityAutomation.vip', false);
+  assert.equal(f.editor.draft.schedule.vipDaily, true);
 });
 
 test('世界Boss领奖只在世界分组出现，首战派遣与领奖独立控制', () => {
@@ -669,10 +710,15 @@ test('世界Boss领奖只在世界分组出现，首战派遣与领奖独立控�
   assert(visible(reward.node), '关闭首战后领奖仍可编辑');
   const ids = [...f.editor.groups.values()].filter(item => item.category === 'daily').map(item => item.id);
   const daily = ids.indexOf('daily-actions');
-  assert.deepEqual(ids.slice(daily - 2, daily + 2), ['league', 'arena', 'daily-actions', 'ad-rewards']);
-  assert.deepEqual(f.editor.groups.get('arena').fields.map(field => field.key), ['schedule.arena', 'arena.target', 'arena.maxPowerRatio', 'arena.dailyBattleLimit', 'arena.claimTask']);
+  assert.deepEqual(ids.slice(daily - 2, daily + 3), ['league', 'arena', 'daily-actions', 'discount-shop', 'ad-rewards']);
+  assert.deepEqual(f.editor.groups.get('arena').fields.map(field => field.key), ['schedule.arena', 'arena.challengeHigher', 'arena.challengeLimit', 'arena.target', 'arena.maxPowerRatio', 'arena.fallbackWeakest', 'arena.sweepLower', 'arena.sweepLimit', 'arena.claimTask']);
   assert.deepEqual(f.editor.groups.get('league').fields.map(field => field.key),
-    ['schedule.leagueChallenge', 'league.target', 'league.maxPowerRatio', 'league.dailyBattleLimit', 'league.claimTask', 'schedule.leagueCollect', 'schedule.leaguePassRewards']);
+    ['schedule.leagueChallenge', 'league.maxPowerRatio', 'league.dailyBattleLimit', 'league.claimTask', 'schedule.leagueCollect', 'schedule.leaguePassRewards']);
+  for (const [key, owner] of [['dailies.claimTasks', 'rewards'], ['arena.claimTask', 'arena'], ['league.claimTask', 'league'],
+    ['schedule.leagueCollect', 'league'], ['schedule.leaguePassRewards', 'league']]) {
+    assert.deepEqual([...f.editor.groups.values()].filter(group => group.fields.some(field => field.key === key)).map(group => group.id), [owner]);
+  }
+  assert(!f.widget('schedule.dailyRewards'), '旧的统一领奖开关不应显示');
   f.env.hash = '#config-group-daily-challenges'; f.applyHash();
   assert.equal(f.editor.selectedGroups.daily, 'league');
 });

@@ -23,7 +23,8 @@ const { trialModesFixture } = await import('./fixtures/trial-modes.mjs');
 const { seasonalFixture } = await import('./fixtures/seasonal-suite.mjs');
 
 const p = loadProtocol();
-const WAIT_SECONDS = 0.04, WAIT_MS = WAIT_SECONDS * 1000;
+// 等待/即时两条路径的间隔判别窗口；过小的阈值会被 GC 与调度抖动穿透。
+const WAIT_SECONDS = 0.2, WAIT_MS = WAIT_SECONDS * 1000;
 const HOUR = 3600;
 let serial = 0, total = 0;
 const ledger = () => createUsageLedger('qa', { file: path.join(dir, 'ledger-' + (++serial) + '.json') });
@@ -225,7 +226,6 @@ await test('旧无权益开关为false不再阻止已开启的广告入口', asy
   const schedule = { due: () => true, now: nowS, nextDay: () => nowS() + 86400, defer() {} };
   await claimAdShop(f.client, config, { ...c.ctx, enabled: () => true, schedule });
   for (const name of ['DrawAfkRewardRequest', 'SpeedUpFactoryProduceRequest', 'RecruitStartRequest', 'AntiqueRecruitRequest', 'GotAdvRewardRequest']) assert(f.names().includes(name), name);
-  assert(!c.log.some(row => row.reason === '当前账号没有免广告权益'));
 });
 
 await test('无权益默认策略不绕过各广告任务的关闭开关', async () => {

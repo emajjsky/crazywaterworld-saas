@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { merchantActionSeconds, merchantSettings, merchantTiming, optimizePurchasePlan, planMerchant } from '../src/merchant-planner.mjs';
+import { merchantStrategyPlan } from '../src/merchant-strategy.mjs';
 
 const table = data => ({ data });
 const now = Date.UTC(2026, 10, 12, 4, 10) / 1000;
@@ -23,7 +24,7 @@ function fixture() {
   const market = { goods: [{ goodsId: 1, price: 50, stock: 0 }], specGoodsId: 1 };
   const radar = { radar: [{ cityId: 10, specGoodsId: 1, rareGoodsId: 0 }, { cityId: 20, specGoodsId: 2, rareGoodsId: 0 },
     { cityId: 30, specGoodsId: 3, rareGoodsId: 0 }] };
-  const f = { config, event, state, market, radar, now, visited: [], settings: {}, markets: [] };
+  const f = { config, event, state, market, radar, now, visited: [], settings: { estimateDiscountPercent: 10 }, markets: [] };
   f.plan = () => planMerchant(config, event, state, f.market, f.radar, f.now, f.visited,
     { settings: f.settings, markets: f.markets, actionSeconds: f.actionSeconds });
   f.batch = (extra = {}) => ({ pid: 1, goodsId: 1, cityId: 10, buyPrice: 50, num: 10, ...extra });
@@ -33,6 +34,20 @@ function fixture() {
 }
 let tests = 0;
 const test = (name, fn) => { fn(); tests++; console.log('通过：' + name); };
+
+test('默认零折扣按原价差买货，无利可图时仍可空船寻价', () => {
+  const f = fixture();
+  f.settings = {};
+  f.market.goods[0].price = 99;
+  const buy = f.plan();
+  assert.equal(buy.kind, 'buy');
+  assert.equal(buy.purchases[0].expectedPrice, 100);
+  assert.equal(buy.expectedProfit, 11);
+  f.market.goods[0].price = 100;
+  const explore = f.plan();
+  assert.equal(explore.kind, 'move');
+  assert.equal(explore.exploration, true);
+});
 
 test('配置归一化与北京时间交易、刷新边界使用真实配置', () => {
   const f = fixture(), timing = merchantTiming(f.config, f.event, f.now);
@@ -142,6 +157,183 @@ test('单位容量收益与组合采购取代单商品跌幅优先', () => {
   assert.equal(plan.expectedProfit, 93);
 });
 
+test('采购估值相同优先运往共享紧缺港，实价估算更差时不追紧缺', () => {
+  const f = fixture();
+  f.radar.radar.find(row => row.cityId === 30).rareGoodsId = 1;
+  assert.equal(f.plan().destination, 30);
+  f.markets = [f.history(30, 55)];
+  assert.equal(f.plan().destination, 20);
+});
+
+test('仅有薄利时首趟按设置等待，随后买货出航，到港按实价卖出', () => {
+  const f = fixture();
+  f.now = Date.UTC(2026, 10, 12, 2) / 1000;
+  f.settings.firstDepartureWaitMinutes = 10;
+  const next = () => merchantStrategyPlan(f.plan(), f.config, f.event, f.state, merchantSettings(f.settings), f.now);
+  f.market.goods[0].price = 95;
+  f.radar.radar = [{ cityId: 20, specGoodsId: 2 }];
+  assert.equal(next().kind, 'wait');
+  f.now += 600;
+  const buy = next();
+  assert.equal(buy.mode, 'THIN_MARGIN');
+  assert.equal(buy.kind, 'buy');
+  assert.equal(buy.count, 10);
+  assert.equal(buy.expectedProfit, 52);
+  f.state.player.coins -= buy.price * buy.count;
+  f.state.player.goods = [f.batch({ buyPrice: buy.price, num: buy.count })];
+  const move = next();
+  assert.equal(move.kind, 'move');
+  assert.equal(move.destination, buy.destination);
+  assert.equal(move.expectedProfit, buy.expectedProfit);
+  f.state.cargo.cityId = move.destination;
+  f.now = move.arrival;
+  f.market.goods[0].price = 94;
+  assert.notEqual(next().kind, 'sell');
+  f.market.goods[0].price = 96;
+  assert.equal(next().gain, 11);
+});
+
+test('有稳妥航线只补同港正收益货物，原批次的出售时间优先', () => {
+  const f = fixture();
+  f.radar.radar = [{ cityId: 20, specGoodsId: 3 }, { cityId: 30, specGoodsId: 1 }];
+  f.state.player.goods = [f.batch({ num: 3 })];
+  f.market.goods = [{ goodsId: 2, price: 190, stock: 16 }];
+  const buy = f.plan();
+  assert.equal(buy.kind, 'buy');
+  assert.equal(buy.mode, 'THIN_MARGIN');
+  assert.equal(buy.destination, 20);
+  assert.equal(buy.count, 4);
+  const late = f.event.endTime;
+  f.settings.liquidationMinutes = 0;
+  f.event.endTime = f.now + 7200 + 181;
+  assert.equal(f.plan().kind, 'move', '剩余三轮不足以采购、出航并卖出两个批次');
+  f.event.endTime = late;
+  f.state.player.goods.push(f.batch({ pid: 2, goodsId: 2, buyPrice: 190, num: 4 }));
+  f.state.player.coins -= buy.price * buy.count;
+  f.market.goods[0].stock += buy.count;
+  const move = f.plan();
+  assert.equal(move.kind, 'move');
+  assert.equal(move.destination, 20);
+  assert.deepEqual(move.salePids, [1, 2]);
+});
+
+test('共享紧缺港参考同基准价紧缺货实价，空船先采购，装货后按同一估价选港', () => {
+  const f = fixture();
+  f.config.tables.TradeGoodsCfg.data[0].unitPrice = 50;
+  f.config.tables.TradeGoodsCfg.data[1].unitPrice = 50;
+  f.market.rareGoodsId = 2;
+  f.market.goods = [{ goodsId: 1, price: 48, stock: 0 }, { goodsId: 2, price: 56, stock: 0 }];
+  const target = f.radar.radar.find(port => port.cityId === 30);
+  target.rareGoodsId = 1;
+  const buy = f.plan();
+  assert.equal(buy.kind, 'buy');
+  assert.equal(buy.goodsId, 1);
+  assert.equal(buy.destination, 30);
+  assert.equal(buy.purchases[0].expectedPrice, 50);
+  assert.equal(buy.expectedProfit, 21);
+  assert.match(buy.label, /紧缺/);
+
+  f.state.player.goods = [f.batch({ buyPrice: 48 })];
+  const move = f.plan();
+  assert.equal(move.kind, 'move');
+  assert.equal(move.destination, 30);
+  assert.equal(move.expectedProfit, buy.expectedProfit);
+  f.state.player.goods = [];
+  f.radar.radar = [target];
+  f.markets = [f.history(30, 46)];
+  assert.notEqual(f.plan().kind, 'buy', '目的港已见的低价优先于其他港紧缺样本');
+  f.markets = [];
+  f.settings.minExpectedProfit = 84;
+  assert.notEqual(f.plan().kind, 'buy');
+  f.settings.minExpectedProfit = 1;
+  target.rareGoodsId = 0;
+  assert.equal(f.plan().purchases[0].expectedPrice, 50);
+  assert.equal(f.plan().mode, 'THIN_MARGIN');
+  target.rareGoodsId = 1;
+  f.config.tables.TradeGoodsCfg.data[1].unitPrice = 200;
+  f.market.goods[1].stock = 20;
+  assert.equal(f.plan().purchases[0].expectedPrice, 50, '不同基准价的货物不可用作紧缺参考价');
+});
+
+test('可比紧缺报价取有效港口样本的最低价，过期后恢复普通估价', () => {
+  const f = fixture();
+  f.market.goods[0].price = 100;
+  f.radar.radar.find(port => port.cityId === 30).rareGoodsId = 1;
+  f.radar.radar.push({ cityId: 40, specGoodsId: 3, rareGoodsId: 1 });
+  f.markets = [f.history(20, 130, { rareGoodsId: 1 }), f.history(40, 120, { rareGoodsId: 1 })];
+  const buy = f.plan();
+  assert.equal(buy.kind, 'buy');
+  assert.equal(buy.purchases[0].expectedPrice, 108);
+  for (const snapshot of f.markets) snapshot.observedAt -= 301;
+  assert.equal(f.plan().exploration, true);
+});
+
+function lateMarket() {
+  const f = fixture();
+  f.config.tables.TradeShipCfg.data.push({ lv: 5, capacity: 100, profitMargin: 1500 });
+  f.state.cargo.cargoLv = 5;
+  f.state.player.coins = 5_000_000;
+  f.settings.estimateDiscountPercent = 0;
+  f.radar.radar = [{ cityId: 20, specGoodsId: 99 }];
+  f.config.tables.TradeGoodsCfg.data = [
+    { goodsId: 1, itemName: '橙特产', qualityIndex: 4, unitPrice: 800, capacity: 10, maxCount: 1 },
+    { goodsId: 2, itemName: '橙货', qualityIndex: 4, unitPrice: 800, capacity: 10, maxCount: 1 },
+    { goodsId: 3, itemName: '紫货', qualityIndex: 3, unitPrice: 280, capacity: 4, maxCount: 20 }
+  ];
+  f.market.goods = [{ goodsId: 1, price: 691, stock: 0 }, { goodsId: 2, price: 740, stock: 0 }, { goodsId: 3, price: 257, stock: 0 }];
+  return f;
+}
+
+test('本金受限时紫货更赚，舱位受限时同一组报价改买橙货', () => {
+  const f = lateMarket();
+  f.market.goods.shift();
+  f.config.tables.TradeGoodsCfg.data[1].maxCount = 2;
+  f.config.tables.TradeShipCfg.data.at(-1).capacity = 20;
+  f.state.player.coins = 1030;
+  const cashLimited = f.plan();
+  assert.deepEqual(cashLimited.purchases.map(p => [p.goodsId, p.count]), [[3, 4]]);
+  assert.equal(cashLimited.expectedProfit, 106);
+  assert.match(cashLimited.label, /每件占 4 格，本批占 16 格/);
+  for (const coins of [4_999_999, 5_000_000, 5_000_001]) {
+    f.state.player.coins = coins;
+    const spaceLimited = f.plan();
+    assert.deepEqual(spaceLimited.purchases.map(p => [p.goodsId, p.count]), [[2, 2]]);
+    assert.equal(spaceLimited.expectedProfit, 138);
+  }
+});
+
+test('逐笔扣除已占舱位和联盟已购库存，剩余14格可装一橙一紫', () => {
+  const f = lateMarket();
+  f.config.tables.TradeShipCfg.data.at(-1).capacity = 24;
+  f.state.player.goods = [f.batch({ goodsId: 1, num: 1, buyPrice: 691 })];
+  f.market.goods[0].stock = 1;
+  f.market.goods[2].stock = 19;
+  const mixed = f.plan();
+  assert.deepEqual(mixed.purchases.map(p => [p.goodsId, p.count]), [[2, 1], [3, 1]]);
+  assert.equal(mixed.expectedProfit, 126 + 69 + 27);
+  f.state.player.goods.push(f.batch({ pid: 2, goodsId: 2, num: 1, buyPrice: 740 }));
+  f.market.goods[1].stock++;
+  const last = f.plan();
+  assert.equal(last.goodsId, 3);
+  assert.equal(last.count, 1);
+  f.market.goods[2].stock++;
+  assert.equal(f.plan().kind, 'move');
+});
+
+test('500万本金的大额组合至少达到按本金收益装货的可行利润', () => {
+  const f = lateMarket();
+  f.config.tables.TradeShipCfg.data.at(-1).capacity = 81_000;
+  const defs = f.config.tables.TradeGoodsCfg.data;
+  [7000, 7000, 15000].forEach((max, i) => { defs[i].maxCount = max; });
+  f.market.goods[0].stock = 7000 - 5457;
+  defs.push({ goodsId: 4, itemName: '木板', qualityIndex: 1, unitPrice: 50, capacity: 1, maxCount: 60000 });
+  f.market.goods.push({ goodsId: 4, price: 46, stock: 0 });
+  const plan = f.plan();
+  assert(plan.expectedProfit >= 810542);
+  assert(plan.purchases.reduce((sum, p) => sum + p.count * p.price, 0) <= 5_000_000);
+  assert(plan.purchases.reduce((sum, p) => sum + p.count * p.capacity, 0) <= 81_000);
+});
+
 test('有界组合背包在容量和现金双约束下优于逐件贪心', () => {
   const offers = [
     { goodsId: 1, price: 6, capacity: 6, count: 1, unitProfit: 11 },
@@ -163,22 +355,39 @@ test('小规模组合与穷举比较，库存、余舱和现金均不超限', ()
   let seed = 19;
   const random = max => { seed = (seed * 48271) % 2147483647; return seed % max; };
   for (let sample = 0; sample < 100; sample++) {
+    const maxTypes = sample % 3 + 1;
     const offers = Array.from({ length: 3 }, (_, i) => ({ goodsId: i + 1, price: random(8) + 1,
-      capacity: random(6) + 1, count: random(4) + 1, unitProfit: random(10) + 1 }));
+      capacity: random(6) + 1, count: random(4) + 1, unitProfit: random(40) / 4 + 1 }));
     const capacity = random(15) + 1, cash = random(25) + 1;
     let expected = 0;
     for (let a = 0; a <= offers[0].count; a++) for (let b = 0; b <= offers[1].count; b++) for (let c = 0; c <= offers[2].count; c++) {
       const counts = [a, b, c];
+      if (counts.filter(n => n > 0).length > maxTypes) continue;
       const cost = offers.reduce((sum, item, i) => sum + item.price * counts[i], 0);
       const space = offers.reduce((sum, item, i) => sum + item.capacity * counts[i], 0);
-      if (cost <= cash && space <= capacity) expected = Math.max(expected, offers.reduce((sum, item, i) => sum + item.unitProfit * counts[i], 0));
+      if (cost <= cash && space <= capacity) expected = Math.max(expected, offers.reduce((sum, item, i) => sum + Math.ceil(item.unitProfit * counts[i]), 0));
     }
-    const actual = optimizePurchasePlan(offers, capacity, cash);
+    const actual = optimizePurchasePlan(offers, capacity, cash, { maxTypes });
     assert.equal(actual.profit, expected, '小空间应取得全局最优');
     assert.equal(actual.approximate, false);
     assert(actual.cost <= cash && actual.capacity <= capacity);
     for (const item of actual.purchases) assert(item.count <= offers.find(o => o.goodsId === item.goodsId).count);
   }
+});
+
+test('临近收盘时为高收益新货留出售机会，较低收益的持仓可留到下一程', () => {
+  const f = fixture();
+  f.settings.liquidationMinutes = 0;
+  f.event.endTime = f.now + 7200 + 3 * 60 + 15;
+  f.state.player.goods = [f.batch({ num: 1, buyPrice: 89 })];
+  f.market.goods = [{ goodsId: 2, price: 80, stock: 15 }, { goodsId: 3, price: 100, stock: 18 }];
+  f.radar.radar = [{cityId: 40, specGoodsId: 99}];
+  const plan = f.plan();
+  assert.equal(plan.kind, 'buy'); assert.equal(plan.goodsId, 2);
+  assert.equal(plan.purchases.length, 1); assert.equal(plan.count, 5);
+  assert.equal(plan.expectedProfit, 515);
+  f.now += 16;
+  assert.equal(f.plan().kind, 'move', '窗口只够带现货出航，不再采购');
 });
 
 test('大空间有界近似也遵守两项资源与库存限制', () => {
@@ -306,6 +515,32 @@ test('赶不及执行的换货机会不能诱导提前出售原本应持有的�
   const plan = f.plan();
   assert.equal(plan.kind, 'move');
   assert.equal(plan.destination, 40);
+});
+
+test('同价卖出要能买到其他现货，整船预计利润超过继续持货才换', () => {
+  const f = fixture();
+  f.state.cargo.cityId = 20;
+  f.state.player.goods = [f.batch()];
+  f.state.player.coins = 0;
+  f.market.goods = [{ goodsId: 1, price: 50, stock: 20 }, { goodsId: 2, price: 50, stock: 0 }];
+  f.radar.radar = [{ cityId: 30, specGoodsId: 3 }];
+  const swap = f.plan();
+  assert.equal(swap.kind, 'sell'); assert.equal(swap.gain, 0);
+  assert.match(swap.label, /平价换货/); assert.ok(swap.latestActionAt > f.now);
+  f.state.player.goods = []; f.state.player.coins = 500;
+  assert.equal(f.plan().goodsId, 2); assert.equal(f.plan().kind, 'buy');
+  f.state.player.goods = [f.batch()]; f.state.player.coins = 0;
+  f.market.goods[0].price = 49;
+  assert.notEqual(f.plan().kind, 'sell', '换货仍遵守默认零亏损');
+  f.market.goods[0].price = 50;
+  f.market.goods[1].stock = 20;
+  assert.notEqual(f.plan().kind, 'sell', '新货卖空时不换');
+  f.market.goods[1].stock = 0; f.market.goods[1].price = 150;
+  assert.equal(f.plan().kind, 'move', '保留原货的整船收益更高');
+  f.market.goods[1].price = 50; f.settings.minExpectedProfit = 2000;
+  assert.notEqual(f.plan().kind, 'sell', '遵守账号收益门槛');
+  f.settings.minExpectedProfit = 1; f.now = merchantTiming(f.config, f.event, f.now).nextRefreshAt - 30;
+  assert.notEqual(f.plan().kind, 'sell', '下一轮采购前要刷新旧报价');
 });
 
 test('已持货占用容量，少量库存不会丢弃其他组合机会', () => {
@@ -486,8 +721,8 @@ test('清仓期可执行更少亏损的异港路线，已访问港不阻止本�
 
 test('持货寻价和空船调港有边界，不凭过期商情循环往返', () => {
   const f = fixture();
-  f.state.player.goods = [f.batch({ buyPrice: 95 })];
-  f.market.goods[0].price = 95;
+  f.state.player.goods = [f.batch({ buyPrice: 100 })];
+  f.market.goods[0].price = 100;
   const plan = f.plan();
   assert.equal(plan.kind, 'move');
   assert.equal(plan.exploration, true);
@@ -497,8 +732,16 @@ test('持货寻价和空船调港有边界，不凭过期商情循环往返', ()
   f.state.player.goods = [];
   f.visited = [];
   assert.equal(f.plan().exploration, true);
+  f.state.player.coins = 0;
+  assert.equal(f.plan().kind, 'wait', '没有本金的空船到港后无法采购');
+  f.state.player.coins = 1000;
   f.event.endTime = f.now + 10800;
   assert.equal(f.plan().kind, 'wait', '空船调港后还需一次载货航程');
+  f.event.endTime = f.now + 6 * 3600;
+  f.settings.liquidationMinutes = 240;
+  assert.equal(f.plan().kind, 'wait', '能在收盘前跑两程，但到港时已停止采购');
+  f.event.endTime += 120;
+  assert.equal(f.plan().exploration, true);
 });
 
 test('重复批次、重复报价、过期本港快照和超舱均停止执行', () => {

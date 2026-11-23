@@ -506,8 +506,202 @@ try {
     migrated.treasure.recallLeadMinutes = 3;
     assert.deepEqual(importAutomationSettings(exportAutomationSettings(migrated)), migrated);
   });
+  test('版本28旧配置加载、导入和保存时移除钓具预留金币', () => {
+    const expected = defaultSettings();
+    Object.assign(expected.gather, { enabled: true, upgradeFishing: true, targetLevel: 7 });
+    expected.schedule.fishEnhance = true;
+    const old = structuredClone(expected);
+    old.gather.fishingGoldReserve = 10000;
+    fs.writeFileSync(file, JSON.stringify({ version: 28, accounts: { old: { settingsVersion: 28, revision: 1, settings: old } } }));
+    assert.deepEqual(loadAutomationSettings('old', { file }).settings, expected);
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 28, settings: old }), expected);
+    assert.deepEqual(saveAutomationSettings('old', old, { file, revision: 1 }).settings, expected);
+  });
+  test('版本30工事捐赠配置保留捐赠选择并补齐排除名单', () => {
+    for (const materials of [[], ['耐火砖']]) {
+      const expected = defaultSettings();
+      Object.assign(expected.guildFort, { enabled: true, materials, reserve: 3, dailyLimit: 15 });
+      expected.alliance.allowedMaterials = ['木板'];
+      const old = structuredClone(expected);
+      delete old.guildFort.blockedMaterials;
+      fs.writeFileSync(file, JSON.stringify({ version: 30, accounts: { old: { settingsVersion: 30, revision: 1, settings: old } } }));
+      assert.deepEqual(loadAutomationSettings('old', { file }).settings, expected);
+      assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 30, settings: old }), expected);
+    }
+  });
+  test('海盗独立开关迁移保留原来实际运行的动作', () => {
+    for (const hunt of [false, true]) for (const sweep of [false, true]) for (const daily of [false, true]) {
+      const old = defaultSettings();
+      delete old.pirate;
+      old.loop.dailies = old.dailies.enabled = daily;
+      old.schedule.pirate = sweep;
+      Object.assign(old.pirateHunt, { enabled: hunt, fleetIds: ['1远征船'] });
+      const settings = importAutomationSettings({ format: SETTINGS_FORMAT, version: 31, settings: old });
+      assert.equal(settings.pirate.enabled && settings.pirateHunt.enabled, hunt);
+      assert.equal(settings.pirate.enabled && settings.schedule.pirate, sweep && daily);
+      assert.deepEqual(settings.loop, old.loop);
+      assert.deepEqual(settings.dailies, old.dailies);
+      assert.deepEqual(importAutomationSettings(exportAutomationSettings(settings)), settings);
+    }
+  });
+  test('版本32的巨轮配置默认关闭追杀及其加速，并能单独启用追杀', () => {
+    const expected = defaultSettings(), old = structuredClone(expected);
+    for (const key of ['chase', 'chaseNames', 'chaseSpeedUp', 'chaseTargetSeconds', 'chaseDailyDiamondLimit']) delete old.treasure[key];
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 32, settings: old }), expected);
+    assert.equal(expected.treasure.chase, false);
+    assert.equal(expected.treasure.chaseSpeedUp, false);
+    Object.assign(expected.treasure, { enabled: true, chase: true, fleetIds: ['1远征船'] });
+    assert.throws(() => exportAutomationSettings(expected), /完整昵称/);
+    Object.assign(expected.treasure, { chaseNames: ['对手甲'], chaseSpeedUp: true, chaseDailyDiamondLimit: 75 });
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(expected)), expected);
+  });
+  test('版本33的追杀默认全天，多时段导出再导入保留并校验时间', () => {
+    const old = defaultSettings();
+    Object.assign(old.treasure, { enabled: true, chase: true, chaseNames: ['对手甲'], fleetIds: ['1远征船'] });
+    delete old.treasure.chaseWindows;
+    const settings = importAutomationSettings({ format: SETTINGS_FORMAT, version: 33, settings: old });
+    assert.deepEqual(settings.treasure, { ...old.treasure, chaseWindows: [] });
+    settings.treasure.chaseWindows = ['22:00-02:00', '08:00-09:00'];
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(settings)), settings);
+    for (const bad of ['24:00-02:00', '08:00-08:60', '8:00', '08:00-']) {
+      settings.treasure.chaseWindows = [bad];
+      assert.throws(() => exportAutomationSettings(settings), error => !!error.fields['treasure.chaseWindows']);
+    }
+  });
+  test('版本34的用券单抽在读取、导入和旧页面保存时移除，保留免费招募选择', () => {
+    const expected = defaultSettings();
+    expected.schedule.freeRecruit = true;
+    const old = structuredClone(expected);
+    old.schedule.ticketRecruit = true;
+    fs.writeFileSync(file, JSON.stringify({ version: 34, accounts: { old: { settingsVersion: 34, revision: 1, settings: old } } }));
+    assert.deepEqual(loadAutomationSettings('old', { file }).settings, expected);
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 34, settings: old }), expected);
+    assert.deepEqual(saveAutomationSettings('old', old, { file, revision: 1 }).settings, expected);
+    assert(!Object.hasOwn(nativeTaskValues(expected, old.schedule), 'ticketRecruit'));
+  });
+  test('旧商船配置只补齐缺失的钻石选项，原文件、显式值和校验保持有效', () => {
+    const settings = defaultSettings();
+    settings.guildShip.enabled = true;
+    const old = structuredClone(settings);
+    delete old.guildShip.allowDiamonds;
+    delete old.guildShip.diamondDailyLimit;
+    for (const version of [32, 35]) {
+      const bytes = JSON.stringify({ version, accounts: { old: { settingsVersion: version, revision: 180, settings: old } } });
+      fs.writeFileSync(file, bytes);
+      const loaded = loadAutomationSettings('old', { file });
+      assert.deepEqual(loaded.settings, settings);
+      assert.equal(loaded.revision, 180);
+      assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+      assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version, settings: old }), settings);
+    }
+    const document = { format: SETTINGS_FORMAT, version: 35, settings: old };
+    old.guildShip.diamondDailyLimit = 17;
+    assert.equal(importAutomationSettings(document).guildShip.diamondDailyLimit, 17);
+    old.guildShip.allowDiamonds = true;
+    assert.deepEqual(importAutomationSettings(document).guildShip, old.guildShip);
+    old.guildShip.diamondDailyLimit = -1;
+    assert.throws(() => importAutomationSettings(document), error => !!error.fields['guildShip.diamondDailyLimit']);
+  });
+  test('版本36巨轮默认全天参与，保留已有追杀时段，校验并保存多段参与时间', () => {
+    const old = defaultSettings();
+    old.treasure.chaseWindows = ['22:00-02:00'];
+    delete old.treasure.windows;
+    const bytes = JSON.stringify({ version: 36, accounts: { old: { settingsVersion: 36, revision: 2, settings: old } } });
+    fs.writeFileSync(file, bytes);
+    const settings = loadAutomationSettings('old', { file }).settings;
+    assert.deepEqual(settings.treasure, { ...old.treasure, windows: [] });
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 36, settings: old }), settings);
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    settings.treasure.windows = ['08:00-12:00', '23:00-01:00'];
+    saveAutomationSettings('old', settings, { file, revision: 2 });
+    assert.deepEqual(loadAutomationSettings('old', { file }).settings, settings);
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(settings)), settings);
+    for (const bad of [['08:00-24:01'], ['8:00-09:00'], ['08:00-09:00', '08:00-09:00'], '08:00-09:00']) {
+      settings.treasure.windows = bad;
+      assert.throws(() => exportAutomationSettings(settings), error => !!error.fields['treasure.windows']);
+    }
+  });
+  test('竞技场旧共享次数按开关分配，单项停用和零次数可往返保存', () => {
+    for (const fallback of [false, true]) for (const limit of [0, 1, 5]) {
+      const old = defaultSettings();
+      old.schedule.arena = true;
+      old.arena = { dailyBattleLimit: limit, fallbackLowerRank: fallback, target: 'rank', maxPowerRatio: 70, claimTask: true };
+      const settings = importAutomationSettings({ format: SETTINGS_FORMAT, version: 37, settings: old });
+      const sweeps = fallback ? Math.floor(limit / 2) : 0;
+      assert.deepEqual(settings.arena, { challengeHigher: true, challengeLimit: limit - sweeps,
+        target: 'rank', maxPowerRatio: 70, fallbackWeakest: false, sweepLower: fallback, sweepLimit: fallback ? sweeps : 3, claimTask: true });
+      assert.deepEqual(validateSettings(old), settings);
+      settings.arena.challengeHigher = false;
+      assert.deepEqual(importAutomationSettings(exportAutomationSettings(settings)), settings);
+    }
+  });
+  test('版本38竞技场默认关闭超限兜底，显式开启后可保存导出', () => {
+    const old = defaultSettings();
+    delete old.arena.fallbackWeakest;
+    const upgraded = importAutomationSettings({ format: SETTINGS_FORMAT, version: 38, settings: old });
+    assert.equal(upgraded.arena.fallbackWeakest, false);
+    assert.deepEqual(validateSettings(old), upgraded);
+    upgraded.arena.fallbackWeakest = true;
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(upgraded)), upgraded);
+  });
+  test('版本39生产配置默认允许收取，按类型保存的禁止名单可导出导入', () => {
+    const old = defaultSettings();
+    delete old.factory.blockedCollectionTypes;
+    const upgraded = importAutomationSettings({ format: SETTINGS_FORMAT, version: 39, settings: old });
+    assert.deepEqual(upgraded.factory.blockedCollectionTypes, []);
+    assert.deepEqual(validateSettings(old), upgraded);
+    upgraded.factory.blockedCollectionTypes = ['精铁厂', '训练营'];
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(upgraded)), upgraded);
+  });
+  test('版本41折扣商店移除刷新限制，保留总开关和既有购买规则', () => {
+    const expected = defaultSettings();
+    expected.schedule.shop = true;
+    expected.discountShop.rules = [{ id: '建筑蓝图', maxPercent: 50, maxDiamonds: 30 }];
+    const old = structuredClone(expected);
+    delete old.discountShop.fallbackCheapest;
+    Object.assign(old.discountShop, { refreshLimit: 3, maxRefreshCost: 50 });
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 41, settings: old }), expected);
+    assert.deepEqual(validateSettings(old), expected);
+    const shopFile = path.join(directory, 'discount-shop.json');
+    fs.writeFileSync(shopFile, JSON.stringify({ version: 41, accounts: { shop: { settingsVersion: 41, revision: 1, settings: old } } }));
+    assert.deepEqual(loadAutomationSettings('shop', { file: shopFile }).settings, expected);
+    old.discountShop.extra = true;
+    assert.throws(() => validateSettings(old), error => !!error.fields?.['discountShop.extra']);
+  });
+  test('加载、导入和旧页面保存时移除首杀种类与等级上限，保留免费扫荡目标', () => {
+    const expected = defaultSettings();
+    expected.pirate.enabled = expected.schedule.pirate = true;
+    expected.pirateSweep = { types: ['2'], times1: 1, times2: -1, times3: 1 };
+    Object.assign(expected.pirateHunt, { enabled: true, maxFailures: 4, fleetIds: ['1远征船'] });
+    for (const version of [45, 46, 47]) {
+      const old = structuredClone(expected);
+      old.pirateSweep = { type: '2' };
+      if (version < 47) old.pirateHunt.types = ['3'];
+      if (version === 45) old.pirateHunt.maxLevel = 12;
+      fs.writeFileSync(file, JSON.stringify({ version, accounts: { pirate: { settingsVersion: version, revision: 3, settings: old } } }));
+      assert.deepEqual(loadAutomationSettings('pirate', { file }).settings, expected);
+      assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version, settings: old }), expected);
+      const saved = saveAutomationSettings('pirate', old, { file, revision: 3 });
+      assert.deepEqual(exportAutomationSettings(saved.settings).settings, expected);
+      assert.deepEqual(old.pirateSweep, { type: '2' });
+    }
+  });
+  test('主线第46版和海盗第48版配置分别升级后保留积分赛与扫荡选择', () => {
+    const expected = defaultSettings();
+    expected.league.dailyBattleLimit = 7;
+    expected.pirateSweep = { types: ['2'], times1: 1, times2: -1, times3: 1 };
+    const main = structuredClone(expected);
+    Object.assign(main.pirateHunt, { types: ['1'], maxLevel: 12 });
+    main.pirateSweep = { type: '2' };
+    const pirates = structuredClone(expected);
+    Object.assign(pirates.league, { target: 'score', fallbackWeakest: true });
+    for (const [version, settings] of [[46, main], [48, pirates]]) {
+      assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version, settings }), expected);
+      assert.deepEqual(migrateSettingsVersion(settings, version), expected);
+    }
+  });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 28);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 49);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;
@@ -623,15 +817,17 @@ try {
     assert.equal(JSON.parse(fs.readFileSync(file)).accounts.other.settingsVersion, SETTINGS_SCHEMA_VERSION);
   });
   test('旧配置升级后连续保存只递增revision，格式版本不随保存次数增长', () => {
-    for (const version of [SETTINGS_SCHEMA_VERSION - 1, SETTINGS_SCHEMA_VERSION]) {
+    for (const version of [43, 44, SETTINGS_SCHEMA_VERSION]) {
       const settings = defaultSettings();
-      if (version < SETTINGS_SCHEMA_VERSION) delete settings.treasure.followMode;
+      if (version === 43) Object.assign(settings.merchant, { upgradeMaxLevel: 2, upgradeDailyDiamondLimit: 300 });
+      if (version < 45) delete settings.merchant.guardLastPointer;
       const other = { revision: 901, settingsVersion: version, settings: defaultSettings() };
       fs.writeFileSync(file, JSON.stringify({ version, accounts: {
         account: { revision: 244, settingsVersion: version, settings }, other,
       } }));
       for (let count = 1; count <= 40; count++) {
         const loaded = loadAutomationSettings('account', { file });
+        assert.equal(loaded.settings.merchant.guardLastPointer, false);
         assert.equal(loaded.revision, 244 + count - 1);
         const edited = structuredClone(loaded.settings); edited.loop.everySeconds = 30 + count;
         const saved = saveAutomationSettings('account', edited, { file, revision: loaded.revision });

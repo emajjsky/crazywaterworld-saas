@@ -155,8 +155,10 @@ try {
     for (const id of ['蓝藏1碎片', '蓝藏2碎片', '红藏1碎片', '蓝藏品经验']) f.client.setItem(id, 100);
     const player = { playerId: '9007199254747991', worldId: 2000001, level: 40 };
     const request = f.client.request;
+    // 结算时间必须是常量：写入前复查要求与首次读取完全一致，逐次重算会在跨秒时误判活动变化。
+    const settleTime = Math.floor(Date.now() / 1000) + 3600;
     f.client.request = async (name, ...args) => name === 'CrossRankInfoRequest'
-      ? { subjectId: 4, roomLevel: 1, grouping: false, settleTime: Math.floor(Date.now() / 1000) + 3600, rankList: [] }
+      ? { subjectId: 4, roomLevel: 1, grouping: false, settleTime, rankList: [] }
       : request(name, ...args);
     const before = structuredClone(settings);
     await runWeeklyActivity(f.client, f.protocol, f.config, player, { getSettings: () => settings, ledger: ledger() });
@@ -179,9 +181,10 @@ try {
     const player = { playerId: '9007199254747992', worldId: 2000001, level: 40 };
     const heroes = ['甲', '乙'].map(heroId => ({ heroId, star: 0, level: 1, skillLevels: [] }));
     const stock = new Map([['甲碎片', 10], ['乙碎片', 10]]), writes = [];
+    const settleTime = Math.floor(Date.now() / 1000) + 3600;
     const client = new EventEmitter(); client.connected = true;
     client.request = async (name, body) => {
-      if (name === 'CrossRankInfoRequest') return { subjectId: 5, roomLevel: 1, grouping: false, settleTime: Math.floor(Date.now() / 1000) + 3600, rankList: [] };
+      if (name === 'CrossRankInfoRequest') return { subjectId: 5, roomLevel: 1, grouping: false, settleTime, rankList: [] };
       if (name === 'AllHeroRequest') return { heroes: structuredClone(heroes) };
       if (name === 'AllItemRequest') return { items: [...stock].map(([itemId, num]) => ({ itemId, num })) };
       assert.equal(name, 'HeroStarUpRequest'); assert.equal(body.heroId, '甲'); assert.equal(body.universal, false);

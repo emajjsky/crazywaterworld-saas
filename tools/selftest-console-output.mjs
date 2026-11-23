@@ -100,6 +100,19 @@ await test('窗口缩放重新计算中文标题行数，重绘最近日志且�
   await sink.close();
 });
 
+await test('局域网地址随启动标题置顶，小窗口回退时保留地址', async () => {
+  const line = '局域网地址（Wi-Fi）  http://192.168.1.8:17323/';
+  const terminal = new Terminal(), sink = output(terminal);
+  sink.start(url, [line]);
+  for (let i = 0; i < 50; i++) sink.write('运行日志 ' + i);
+  await flush();
+  assert(terminal.lines().slice(0, terminal.top).some(row => row.includes(line)));
+  const before = terminal.chunks.length;
+  terminal.resize(18, 8); await flush();
+  assert(terminal.chunks.slice(before).join('').includes(line));
+  await sink.close();
+});
+
 await test('窄窗口中的每段地址都链接完整URL，缩放重绘仍保留相同文本', async () => {
   const target = 'https://console.example.test:17323/a/very/long/path?account=demo#settings';
   const terminal = new Terminal({ columns: 24, rows: 24 }), sink = output(terminal);

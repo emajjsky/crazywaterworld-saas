@@ -231,6 +231,9 @@ try {
 
   await check('隔离HTTP成员选择按账号读取，保存导入两种模式和ID不执行游戏', async () => {
     process.env.CW_DATA_DIR = directory;
+    // 本例复用仓库真实配置表，但不受资源更新器时效守卫约束（缓存可能超过 24 小时）。
+    const originalAutoUpdate = process.env.CW_RESOURCE_AUTO_UPDATE;
+    process.env.CW_RESOURCE_AUTO_UPDATE = '0';
     const { saveStore, DATA_DIR } = await import('../src/accounts.mjs'); assert.equal(DATA_DIR, directory);
     saveStore({ activeId: 'cycle-a', accounts: ['cycle-a', 'cycle-b'].map(id => ({ id, label: id, url: 'ws://127.0.0.1:1', login: {}, automation: { enabled: false, paused: true } })) });
     const { createConsole } = await import('../src/server.mjs'); const app = createConsole({ port: 0 }); await app.listen();
@@ -253,7 +256,7 @@ try {
       low(a); const previewResult = await api('cycle-a', '/api/settings/preview', { category: 'world', settings: s }); assert.equal(previewResult.status, 200); assert.equal(previewResult.body.actions[0].kind, 'treasureRepair'); assert.equal(previewResult.body.treasure.participationMode, 'always');
       assert.equal(a.client.writes.length, 0); assert.equal(b.client.writes.length, 0); assert.equal(app.sessions.get('cycle-a').loop.running, false);
       app.sessions.get('cycle-a').paused = true; assert.equal((await api('cycle-a', '/api/settings/players')).status, 400);
-    } finally { app.server.closeAllConnections(); await app.close(); }
+    } finally { app.server.closeAllConnections(); await app.close(); if (originalAutoUpdate === undefined) delete process.env.CW_RESOURCE_AUTO_UPDATE; else process.env.CW_RESOURCE_AUTO_UPDATE = originalAutoUpdate; }
   });
 } finally {
   const report = { at: new Date().toISOString(), kind: '巨轮循环与盟友选择：真实协议的受控数据，未操作真实游戏', total: results.length, passed: results.filter(row => row.passed).length, results };

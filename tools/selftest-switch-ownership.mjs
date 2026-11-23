@@ -23,8 +23,10 @@ const { staticGroups, merchantFields, guildShipFields } = newStateFunction(defin
 const activityKeys = new Set([...merchantFields.map(field => field.key), ...guildShipFields.map(field => field.key), ...activityAutomationFields.map(field => field.key),
   'schedule.weekOrderSubmit', 'weekOrder.allowDiamonds', 'schedule.weekOrderFinal',
   'heroRaid.enabled', 'heroRaid.challenge', 'heroRaid.retryTimes', 'heroRaid.orders', 'heroRaid.lottery', 'heroRaid.rewards']);
+// 任务与奖励组与活动页共用的镜像主控：两处同步编辑同一字段，产品明确保留两个入口。
+const mirroredActivityKeys = new Set(['activityAutomation.fish', 'activityAutomation.vip', 'activityAutomation.pirates']);
 const renderStart = script.indexOf('function configRender()');
-const modelStart = script.indexOf('  const groups =', renderStart), modelEnd = script.indexOf('  const scopeSelect=', modelStart);
+const modelStart = script.indexOf('  const groups =', renderStart), modelEnd = script.indexOf('  for (const [category, label] of Object.entries(configCategories))', modelStart);
 assert(modelStart > renderStart && modelEnd > modelStart);
 const configGroups = newStateFunction('data', definitions + '\nconfigEditor.data=data;\n' + script.slice(modelStart, modelEnd) + '\nreturn groups;')({ tasks: automationTasks, rules: settingsUiRules() });
 const configFields = configGroups.flatMap(group => group.fields), configKeys = new Set(configFields.map(field => field.key));
@@ -37,16 +39,16 @@ let passed = 0;
 const check = async (name, run) => { await run(); passed++; console.log('通过：' + name); };
 
 try {
-  await check('28个模块启停集中在所属配置，全部字段有唯一编辑位置', () => {
+  await check('31个模块启停集中在所属配置，全部字段有唯一编辑位置', () => {
     const rendered = configFields.filter(field => field.moduleControl).map(field => field.key);
     const idleKeys = idleAutomationControls.map(control => control.key), movedFields = idleAutomationControls.flatMap(control => control.fields);
-    assert.equal(idleKeys.length, 28, '联盟募兵统一由联盟模块管理，不保留旧订单入口');
+    assert.equal(idleKeys.length, 31);
     assert.equal(rendered.length, new Set(rendered).size, '每个入口只显示一次');
     assert.deepEqual(new Set(rendered), new Set(idleKeys));
     assert.deepEqual(new Set(settingsUiRules().controlFields), new Set(movedFields));
     assert.equal(configFields.length, configKeys.size, '配置字段不重复');
     for (const control of idleAutomationControls) {
-      const categoryNames = { base: '基地', world: '世界', heroes: '英雄', antique: '藏品', equipment: '装备', daily: '日常与活动' };
+      const categoryNames = { base: '基地', world: '世界', heroes: '英雄', antique: '藏品', equipment: '装备', daily: '日常' };
       assert(configGroups.some(group => group.id === control.configTarget), control.key + ' 配置入口存在');
       const group = configGroups.find(group => group.id === control.configTarget);
       assert.equal(control.idleGroup, categoryNames[group.category], control.key + ' 与所属分类一致');
@@ -55,7 +57,7 @@ try {
     const scheduledInHeader = new Set(['loop.everySeconds']);
     const fields = new Set([...staticGroups.flatMap(group => group.fields.map(field => field.key)), ...activityKeys]);
     for (const key of fields) {
-      const locations = configFields.filter(field => (field.controlFields ?? [field.key]).includes(key)).length + Number(scheduledInHeader.has(key)) + Number(activityKeys.has(key));
+      const locations = configFields.filter(field => (field.controlFields ?? [field.key]).includes(key)).length + Number(scheduledInHeader.has(key)) + Number(activityKeys.has(key) && !mirroredActivityKeys.has(key));
       assert.equal(locations, 1, key + ' 应有且仅有一个编辑位置');
     }
     assert(!configGroups.some(group => group.id === 'runtime'), '运行安排已从网页配置移除');
@@ -193,7 +195,7 @@ try {
     for (const field of activityAutomationFields) {
       assert.equal(typeof read(defaultSettings(), field.key), 'boolean', field.key + ' 有持久化布尔值');
       assert(!idleKeys.has(field.key), field.key + ' 不在挂机入口');
-      assert(!configKeys.has(field.key), field.key + ' 不在通用配置重复编辑');
+      if (!mirroredActivityKeys.has(field.key)) assert(!configKeys.has(field.key), field.key + ' 不在通用配置重复编辑');
       assert(activityKeys.has(field.key), field.key + ' 由活动配置拥有');
     }
   });

@@ -1,34 +1,76 @@
 import { getConsoleStore } from "./lib/console-store";
 import type { LoginSettingsMount } from "./pages/login-settings";
 
-const dailyHost = document.getElementById("daily-tasks-root");
-if (dailyHost) {
-  const host = dailyHost;
+customElements.define(
+  "cw-select",
+  class extends HTMLElement {
+    private unmount?: () => void;
+
+    async connectedCallback() {
+      const source = this.querySelector("select");
+      if (!source) return;
+      try {
+        const { mountChoiceSelect } = await import(
+          "./components/choice-select"
+        );
+        if (this.isConnected && !this.unmount)
+          this.unmount = mountChoiceSelect(this, source);
+      } catch {
+        // The original form control stays usable if a client chunk cannot load.
+        source.hidden = false;
+      }
+    }
+
+    disconnectedCallback() {
+      this.unmount?.();
+      this.unmount = undefined;
+    }
+  },
+);
+
+function lazyPage(
+  id: string,
+  page: string,
+  title: string,
+  mount: (host: HTMLElement) => Promise<void>,
+) {
+  const element = document.getElementById(id);
+  if (!element) return;
+  const host = element;
   const store = getConsoleStore();
   let loading = false;
-  const loadDailies = async () => {
-    if (loading || store.getState().view.page !== "dailies") return;
+  const load = async () => {
+    if (loading || store.getState().view.page !== page) return;
     loading = true;
-    host.textContent = "正在载入日常任务…";
+    host.textContent = `正在载入${title}…`;
     try {
-      const { mountDailyTasks } = await import("./pages/daily-tasks");
-      mountDailyTasks(host);
+      await mount(host);
       unsubscribe();
     } catch {
       const retry = document.createElement("button");
       retry.type = "button";
-      retry.textContent = "载入失败，重试日常任务";
-      retry.onclick = loadDailies;
+      retry.textContent = `载入失败，重试${title}`;
+      retry.onclick = load;
       host.replaceChildren(retry);
     } finally {
       loading = false;
     }
   };
   const unsubscribe = store.subscribe((state, previous) => {
-    if (state.view.page !== previous.view.page) void loadDailies();
+    if (state.view.page !== previous.view.page) void load();
   });
-  void loadDailies();
+  void load();
 }
+
+lazyPage("daily-tasks-root", "dailies", "日常任务", async (host) =>
+  (await import("./pages/daily-tasks")).mountDailyTasks(host),
+);
+lazyPage("chat-root", "chat", "聊天", async (host) =>
+  (await import("./pages/chat")).mountChat(host),
+);
+lazyPage("shops-root", "shops", "商店", async (host) =>
+  (await import("./pages/shops")).mountShops(host),
+);
 
 const hostElement = document.getElementById("login-settings-root");
 const dialogElement = document.getElementById("account-login-dialog");

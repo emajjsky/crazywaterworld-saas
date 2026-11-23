@@ -132,7 +132,7 @@ try {
   assert.equal(await page.locator('#config-subtab-military-week, #config-group-military-week').count(), 0);
   assert.equal(await page.getByRole('tab', { name: '周（每日）活动', exact: true }).count(), 0);
   const dailyTabs = await page.locator('#config-panel-daily [data-config-group]').evaluateAll(tabs => tabs.map(tab => tab.dataset.configGroup));
-  assert.equal(dailyTabs.indexOf('ad-rewards'), dailyTabs.indexOf('daily-actions') + 1);
+  assert.equal(dailyTabs.indexOf('ad-rewards'), dailyTabs.indexOf('discount-shop') + 1);
   const military = page.locator('#config-group-weekly-activities');
   assert.equal(await military.locator('details, .config-field-section').count(), 0, '每日主题直接平铺');
   assert.equal(await military.locator('.config-disclosure').count(), 6, '每个主题只有一个参数展开入口');
@@ -184,7 +184,7 @@ try {
   await expand(page, ['pet']);
   assert.equal(await field(page, 'petScore').inputValue(), '20000');
   assert.deepEqual(loadAutomationSettings('weekly-a'), beforeCollapse, '收起和展开不改配置或保存版本');
-  assert.match(await page.locator('#config-usage').textContent(), /已配置 6 项全天活动；执行情况见日志/);
+  await page.locator('#config-usage').getByText('已选 6 个活动主题').waitFor();
   assert.doesNotMatch(await page.locator('#config-usage').textContent(), /当前未开启具体执行项目/);
   console.log('通过：军备竞赛页签唯一且合并领奖，广告位于日常行动之后，无时间输入并自动保存积分');
 

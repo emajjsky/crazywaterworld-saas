@@ -9,11 +9,25 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-unified-config-'));
 process.env.CW_DATA_DIR = directory;
 process.env.CW_CONFIG_PACK = path.join(directory, 'config.json');
 process.env.CW_RESOURCE_AUTO_UPDATE = '0';
+const items = [...['耐火砖','高温合金','木板'].map(id => ({ id })),
+  { id: '礼包A', show_name: '材料礼包' }, { id: '礼包B', show_name: '材料礼包' }];
 fs.writeFileSync(process.env.CW_CONFIG_PACK, JSON.stringify([[1, 'HeroCfg', { data: [
   { id: '瑞文', name: '骑士瑞文', quality: 'PURPLE', type: '英雄' },
   { id: '波奇', name: '波奇', quality: 'PURPLE', type: '英雄' },
   { id: '训练目标', name: '训练木人', quality: 'PURPLE', type: 'NPC' },
-] }], [2, 'BuildingUnlockCfg', { data: [1, 2, 3].map(id => ({ buildingType: '远征船', buildingId: id + '远征船' })) }]]));
+] }], [2, 'BuildingUnlockCfg', { data: [
+  ...[1, 2, 3].map(id => ({ buildingType: '远征船', buildingId: id + '远征船' })),
+  ...[1, 2].map(id => ({ buildingType: '精铁厂', buildingId: id + '精铁厂' })),
+] }],
+  [3, 'ItemCfg', { data: items }],
+  [4, 'BuildingCfg', { data: [{ buildingType: '精铁厂', name: '冶炼厂' }] }],
+  [5, 'BuildingUpgradeCfg', { data: [{ buildingType: '精铁厂', product: [['精铁', 1]] }] }],
+  [6, 'ItemJumpCfg', { data: [{ id: '耐火砖', accessList: ['折扣商店'] }] }],
+  [7, 'TrialRaidCfg', { data: ['英雄经验副本', '强化石副本', '海兽经验副本'].map((title, i) => ({ raidId: i + 1, title })) }],
+  [8, 'TrialRaidStageCfg', { data: [1, 2, 3].flatMap(raidId => Array.from({ length: 15 }, (_, i) => ({
+    raidId, stageId: raidId * 1000 + i + 1, stageLevel: i + 1, openLevel: raidId === 3 ? 25 : 14,
+  }))) }],
+]));
 const { saveStore } = await import('../src/accounts.mjs');
 const { defaultSettings, saveAutomationSettings, loadAutomationSettings, settingsUiRules } = await import('../src/automation-settings.mjs');
 const { GameClient } = await import('../src/client.mjs');
@@ -26,6 +40,7 @@ saveStore({ version: 1, activeId: 'config-a', accounts: ['config-a', 'config-b']
   automation: { enabled: false, autoStart: false, paused: true },
 })) });
 const settings = defaultSettings();
+settings.loop.world = true;
 settings.factory.enabled = true; settings.factory.produce = false; settings.factory.keepStock = 321;
 settings.heroes.enabled = true; settings.loop.heroes = false; settings.heroes.level = false; settings.heroes.star = true;
 settings.heroes.needsSelection = true;
@@ -73,12 +88,229 @@ try {
     await page.locator('#config-group-' + id).waitFor();
   };
   await page.goto(base); await openConfig();
+  const desktopTabs = page.locator('.config-tabs');
+  const tabBounds = await desktopTabs.boundingBox();
+  const toolbarBounds = await page.locator('.config-toolbar').boundingBox();
+  assert(tabBounds.width < toolbarBounds.width / 2, '桌面分类标签按内容占宽');
+  assert(Math.abs(tabBounds.x - toolbarBounds.x) < 1, '桌面分类标签与账号信息左对齐');
+  await page.screenshot({ path: path.join(output, 'config-navigation-desktop.png'), animations: 'disabled',
+    clip: { x: toolbarBounds.x, y: toolbarBounds.y, width: toolbarBounds.width, height: tabBounds.y + tabBounds.height - toolbarBounds.y + 8 } });
+  {
+    await group('progression');
+    const card = page.getByRole('region', { name: '主线推关进度' });
+    await card.waitFor();
+    assert(await card.evaluate(node => node.parentElement.firstElementChild === node));
+    await card.getByText('关卡待同步').waitFor();
+    const stages = card.getByRole('list', { name: '主线关卡' });
+    const current = card.locator('[aria-current=step]');
+    const trials = page.getByRole('region', { name: '试炼进度' });
+    const trialRow = name => trials.getByRole('row').filter({ has: page.getByRole('rowheader', { name }) });
+    const hero = trialRow('英雄经验副本'), stones = trialRow('强化石副本'), beasts = trialRow('海兽经验副本');
+    const reads = [];
+    const trialClient = new GameClient({ protocol: {} });
+    trialClient.freeRecruitTimes = { hero: 0, antique: 0 };
+    trialClient.request = async (name, { raidId }) => {
+      assert.equal(name, 'TrialRaidInfoRequest');
+      reads.push(raidId);
+      return { raid: { raidId, passedStage: { 1: 1012, 2: 2015, 3: 0 }[raidId] } };
+    };
+    await hero.getByText('待同步').waitFor();
+    try {
+      bossSession.player.mainlineStage = 268;
+      bossSession.loop.challengeRun = { mainline: { stage: 267, wins: 5, failures: 0, reason: '第 267 关已通关' } };
+      await current.getByText('268', { exact: true }).waitFor();
+      assert.deepEqual(await stages.getByRole('listitem').allTextContents(), ['265','266','267','268','269','270','271']);
+      assert.equal(await stages.locator('[data-state=passed]').count(), 3);
+      await stages.getByRole('listitem', { name: '第 269 关，下一关' }).waitFor();
+      await card.getByText('最近同步').waitFor();
+      await card.screenshot({ path: path.join(output, 'mainline-progress.png') });
+      bossSession.player.level = 24;
+      bossSession.paused = false;
+      bossSession.client = trialClient;
+      trialClient.socket = { readyState: 1 };
+      await hero.getByText('第 13 关').waitFor({ timeout: 15000 });
+      assert.deepEqual(await hero.locator('td').allTextContents(), ['第 12 关', '第 13 关']);
+      await stones.getByText('全部通关').waitFor();
+      await beasts.getByText('角色 25 级开放').waitFor();
+      assert.deepEqual(reads, [1, 2], '只补读开放副本');
+      const progressCard = card.locator('..');
+      const [mainWide, trialsWide, desktopCard] = await Promise.all([card, trials, progressCard].map(node => node.boundingBox()));
+      assert(trialsWide.x >= mainWide.x + mainWide.width - 1 && Math.abs(trialsWide.y - mainWide.y) < 1, '宽屏试炼进度排在主线右侧');
+      await progressCard.screenshot({ path: path.join(output, 'mainline-and-trials.png') });
+      await page.setViewportSize({ width: 320, height: 800 });
+      const [mainNarrow, trialsNarrow, mobileCard] = await Promise.all([card, trials, progressCard].map(node => node.boundingBox()));
+      assert(trialsNarrow.y >= mainNarrow.y + mainNarrow.height && Math.abs(mainNarrow.x - trialsNarrow.x) < 1, '窄屏试炼进度排在主线下方');
+      assert(desktopCard.height < mobileCard.height, '并排展示压缩整张卡片的高度');
+      assert(await trials.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      assert(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      const boxes = await stages.locator('.mainline-stage-number').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+      assert(boxes.every((box, i) => box.y === boxes[0].y && (!i || box.x >= boxes[i - 1].right)));
+      await card.screenshot({ path: path.join(output, 'mainline-progress-mobile.png') });
+      await card.locator('..').screenshot({ path: path.join(output, 'mainline-and-trials-mobile.png') });
+      assert.deepEqual(reads, [1, 2], '轮询期间复用已确认的副本进度');
+      bossSession.player.level = 25;
+      await beasts.getByText('未首通').waitFor({ timeout: 15000 });
+      assert.deepEqual(await beasts.locator('td').allTextContents(), ['未首通', '第 1 关']);
+      assert.deepEqual(reads, [1, 2, 3]);
+      const other = await (await fetch(base + '/api/loop?account=config-b&trials=1')).json();
+      assert(other.trialProgress.every(raid => raid.passed === null), '切换账号不能读到其他账号的通关记录');
+      bossSession.player.mainlineStage++;
+      await current.getByText('269', { exact: true }).waitFor();
+      assert.deepEqual(await stages.locator('.mainline-stage-number').allTextContents(), ['266','267','268','269','270','271','272']);
+      bossSession.player.mainlineStage = 1;
+      await current.getByText('1', { exact: true }).waitFor();
+      assert.deepEqual(await stages.locator('.mainline-stage-number').allTextContents(), ['1','2','3','4']);
+      const firstStage = await current.boundingBox();
+      assert(Math.abs(firstStage.x - boxes[3].x) < 1, '第一关也保持居中');
+      delete bossSession.player.mainlineStage;
+      await card.getByText('关卡待同步').waitFor();
+      assert.equal(await stages.count(), 0);
+      await group('treasure');
+      assert.equal(await card.isVisible(), false);
+    } finally {
+      trialClient.socket = null;
+      bossSession.client = null;
+      bossSession.paused = true;
+      delete bossSession.player.level;
+      delete bossSession.player.mainlineStage;
+      delete bossSession.loop.challengeRun;
+      await page.setViewportSize({ width: 1440, height: 1000 });
+    }
+  }
+  {
+    await group('pirate-hunt');
+    const picker = page.locator('#config-field-pirateSweep-types');
+    await picker.locator('summary').click();
+    await picker.getByRole('checkbox', { name: '海盗精锐' }).check();
+    await page.keyboard.press('Escape');
+    const eliteTimes = page.locator('#config-field-pirateSweep-times2');
+    await eliteTimes.fill('2');
+    await saved();
+    assert.deepEqual(loadAutomationSettings('config-a').settings.pirateSweep, { types: ['1', '2'], times1: -1, times2: 2, times3: 1 });
+    assert(!await page.locator('#config-field-pirateSweep-times3').isVisible());
+  }
+  {
+    await page.getByRole('tab', { name: '日常', exact: true }).click();
+    const tabs = await page.locator('#config-panel-daily [data-config-group]').allTextContents();
+    assert.deepEqual(tabs.slice(tabs.indexOf('日常行动'), tabs.indexOf('日常行动') + 3), ['日常行动', '折扣商店', '广告奖励']);
+    await page.getByRole('tab', { name: '折扣商店', exact: true }).click();
+    const panel = page.locator('#config-group-discount-shop');
+    const shopSwitch = panel.getByRole('switch', { name: '折扣商店总开关', exact: true });
+    await shopSwitch.waitFor();
+    assert.equal(await panel.getByText(/实际钻石余额足够就会购买/).isVisible(), false);
+    await panel.getByRole('button', { name: '折扣商店总开关说明', exact: true }).click();
+    const help = page.locator('#ui-help-body');
+    await help.waitFor();
+    assert.match(await help.textContent(), /实际钻石余额足够就会购买.*普通购买和兜底购买均不受全局钻石开关、每日预算和钻石保留量限制.*不占用全局预算.*挂机只使用免费刷新/);
+    await page.keyboard.press('Escape');
+    assert.equal(await help.isVisible(), false);
+    assert.equal(await shopSwitch.getAttribute('aria-checked'), 'false');
+    await group('resources');
+    assert.equal(await page.getByRole('switch', { name: '自动钻石消耗总开关', exact: true }).getAttribute('aria-checked'), 'false');
+    await page.getByRole('button', { name: '自动钻石消耗总开关说明', exact: true }).click();
+    assert.match(await help.textContent(), /折扣商店.*独立控制.*每日钻石使用量和钻石保留阈值均不适用于折扣商店/);
+    await page.keyboard.press('Escape');
+    await group('discount-shop');
+    const add = panel.getByRole('button', { name: '增加', exact: true });
+    const grid = panel.getByRole('table', { name: '购买清单' });
+    assert.equal(await grid.isVisible(), false);
+    assert.equal(await panel.locator('.config-discount-count').innerText(), '0 项');
+    assert(await add.evaluate(button => button.parentElement.contains(document.getElementById('config-field-discountShop-rules-label'))));
+    assert.equal(await panel.getByLabel('最高折数', { exact: true }).isVisible(), false);
+    assert.equal(await panel.getByRole('button', { name: '读取当前货架' }).count(), 0);
+    const picker = panel.getByRole('listbox', { name: '可选折扣商品' }), search = panel.getByRole('combobox', { name: '搜索折扣商品' });
+    await add.click(); await search.waitFor();
+    assert(await search.evaluate(node => node === document.activeElement));
+    const known = picker.getByRole('group', { name: '已知折扣商品' });
+    for (const id of ['原料自选包', '玉米', '耐火砖']) assert.equal(await known.getByRole('option', { name: id }).count(), 1);
+    await search.fill('不存在的折扣商品');
+    await panel.getByText('没有匹配的可选物品，试试其他名称或 ID。').waitFor();
+    await search.fill('材料礼包');
+    assert.deepEqual(await picker.getByRole('option').allTextContents(), ['材料礼包（礼包A）', '材料礼包（礼包B）']);
+    await search.press('ArrowDown'); await search.press('Enter');
+    await panel.locator('summary').filter({ hasText: '材料礼包（礼包B）' }).waitFor();
+    assert.equal(await picker.isVisible(), false);
+    await panel.getByLabel('最高折数').fill('4.5');
+    await panel.getByLabel('整份最高钻石价').fill('25');
+    const save = panel.getByRole('button', { name: '保存', exact: true });
+    await save.click(); await saved();
+    const row = grid.getByRole('row').filter({ hasText: '礼包B' });
+    assert.deepEqual(await grid.getByRole('columnheader').allTextContents(), ['物品', '最高折数', '整份最高钻石价', '操作']);
+    assert.deepEqual((await row.getByRole('cell').allInnerTexts()).slice(0, 3), ['材料礼包（礼包B）', '4.5 折', '25 钻石']);
+    assert.equal(await panel.getByLabel('每日刷新上限', { exact: true }).count(), 0);
+    assert.equal(await panel.getByLabel('单次刷新钻石上限', { exact: true }).count(), 0);
+    assert.equal(await panel.getByRole('button', { name: '确认次数' }).count(), 0);
+    await shopSwitch.click(); await saved();
+    const fallbackSwitch = panel.getByRole('switch', { name: '兜底购买', exact: true });
+    assert.equal(await fallbackSwitch.getAttribute('aria-checked'), 'false');
+    await panel.getByRole('button', { name: '兜底购买说明' }).click();
+    assert.match(await help.textContent(), /最后一次免费刷新.*折后整份钻石价最低.*买 1 份/);
+    await page.keyboard.press('Escape');
+    await fallbackSwitch.click(); await saved();
+    const stored = () => loadAutomationSettings('config-a').settings.discountShop;
+    assert.deepEqual(stored(), { rules: [{ id: '礼包B', maxPercent: 45, maxDiamonds: 25 }], fallbackCheapest: true });
+    for (const [item, field, limit] of [['玉米', '整份最高钻石价', '20'], ['原料自选包', '最高折数', '6']]) {
+      await add.click(); await search.fill(item); await picker.getByRole('option', { name: item, exact: true }).click();
+      await panel.getByLabel(field, { exact: true }).fill(limit); await save.click(); await saved();
+    }
+    await panel.screenshot({ path: path.join(output, 'discount-shop-desktop.png') });
+    const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    try {
+      await phone.goto(base); await phone.locator('#tabs [data-tab=settings]').tap();
+      await phone.getByRole('tab', { name: '日常', exact: true }).tap();
+      await phone.getByRole('tab', { name: '折扣商店', exact: true }).tap();
+      const shop = phone.locator('#config-group-discount-shop');
+      assert.deepEqual(await shop.locator('.config-discount-condition:visible').allTextContents(),
+        ['4.5 折以内 或 整份 ≤ 25 钻石', '整份 ≤ 20 钻石', '6 折以内']);
+      await phone.evaluate(() => window.scrollTo(0, 0));
+      await phone.screenshot({ path: path.join(output, 'discount-shop-mobile.png') });
+      await phone.setViewportSize({ width: 320, height: 760 });
+      const widths = await shop.evaluate(node => ({
+        page:document.documentElement.scrollWidth, viewport:innerWidth,
+        list:node.querySelector('.config-discount-table').scrollWidth, available:node.querySelector('.config-discount-table').clientWidth,
+      }));
+      assert(widths.page <= widths.viewport && widths.list <= widths.available + 1, JSON.stringify(widths));
+      const sizes = await phone.locator('.hosting-controls > button, .config-actions > button:visible, #config-group-discount-shop .config-small-button:visible').evaluateAll(nodes => nodes.map(node => {
+        const style = getComputedStyle(node);
+        return [node.offsetHeight, style.fontSize, style.paddingInline, style.borderRadius];
+      }));
+      assert.equal(sizes[0][0], 32);
+      for (const size of sizes) assert.deepEqual(size, sizes[0]);
+    } finally { await phone.close(); }
+    for (const item of ['玉米', '原料自选包']) {
+      await grid.getByRole('row').filter({ hasText: item }).getByRole('button', { name: '移除' }).click(); await saved();
+    }
+    await add.click(); await search.fill('礼包');
+    assert.deepEqual(await picker.getByRole('option').allTextContents(), ['材料礼包（礼包A）']);
+    await search.press('Escape'); assert.equal(await picker.isVisible(), false);
+    await panel.getByRole('button', { name: '取消', exact: true }).click();
+    await page.setViewportSize({ width: 360, height: 800 });
+    await add.click(); await search.waitFor();
+    assert.equal(await picker.getByRole('option', { name: '高温合金' }).count(), 1);
+    assert(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), '折扣商店在手机宽度可完整显示');
+    assert(await picker.evaluate(node => node.scrollHeight > node.clientHeight), '可单独滚动候选列表');
+    assert(await picker.evaluate(node => node.getBoundingClientRect().bottom <= document.getElementById('tabs').getBoundingClientRect().top), '选择器展开后位于手机底栏上方');
+    await search.fill('高温'); await picker.getByRole('option', { name: '高温合金' }).click();
+    await panel.getByRole('button', { name: '取消', exact: true }).click();
+    assert.equal(stored().rules.length, 1);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await panel.getByRole('button', { name: '编辑', exact: true }).click();
+    await panel.getByLabel('最高折数').fill('');
+    await save.click(); await saved();
+    assert.equal(stored().rules[0].maxPercent, null);
+    assert.equal(await row.getByRole('cell').nth(1).textContent(), '—');
+    await panel.getByRole('button', { name: '移除', exact: true }).click(); await saved();
+    assert.deepEqual(stored().rules, []);
+    await group('building');
+    console.log('通过：折扣商店购买清单、搜索增改删、独立购买和免费刷新说明');
+  }
   {
     const history = page.locator('#config-history-dialog');
     const action = name => history.getByRole('button', { name, exact: true });
+    const record = name => history.locator('.history-record').filter({ hasText: name });
     const preview = async name => {
       await page.locator('#config-history-open').click();
-      await history.locator('.history-record').filter({ hasText: name }).getByRole('button').click();
+      await record(name).getByRole('button', { name: '查看与恢复' }).click();
     };
     await page.locator('#config-history-save').click();
     await history.getByLabel('配置名称').fill('日常方案');
@@ -120,6 +352,33 @@ try {
     assert.equal(loadAutomationSettings('config-a').settings.factory.keepStock, 334);
     await page.reload(); await openConfig();
     console.log('通过：命名快照、差异、跨账号隔离、草稿取回修正和恢复版本冲突');
+
+    const beforeDelete = loadAutomationSettings('config-a');
+    const wrongAccount = await fetch(base + '/api/settings/history/delete?account=config-b', {
+      method: 'POST', body: JSON.stringify({ confirm: true, id: entries[0].id }),
+    });
+    assert.equal(wrongAccount.ok, false);
+    await page.locator('#config-history-open').click();
+    const draftDelete = record('待补水位').getByRole('button', { name: '删除' });
+    page.once('dialog', dialog => dialog.dismiss());
+    await draftDelete.click();
+    assert.deepEqual(await list('config-a'), entries);
+    page.once('dialog', dialog => dialog.accept());
+    await draftDelete.click();
+    await record('待补水位').waitFor({ state: 'detached' });
+    assert.deepEqual(await list('config-a'), [entries[1]]);
+    assert.equal(await history.getByRole('status').isVisible(), false);
+    assert((await history.boundingBox()).height < 200, '一条记录的弹窗应紧凑');
+    await page.setViewportSize({ width: 320, height: 800 });
+    assert(await history.evaluate(node => node.scrollWidth <= node.clientWidth));
+    page.once('dialog', dialog => dialog.accept());
+    await record('日常方案').getByRole('button', { name: '删除' }).click();
+    await history.getByText('暂无历史配置。').waitFor();
+    assert.deepEqual(await list('config-a'), []);
+    assert.deepEqual(loadAutomationSettings('config-a'), beforeDelete);
+    await action('关闭').click();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    console.log('通过：取消删除、逐条删除草稿和快照、空列表及窄屏布局');
   }
   assert.equal(await page.locator('#tabs [data-tab=idle], #tab-idle').count(), 0);
   assert.equal(await page.locator('#tabs [data-tab=lineups]').count(), 1);
@@ -139,7 +398,41 @@ try {
   }
   assert.equal(await page.locator('#config-root').getByRole('button', { name: /重新载入/ }).count(), 0);
   assert.equal(await page.locator('#config-root').getByText(/上次保存/).count(), 0);
-  console.log('通过：30个模块开关各自归位，旧导航与跨页跳转移除');
+  console.log('通过：模块开关各自归位，旧导航与跨页跳转移除');
+
+  await group('guildFort');
+  const fortRoute = '**/api/settings/guild-fort-materials?account=config-a';
+  let fortRequests = 0;
+  await page.route(fortRoute, route => {
+    fortRequests++;
+    return route.fulfill({ json: { itemIds: [] } });
+  });
+  const fortPickers = [
+    ['materials', '任意可捐物料', '木板'],
+    ['blockedMaterials', '未排除物料', '高温合金'],
+  ];
+  for (const [key, empty, material] of fortPickers) {
+    const picker = page.locator('#config-field-guildFort-' + key);
+    assert.equal(await picker.locator('summary').textContent(), empty);
+    await picker.locator('summary').click();
+    await picker.getByRole('checkbox', { name: '耐火砖' }).waitFor();
+    assert.deepEqual(await picker.locator('.config-option').allTextContents(), items.map(item => item.show_name ?? item.id));
+    await picker.getByRole('searchbox').fill(material);
+    assert.deepEqual(await picker.locator('.config-option').allTextContents(), [material]);
+    await picker.getByRole('checkbox', { name: material }).check();
+    await picker.locator('summary').click(); await saved();
+  }
+  await page.reload(); await openConfig(); await group('guildFort');
+  for (const [key, , material] of fortPickers) {
+    const picker = page.locator('#config-field-guildFort-' + key);
+    assert.equal(await picker.locator('summary').textContent(), material);
+    await picker.locator('summary').click();
+    assert(await picker.getByRole('checkbox', { name: material }).isChecked());
+    await picker.locator('summary').click();
+  }
+  assert.equal(fortRequests, 0);
+  await page.unroute(fortRoute);
+  console.log('通过：工事两份名单直接展示全部物料，支持搜索、独立保存和刷新回显');
 
   await group('radar');
   assert.equal(await page.locator('[data-config-key="radar.monthCardSweep"]').count(), 0);
@@ -192,11 +485,30 @@ try {
   await bossReward.click(); await saved();
   assert.equal(loadAutomationSettings('config-a').settings.schedule.worldBossRewards, false);
   assert(!Object.hasOwn(loadAutomationSettings('config-a').settings.schedule, 'worldBossDamage'));
+  console.log('通过：世界Boss只有一个领奖入口，自动保存及刷新保留选择，首战派遣保持独立');
   await group('arena');
-  const arenaLimit = page.locator('#config-field-arena-dailyBattleLimit');
-  await arenaLimit.fill('2'); await saved();
+  const challenge = page.locator('#config-field-arena-challengeHigher');
+  const sweep = page.locator('#config-field-arena-sweepLower');
+  const challengeDetails = page.locator('button.config-disclosure[aria-controls="config-field-arena-challengeHigher-children"]');
+  const sweepDetails = page.locator('button.config-disclosure[aria-controls="config-field-arena-sweepLower-children"]');
+  const sweepLimit = page.locator('#config-field-arena-sweepLimit');
+  const arenaLimit = page.locator('#config-field-arena-challengeLimit');
   const arenaRatio = page.locator('#config-field-arena-maxPowerRatio');
+  assert.equal(await sweepDetails.getAttribute('aria-expanded'), 'false');
+  assert.equal(await challengeDetails.getAttribute('aria-expanded'), 'false');
+  await sweepDetails.click();
+  assert.equal(await arenaLimit.isVisible(), false);
+  await sweepLimit.fill('4'); await saved();
+  await challengeDetails.click();
+  await arenaLimit.fill('2'); await saved();
   await arenaRatio.fill('70'); await saved();
+  await sweepDetails.click();
+  assert.equal(await sweepLimit.isVisible(), false);
+  assert.equal(await arenaRatio.isVisible(), true);
+  await challengeDetails.click();
+  assert.equal(await arenaRatio.isVisible(), false);
+  assert.equal(await challenge.getAttribute('aria-checked'), 'false');
+  assert.equal(await sweep.getAttribute('aria-checked'), 'false');
   await group('league');
   const leagueLimit = page.locator('#config-field-league-dailyBattleLimit');
   await leagueLimit.fill('0'); await saved();
@@ -211,10 +523,15 @@ try {
   assert.equal(await page.locator('#config-field-schedule-leagueChallenge').getAttribute('aria-checked'), 'true');
   assert.equal(await page.locator('#config-field-schedule-leagueCollect').getAttribute('aria-checked'), 'false');
   await group('arena');
+  await sweepDetails.click();
+  await challengeDetails.click();
+  assert.equal(await challenge.getAttribute('aria-checked'), 'false');
+  assert.equal(await sweep.getAttribute('aria-checked'), 'false');
+  assert.equal(await sweepLimit.inputValue(), '4');
   assert.equal(await arenaLimit.inputValue(), '2');
   assert.equal(await arenaRatio.inputValue(), '70');
   assert.equal(await page.locator('[data-config-key="schedule.arena"]').count(), 1);
-  console.log('通过：世界Boss只有一个领奖入口，自动保存及刷新保留选择，首战派遣保持独立');
+  console.log('通过：竞技场挑战与扫荡可独立展开、收起，关闭时可编辑并在刷新后保留配置');
 
   await group('worldBoss');
   const bossFleets = page.locator('#config-field-worldBoss-fleetIds');
@@ -231,11 +548,53 @@ try {
   await bossFleets.locator('summary').click(); await saved();
   assert.deepEqual(loadAutomationSettings('config-a').settings.worldBoss.fleetIds, ['1远征船', '2远征船', '3远征船']);
   assert.equal(await bossLineups.locator('select:visible').count(), 3);
+  assert.equal(await page.getByText('各舰队出战阵容', { exact: true }).isVisible(), false);
+  for (const width of [320, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const rowsFit = await bossLineups.locator('.config-fleet-lineup:visible').evaluateAll(rows => rows.every(row => {
+      const [label, select, view] = [...row.children].map(node => node.getBoundingClientRect());
+      const center = rect => rect.top + rect.height / 2;
+      return label.left >= 0 && label.right <= select.left && select.right <= view.left && view.right <= innerWidth
+        && Math.abs(center(label) - center(select)) <= 1 && Math.abs(center(select) - center(view)) <= 1;
+    }));
+    assert(rowsFit, width + 'px 每支舰队的名称、阵容和查看按钮均在同一行');
+  }
   await fleetLineup(1).selectOption('boss-first');
   await fleetLineup(2).selectOption('boss-second'); await saved();
   assert.equal(await fleetLineup(3).inputValue(), '', '未指定的舰队沿用当前阵容');
   const expectedFleetPresets = [{ buildingId: '1远征船', presetId: 'boss-first' }, { buildingId: '2远征船', presetId: 'boss-second' }];
   assert.deepEqual(loadAutomationSettings('config-a').settings.worldBoss.fleetPresets, expectedFleetPresets);
+  const fleetView = id => bossLineups.getByRole('button', { name: '查看远征舰队 ' + id + ' 队阵容' });
+  const viewer = page.getByRole('dialog');
+  const closeViewer = () => viewer.getByRole('button', { name: '关闭阵容查看' }).click();
+  const previousClient = bossSession.client, previousPause = bossSession.paused;
+  const water = [{ buildingId: '1远征船', level: 1 }, { buildingId: '3远征船', level: 1, fleet: {
+    formation: { presetId: 7, heroPositions: [{ heroId: '瑞文', pos: { x: 2, y: 5 } }] },
+  } }];
+  let waterReads = 0;
+  try {
+    bossSession.paused = false;
+    bossSession.client = { connected: true, async request(name) {
+      assert.equal(name, 'OnWaterRequest'); waterReads++;
+      return { building: water };
+    } };
+    await fleetView(3).click();
+    await viewer.getByRole('heading', { name: '远征舰队 3 队 · 当前阵容' }).waitFor();
+    await viewer.getByRole('img', { name: '站位 2，5，骑士瑞文' }).waitFor();
+    assert.equal(await viewer.getByText('阵型 7', { exact: true }).isVisible(), true);
+    await closeViewer();
+    water[1].fleet = {};
+    await fleetView(3).click();
+    await viewer.getByText('这支舰队尚未编入英雄。').waitFor();
+    await closeViewer();
+    await fleetView(2).click();
+    await viewer.getByRole('heading', { name: '世界Boss二队' }).waitFor();
+    await viewer.getByRole('img', { name: '站位 4，4，波奇' }).waitFor();
+    await closeViewer();
+    assert.equal(waterReads, 2);
+  } finally {
+    bossSession.client = previousClient; bossSession.paused = previousPause;
+  }
   const beforeCollapse = loadAutomationSettings('config-a');
   await bossDisclosure.click();
   assert.equal(await bossDisclosure.getAttribute('aria-expanded'), 'false');
@@ -274,6 +633,12 @@ try {
 
   await page.locator('[data-config-family=production]').click();
   const factory = page.locator('#config-field-factory-enabled');
+  const exclusions = page.locator('#config-field-factory-blockedCollectionTypes');
+  await exclusions.locator('summary').click();
+  await exclusions.getByRole('checkbox', { name: '冶炼厂', exact: true }).check();
+  assert.equal(await exclusions.getByRole('checkbox').count(), 1);
+  await exclusions.locator('summary').click(); await saved();
+  assert.deepEqual(loadAutomationSettings('config-a').settings.factory.blockedCollectionTypes, ['精铁厂']);
   await factory.click(); await page.locator('#config-field-factory-keepStock').fill('432'); await saved();
   assert.equal(await factory.getAttribute('aria-checked'), 'false');
   assert.equal(await page.locator('#config-field-factory-produce').getAttribute('aria-checked'), 'false');
@@ -284,6 +649,7 @@ try {
   await page.reload(); await openConfig(); await page.locator('[data-config-family=production]').click();
   assert.equal(await factory.getAttribute('aria-checked'), 'false');
   assert.equal(await page.locator('#config-field-factory-keepStock').inputValue(), '432');
+  assert.equal(await exclusions.locator('summary').textContent(), '冶炼厂');
   await factory.focus(); await page.keyboard.press('Space'); await saved();
   assert.equal(loadAutomationSettings('config-a').settings.factory.enabled, true);
   assert.equal(loadAutomationSettings('config-a').settings.factory.produce, false);
@@ -293,11 +659,25 @@ try {
   await page.locator('[data-resource-tab=heroes]').click();
   assert.equal(await page.locator('#hero-plan, #hero-run, #hero-view, #hero-table, #formation-view').count(), 0);
   assert.equal(await page.locator('#tab-heroes').getByRole('link', { name: '养成设置' }).count(), 0);
-  for (const title of ['英雄任命', '英雄装备', '装备制造']) {
-    assert.equal(await page.locator('#tab-heroes [data-slot=card-title]').filter({ hasText: title }).isVisible(), true);
-  }
+  assert.equal(await page.locator('#tab-heroes').getByText('英雄装备', { exact: true }).count(), 0);
+  assert.equal(await page.locator('#tab-heroes').getByText('英雄任命', { exact: true }).count(), 0);
+  assert.equal(await page.locator('#tab-heroes [data-slot=card-title]').filter({ hasText: '装备制造' }).isVisible(), true);
   await page.locator('#tabs [data-tab=settings]').click();
   await page.locator('[data-config-tab=heroes]').click();
+  await page.getByRole('tab', { name: '英雄任命', exact: true }).click();
+  const appointmentPanel = page.getByRole('tabpanel', { name: '英雄任命', exact: true });
+  const appointmentSwitch = appointmentPanel.getByRole('switch', { name: '自动委任' });
+  const priorities = settings.appointments.priorities;
+  const reordered = [priorities[1], priorities[0], ...priorities.slice(2)];
+  assert.equal(await appointmentPanel.getByRole('listitem').count(), priorities.length);
+  await appointmentSwitch.click();
+  await appointmentPanel.getByRole('button', { name: '训练营产量提高上移' }).click(); await saved();
+  assert.deepEqual(loadAutomationSettings('config-a').settings.appointments, { enabled: true, priorities: reordered });
+  await page.reload(); await appointmentSwitch.waitFor(); await saved();
+  assert.equal(await appointmentSwitch.getAttribute('aria-checked'), 'true');
+  assert.match(await appointmentPanel.getByRole('listitem').first().textContent(), /训练营产量提高/);
+  console.log('通过：英雄任命从杂项移入英雄标签，开关和优先级自动保存，刷新后保留');
+  await page.getByRole('tab', { name: '英雄养成', exact: true }).click();
   await page.locator('#config-group-heroes').waitFor();
   const picker = page.locator('#config-field-heroes-heroIds');
   assert.match(await picker.locator('summary').textContent(), /重新选择/);
@@ -458,7 +838,7 @@ try {
   console.log('通过：藏品总开关可单独保存，暂停时四个养成动作可见可编辑');
 
   assert.equal(await page.locator('[data-config-tab=runtime], #config-field-loop-rounds, #config-group-runtime').count(), 0);
-  assert.deepEqual(await page.locator('[data-config-tab]').allTextContents(), ['基地', '世界', '英雄', '藏品', '装备', '日常与活动']);
+  assert.deepEqual(await page.locator('[data-config-tab]').allTextContents(), ['基地', '世界', '英雄', '藏品', '装备', '日常']);
   await page.locator('#account-picker-trigger').click();
   await page.locator('#account-picker-list [role=option]').filter({ hasText: '配置验收账号2' }).click();
   await page.locator('#config-account-name').filter({ hasText: '配置验收账号2' }).waitFor(); await saved();
@@ -526,7 +906,7 @@ try {
       return { controls, tabs, overflow: document.documentElement.scrollWidth > innerWidth };
     });
     assert.equal(layout.overflow, false, width + 'px 页面无横向溢出');
-    assert(layout.controls.every(item => Math.abs(item.top - layout.controls[0].top) <= 1 && item.height >= 40 && item.left >= 0 && item.right <= width && !item.overflow), JSON.stringify({ width, layout }));
+    assert(layout.controls.every(item => Math.abs(item.top - layout.controls[0].top) <= 1 && item.height === 32 && item.left >= 0 && item.right <= width && !item.overflow), JSON.stringify({ width, layout }));
     assert.equal(layout.tabs.length, 6);
     assert(layout.tabs.every(item => item.visible && !item.overflow && Math.abs(item.top - layout.tabs[0].top) <= 1), JSON.stringify({ width, layout }));
     assert.equal(await mobile.evaluate(() => [...document.querySelectorAll('.config-subtabs,.config-families')].filter(node => node.getClientRects().length).every(bar => {

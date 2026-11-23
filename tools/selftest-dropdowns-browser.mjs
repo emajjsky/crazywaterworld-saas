@@ -61,7 +61,7 @@ try {
   await page.screenshot({ path: path.join(output, 'building-desktop.png'), animations: 'disabled' });
   await assertPanel(page, panel);
   assert.equal(await page.locator(panel + ' input[type=search]').evaluate(node => node === document.activeElement), true);
-  console.log('通过：禁止建筑下拉完整越过配置卡片边界，四角和中心均可操作');
+  console.log('通过：建筑排除名单下拉完整越过配置卡片边界，四角和中心均可操作');
   assert.match(await page.locator('#tabs [data-tab=settings]').textContent(), /挂机配置/);
   assert.match(await page.locator('#config-account-name').textContent(), /的挂机配置$/);
   await page.locator(panel + ' input[type=search]').fill('验收建筑30');
@@ -178,10 +178,12 @@ try {
   }
   assert(inspected >= 10, '需要覆盖多个配置分组');
   console.log('通过：逐一检查 ' + inspected + ' 个可见配置多选下拉');
-  await page.locator('#config-preview-scope').click();
-  await page.locator('#config-preview-scope option').last().scrollIntoViewIfNeeded();
-  await assertPanel(page, '#config-preview-scope option:last-child');
+  await page.locator('#tabs [data-tab=overview]').click();
+  await page.locator('#overview-task-filter').click();
+  await page.locator('#overview-task-filter option').last().scrollIntoViewIfNeeded();
+  await assertPanel(page, '#overview-task-filter option:last-child');
   await page.keyboard.press('Escape');
+  await page.locator('#tabs [data-tab=settings]').click();
   console.log('通过：原生单选下拉的末尾选项完整可见，不受卡片边界裁切');
 
   // 复用真实渲染器，分别覆盖盟友异步刷新、活动详情、联盟互助的调用路径。
@@ -261,6 +263,28 @@ try {
   await mobile.locator(heroes + ' > summary').tap();
   await assertPanel(mobile, heroes + ' .config-multi-panel');
   assert.equal(await mobile.locator(heroes + ' input[type=search]').evaluate(node => node === document.activeElement), false, '一次轻触展开指定英雄时不应聚焦搜索框');
+  await mobile.locator('[data-config-tab=daily]').tap();
+  await mobile.locator('[data-config-group=arena]').tap();
+  const strategy = mobile.getByRole('combobox', { name: '选对手策略' });
+  await strategy.tap();
+  const strategies = mobile.getByRole('listbox');
+  await strategies.waitFor();
+  assert.equal(await strategies.locator('[data-state=checked]').innerText(), '优先战力最低');
+  const rank = strategies.getByRole('option', { name: '优先排名最高' });
+  assert((await rank.boundingBox()).height >= 44);
+  await assertPanel(mobile, '.choice-menu');
+  await mobile.screenshot({ path: path.join(output, 'arena-touch.png'), animations: 'disabled' });
+  await rank.tap();
+  await strategies.waitFor({ state: 'hidden' });
+  assert.match(await strategy.textContent(), /优先排名最高/);
+  await mobile.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
+  assert.equal(loadAutomationSettings('dropdown-test').settings.arena.target, 'rank');
+  await strategy.press('Enter');
+  await strategies.waitFor();
+  assert.equal(await strategies.locator('[data-state=checked]').innerText(), '优先排名最高');
+  await mobile.keyboard.press('Escape');
+  await strategies.waitFor({ state: 'hidden' });
+  assert.equal(await strategy.evaluate(node => node === document.activeElement), true);
   await mobile.locator('#tabs [data-tab=account]').tap();
   await mobile.waitForFunction(() => !document.querySelector('.config-multi-panel:popover-open'));
   assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

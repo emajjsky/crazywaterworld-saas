@@ -14,7 +14,7 @@ import { planHeroes } from '../src/heroes.mjs';
 import { DAILY_DRIVERS, runDailies } from '../src/dailies.mjs';
 import { serviceCargo } from '../src/cargo.mjs';
 import { runLoop } from '../src/loop.mjs';
-import { retiredAutomationTasks, migratedAutomationTasks, taskSettings } from '../src/automation.mjs';
+import { retiredAutomationTasks, removedScheduleKeys, taskSettings } from '../src/automation.mjs';
 
 const parent = path.join(os.tmpdir(),'cw-parameter-test-runs');
 fs.mkdirSync(parent, { recursive: true });
@@ -532,7 +532,7 @@ try {
       const settings = settingsFromNative(tasks);
       const restored = importAutomationSettings(exportAutomationSettings(settings));
       for (const key of keys) {
-        const expected = migratedAutomationTasks.has(key) ? undefined : retiredAutomationTasks.has(key) ? false : enabled;
+        const expected = removedScheduleKeys.has(key) ? undefined : retiredAutomationTasks.has(key) ? false : enabled;
         assert.equal(restored.schedule[key], expected, key + ' 仅退役开关归一化为关闭');
         assert.equal(nativeTaskValues(restored, {})[key], expected);
       }
@@ -543,7 +543,7 @@ try {
     const normalized = validateSettings(legacy);
     assert.deepEqual(normalized.forge, legacy.forge, '兼容旧装备开关时不改已授权的锻造设置');
     for (const key of retiredAutomationTasks) {
-      const expected = migratedAutomationTasks.has(key) ? undefined : false;
+      const expected = removedScheduleKeys.has(key) ? undefined : false;
       assert.equal(normalized.schedule[key], expected);
       assert.equal(nativeTaskValues(legacy, { [key]: true })[key], expected, '未迁移的旧开关也不能参与执行');
       assert.equal(taskSettings({ [key]: true })[key], expected, '仅有旧任务配置的账号也不能恢复退役任务');
@@ -552,7 +552,7 @@ try {
     const oldDocument = { ...exportAutomationSettings(defaultSettings()), version: 1 };
     for (const key of keys) delete oldDocument.settings.schedule[key];
     const restored = importAutomationSettings(oldDocument);
-    for (const key of ['guildOrders', 'radarAuto', 'radarRepair', 'equipmentCollect', 'equipmentCraft', 'museumCollect', 'museumExplore', 'petCollect', 'petBreed', 'weekLotterySpin', 'weekOrderSubmit', 'merchantTrade', 'beautyVotes', 'compassSpin']) assert.equal(restored.schedule[key], migratedAutomationTasks.has(key) ? undefined : false, key);
+    for (const key of ['guildOrders', 'radarAuto', 'radarRepair', 'equipmentCollect', 'equipmentCraft', 'museumCollect', 'museumExplore', 'petCollect', 'petBreed', 'weekLotterySpin', 'weekOrderSubmit', 'merchantTrade', 'beautyVotes', 'compassSpin']) assert.equal(restored.schedule[key], removedScheduleKeys.has(key) ? undefined : false, key);
     assert.equal(restored.schedule.weekOrderFinal, false);
     assert.equal(restored.schedule.vipDaily, false);
   });
@@ -634,6 +634,38 @@ try {
       settings.alliance.enabled = false;
       assert.equal(planWorld(state, { config, settings, extraDemand }).actions.filter(step => step.kind === 'startProduce').length, 0);
     }
+  });
+
+  await check('按建筑类型保留所有同类产物，发送前名单变化只剔除对应建筑', async () => {
+    const settings = quiet();
+    settings.building.collect = settings.factory.gain = settings.factory.produce = true;
+    settings.farm.enabled = settings.farm.harvest = true;
+    const product = [{ id: '小麦', num: 1 }];
+    const factories = [1, 2].map(i => building('食品厂', { buildingId: i + '食品厂', factory: { factoryQ: [], finishedProducts: product } }));
+    const state = survey({ 木材: 10 }, [...factories, building('食品厂B', { factory: { factoryQ: [], finishedProducts: product } }),
+      building('精铁厂', { product }), building('精铁厂', { buildingId: '2精铁厂', product }),
+      building('训练营', { product }), building('农田', { farm: { productId: '小麦', ripeTime: 1 } })]);
+    const options = { config, settings };
+    const before = planWorld(state, options);
+    const blocked = ['精铁厂', '食品厂', '农田'];
+    settings.factory.blockedCollectionTypes = blocked;
+    const plan = planWorld(state, options);
+    assert.deepEqual(plan.actions.filter(a => a.kind === 'gainFactory').map(a => a.body.buildingId), ['1食品厂B']);
+    assert.deepEqual(plan.actions.find(a => a.kind === 'collectProduct').body.buildingId, ['1训练营']);
+    assert(!plan.actions.some(a => a.request === 'FarmHarvestRequest'));
+    assert(plan.actions.some(a => a.kind === 'startProduce' && a.body.buildingId === '1食品厂'));
+    const actions = before.actions.filter(a => ['gainFactory', 'collectProduct'].includes(a.kind) || a.request === 'FarmHarvestRequest');
+    const protocol = Object.fromEntries(actions.flatMap(a => [[a.request, {}], [a.response, {}]]));
+    const writes = [];
+    const client = { async request(name, body) { writes.push([name, body.buildingId]); return {}; } };
+    settings.factory.blockedCollectionTypes = [];
+    await runWorld(client, protocol, { actions }, { ...options, allowMutate: true,
+      beforeStep() { settings.factory.blockedCollectionTypes = blocked; } });
+    assert.deepEqual(writes, [['GainFactoryProduceRequest', '1食品厂B'], ['CollectBuildingProductRequest', ['1训练营']]]);
+    settings.factory.blockedCollectionTypes = [...blocked, '训练营', '食品厂B'];
+    writes.length = 0;
+    await runWorld(client, protocol, { actions }, { ...options, allowMutate: true });
+    assert.deepEqual(writes, []);
   });
 
   await check('建筑禁用、蓝图保留、加速器共用保留量', () => {

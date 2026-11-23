@@ -1,8 +1,9 @@
 import { runStages } from './stages.mjs';
 import { runTrialStages } from './trials.mjs';
-import { runPirateAdvance } from './pirate-advance.mjs';
+import { pirateAutoDay, runPirateAdvance } from './pirate-advance.mjs';
+import { checkFleetSettlement } from './fleet-settlement.mjs';
 
-// 一次挂机持有同一对象；断线重连不清零，重新开始挂机时创建新计数。
+// 断线重连沿用本次进度。重开挂机时主线和试炼重新计数，海盗先检查当日轮次。
 export function createChallengeRun() { return { mainline: {}, trials: {}, pirate: {} }; }
 
 export async function runChallengeRound(client, config, { player, getSettings, state, ledger,
@@ -11,7 +12,7 @@ export async function runChallengeRound(client, config, { player, getSettings, s
   const current = () => enabled() && !signal?.aborted && client.connected !== false;
   const prefs = getSettings()?.progression;
   const battle = async (key, label, progress, allowed, busy, run) => {
-    if (!current() || !allowed()) return;
+    if (!allowed() || !current()) return;
     const finish = entry => report({ key, label, ...entry });
     if (!progress.halted && (progress.failures ?? 0) >= getSettings().progression.maxFailures) {
       progress.halted = true; progress.reason = '已达到当前失败停止次数，本次挂机停止该挑战；重新开始挂机可重试';
@@ -73,16 +74,27 @@ export async function runChallengeRound(client, config, { player, getSettings, s
         () => isTrialBusy(raidId), options => runTrialStages(client, player, config, raidId, { ...options, signal, wait, maxFailures: 1, maxWins: 1 }));
     }
   }
-  if (mode !== 'progression' && current() && getSettings()?.pirateHunt?.enabled) {
-    if (isPirateBusy()) { report({ key: 'pirateAuto', label: '海盗讨伐', skipped: true, reason: '手动首杀推进中，本轮跳过' }); return; }
+  const pirateEnabled = () => {
+    const settings = getSettings();
+    return settings?.pirate?.enabled && settings.pirateHunt.enabled;
+  };
+  if (mode !== 'progression' && pirateEnabled() && current()) {
+    if (isPirateBusy()) { report({ key: 'pirateAuto', label: '海盗首杀', skipped: true, reason: '手动首杀推进中，本轮跳过' }); return; }
     try {
+      const dailyRun = pirateAutoDay(ledger, player, state.pirate);
+      if (state.pirate.scope !== dailyRun.scope) state.pirate = { scope: dailyRun.scope };
+      if (dailyRun.reason) {
+        await checkFleetSettlement(client, player, ledger);
+        report({ key: 'pirateAuto', label: '海盗首杀', skipped: true, reason: dailyRun.reason });
+        return;
+      }
       const spentBefore = state.pirate.state?.spent ?? 0, winsBefore = state.pirate.state?.wins ?? 0;
-      const result = await runPirateAdvance({ client, config, player, ledger, checkpoint: state.pirate, oneCheck: true,
+      const result = await runPirateAdvance({ client, config, player, ledger, checkpoint: state.pirate, dailyRun, oneCheck: true,
         options: structuredClone(getSettings().pirateHunt), getSettings, signal, prepareDispatch,
-        enabled: () => current() && getSettings()?.pirateHunt?.enabled && !isPirateBusy() });
+        enabled: () => current() && pirateEnabled() && !isPirateBusy() });
       const advanced = result.wins > winsBefore, dispatched = result.spent > spentBefore;
-      report({ key: 'pirateAuto', label: '海盗讨伐', ok: advanced || dispatched, skipped: !advanced && !dispatched,
-        reason: result.reason + `（已首杀 ${result.wins} 级，连续战败 ${result.failures ?? 0} 次，本次汽油 ${result.spent}）` });
-    } catch (error) { report({ key: 'pirateAuto', label: '海盗讨伐', ok: false, error: error.message }); }
+      report({ key: 'pirateAuto', label: '海盗首杀', ok: advanced || dispatched, skipped: !advanced && !dispatched,
+        reason: result.reason + `（本次首杀 ${result.wins} 次，连续战败 ${result.failures ?? 0} 次，已用汽油 ${result.spent}）` });
+    } catch (error) { report({ key: 'pirateAuto', label: '海盗首杀', ok: false, error: error.message }); }
   }
 }

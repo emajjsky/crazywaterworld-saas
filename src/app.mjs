@@ -2,7 +2,9 @@ import { shutdownSignals } from './platform/terminal.mjs';
 import { consoleHost } from './console-address.mjs';
 import fs from 'node:fs';
 import readline from 'node:readline';
-import { parseArgs } from 'node:util';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, promisify } from 'node:util';
 import { GameClient } from './client.mjs';
 import { getProtocol as loadProtocol } from './proto.mjs';
 import { createConsole, openBrowser } from './server.mjs';
@@ -31,6 +33,23 @@ import { createResourceUpdater } from './resource-updater.mjs';
 import { createLogSink } from './log-sink.mjs';
 
 let consoleOutput = null;
+
+async function syncConsoleArt(output) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('exit', stop);
+  try {
+    const script = fileURLToPath(new URL('../tools/sync-art.mjs', import.meta.url));
+    const { stdout } = await promisify(execFile)(process.execPath, [script, '--fetch'], {
+      windowsHide: true, signal: controller.signal,
+    });
+    output.write('[艺术资源] ' + stdout.trim().split('\n', 1)[0]);
+  } catch (error) {
+    output.write('[艺术资源] 同步失败：' + (error.stderr?.trim() || error.message) + '。可运行 npm run sync-art -- --fetch 重试。');
+  } finally {
+    process.off('exit', stop);
+  }
+}
 
 const READ_ONLY_PROBES = [
   'AllResourceRequest',
@@ -504,7 +523,8 @@ async function tasks({ allowMutate, dryRun }) {
 // 海面世界：收成品 / 竣工 / 交单 / 排产 / 余料升级建筑。--dry 只列计划，--yes 才真发请求。
 // --speed-up 才允许花「加速器」（钻石永远不碰）；--reroll 才允许拒绝材料不齐的订单。
 async function world({ allowMutate, dryRun, allowSpeedUp, allowReroll }) {
-  const { url, login } = loadCredentials();
+  const { url, login, account } = loadCredentials();
+  const getBlockedCollectionTypes = () => loadAutomationSettings(account.id).settings.factory.blockedCollectionTypes;
   const protocol = loadProtocol();
   const client = new GameClient({ url, protocol });
   client.on('warn', (message) => console.log(`warn: ${message}`));
@@ -515,7 +535,7 @@ async function world({ allowMutate, dryRun, allowSpeedUp, allowReroll }) {
   try {
     console.log(`login ok: ${describeRole(response.playerInfo)?.nickname} lv${describeRole(response.playerInfo)?.level}`);
     const survey = await surveyWorld(client, protocol, { config, player: response.playerInfo });
-    const plan = planWorld(survey, { config, allowSpeedUp, allowReroll });
+    const plan = planWorld(survey, { config, allowSpeedUp, allowReroll, blockedCollectionTypes: getBlockedCollectionTypes() });
     console.log(`\n${formatWorldPlan(survey, plan)}\n`);
     console.log(`共 ${plan.actions.length} 个动作${allowSpeedUp ? '' : '（未开 --speed-up，不会花' + SPEED_UP_ITEM + '）'}`);
 
@@ -526,7 +546,7 @@ async function world({ allowMutate, dryRun, allowSpeedUp, allowReroll }) {
 
     console.log('\n执行:');
     const { rejected } = await runWorldRound(client, protocol, plan, {
-      config, player: response.playerInfo, allowMutate,
+      config, player: response.playerInfo, allowMutate, getBlockedCollectionTypes,
       onStep: (entry) => {
         if (entry.skipped) console.log(`  - ${entry.step.label} 跳过: ${entry.error}`);
         else console.log(entry.ok ? `  . ${entry.step.label}` : `  x ${entry.step.label} 失败: ${entry.error}`);
@@ -648,6 +668,7 @@ async function loopCli({ allowMutate, rounds, everySeconds, allowSpeedUp, allowR
     await runLoop(client, protocol, {
       config,
       getHeroSettings: () => loadAutomationSettings(account.id).settings,
+      getBlockedCollectionTypes: () => loadAutomationSettings(account.id).settings.factory.blockedCollectionTypes,
       heroUsageLedger: createUsageLedger(account.id),
       refreshConfig: loadConfigSafe,
       player,
@@ -1063,9 +1084,10 @@ async function main() {
   const restoreOutput = () => output.restore();
   process.once('exit', restoreOutput);
   const logSink = createLogSink(process.env.CW_LOG_SINK);
-  const console_ = createConsole({ host: consoleHost(), port, onLog: entry => { output.log(entry); logSink?.push(entry); }, resourceUpdates: true });
-  const url = await console_.listen();
-  output.start(url);
+  const host = consoleHost(process.env, process.argv.slice(2));
+  const console_ = createConsole({ host, port, onLog: entry => { output.log(entry); logSink?.push(entry); }, resourceUpdates: true });
+  const url = await console_.listen(output.start);
+  void syncConsoleArt(output);
   let shuttingDown = false;
   const shutdown = async signal => {
     if (shuttingDown) return;

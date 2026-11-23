@@ -9,6 +9,10 @@ import { merchantActivity, merchantProgress, readMerchantStatus } from '../src/m
 import { runMerchantReport } from '../src/merchant-report.mjs';
 import { seasonalFixture } from './fixtures/seasonal-suite.mjs';
 
+// 本例把 Date.now 固定在历史时间，真实资源校验记录的验证时间会晚于它并触发时效守卫；
+// 只读真实配置表，关闭自动更新与时效检查。
+process.env.CW_RESOURCE_AUTO_UPDATE = '0';
+
 const base = Date.UTC(2026, 10, 5, 4), originalNow = Date.now;
 let wall = base, serial = 0, passed = 0;
 Date.now = () => wall;

@@ -26,13 +26,13 @@ const keysOf = groups => groups.flatMap(group => group.fields.map(field => field
 let tests = 0;
 async function test(name, run) { await run(); tests++; console.log('通过：' + name); }
 
-await test('军备竞赛合并为唯一页签，奖励开关唯一且广告紧随日常行动', () => {
+await test('军备竞赛合并为唯一页签，奖励开关唯一且广告紧随折扣商店', () => {
   const data = dataFor(), before = structuredClone(data), groups = renderGroups(data);
   assert.equal(groups.find(group => group.id === 'weekly-activities').title, '军备竞赛');
   assert(!groups.some(group => group.id === 'military-week'));
   assert.equal(keysOf(groups).filter(key => key === 'schedule.armsRaceRewards').length, 1);
   assert(groups.find(group => group.id === 'weekly-activities').fields.some(field => field.key === 'schedule.armsRaceRewards'));
-  assert.equal(groups.findIndex(group => group.id === 'ad-rewards'), groups.findIndex(group => group.id === 'daily-actions') + 1);
+  assert.equal(groups.findIndex(group => group.id === 'ad-rewards'), groups.findIndex(group => group.id === 'discount-shop') + 1);
   assert.deepEqual(data, before);
 });
 
@@ -129,6 +129,7 @@ function loadFixture(initial = dataFor([])) {
     let loopVersion = 0, loopSettingsRevision = 7;
     const setTaskSwitch = (input, value) => { input.checked = value; };
     const refreshLoop = () => {};
+    const configLoopPath = () => '/api/loop';
     const reportError = error => { throw error; };
     const $ = () => ({});
     const call = async route => { state.calls.push(route); return route.split('?')[0] === '/api/settings' ? structuredClone(state.next) : { controls: [] }; };

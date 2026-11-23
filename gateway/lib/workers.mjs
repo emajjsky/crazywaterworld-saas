@@ -60,6 +60,7 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
       ...passthroughEnv,
       CW_DATA_DIR: dir,
       CW_PORT: String(port),
+      CW_HOST: '127.0.0.1',
       CW_NO_BROWSER: '1',
       CW_QUIET_START: '1',
       CW_RESOURCE_DIR: passthroughEnv.CW_RESOURCE_DIR || path.join(root, 'work', 'cdn', 'resources'),
