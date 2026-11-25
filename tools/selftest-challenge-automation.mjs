@@ -24,6 +24,27 @@ let count = 0, ledgerId = 0;
 const ledger = () => createUsageLedger('simulated', { file: path.join(root, 'usage-' + ++ledgerId + '.json') });
 const test = async (name, fn) => { await fn(); count++; console.log('通过：' + name); };
 
+function enablePirateHuntAndSweeps(f, type) {
+  f.settings.pirate.enabled = f.settings.pirateHunt.enabled = f.settings.schedule.pirate = true;
+  Object.assign(f.settings.pirateSweep, { types: [String(type)], ['times' + type]: -1 });
+  f.player.vip = { vipLevel: 0 };
+  f.config.tables.PirateParamCfg = { data: [{ paramName: '每日野怪扫荡次数', paramValue: 2 }] };
+  f.config.tables.VipLevelCfg = { data: [{ level: 0, effects: [] }] };
+  let used = 0;
+  const request = f.client.request;
+  f.client.request = async (name, body, response) => {
+    if (name === 'PirateSweepRequest') {
+      f.client.writes.push({ name, body });
+      used++;
+      return { reward: { asset: [{ id: '木材', num: 1 }] } };
+    }
+    if (name === 'MonthCardRequest') return { cardItem: [] };
+    const data = await request(name, body, response);
+    if (name === 'AllPirateRequest') data.sweepTimes = used;
+    return data;
+  };
+}
+
 function fixture() {
   const settings = defaultSettings(), client = new EventEmitter(), state = createChallengeRun();
   client.connected = true;
@@ -219,6 +240,174 @@ try {
     assert.equal(state.pirate.state.spent, 300);
     assert.equal(f.client.writes.length, 5);
   });
+  await test('首杀成功后重建挂机和连接，从下一关继续，通关原因可以跨重启查看', async () => {
+    const file = path.join(root, 'resume-hunt.json');
+    const round = async level => {
+      const f = pirateAdvanceFixture(), state = createChallengeRun();
+      f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+      f.state.level = level;
+      const ledger = createUsageLedger('role', {file});
+      let report;
+      await runChallengeRound(f.client, f.config, {player: f.player, state, ledger, mode: 'pirate',
+        getSettings: () => f.settings, report: entry => { report = entry; }});
+      assert.equal(ledger.snapshot().counters.pirateAutoRuns1001001, 1);
+      return {progress: state.pirate.state, writes: f.client.writes.map(w => w.body.uid), report};
+    };
+    for (let level = 0; level < 3; level++) {
+      const {progress, writes} = await round(level);
+      assert.deepEqual(writes, [201 + level]);
+      assert.equal(progress.wins, level + 1);
+      assert.equal(progress.spent, 300 * (level + 1));
+    }
+    for (let i = 0; i < 2; i++) {
+      const {progress, writes, report} = await round(3);
+      assert.deepEqual(writes, []);
+      assert.equal(progress.halted, true);
+      assert.match(report.reason, /等级上限（3 级）/);
+    }
+  });
+  await test('首笔派遣记账后立即退出，恢复时先确认旧战果，再派下一关', async () => {
+    const file = path.join(root, 'before-reply.json'), crash = path.join(root, 'interrupted.json');
+    const f = pirateAdvanceFixture({mode: 'unknown'});
+    f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+    const round = (f, file, state = createChallengeRun()) => runChallengeRound(f.client, f.config, {
+      player: f.player, state, ledger: createUsageLedger('role', {file}), mode: 'pirate', getSettings: () => f.settings,
+    });
+    const send = f.client.sendWatch;
+    f.client.sendWatch = async (...args) => {
+      fs.copyFileSync(file, crash); // 此时已预留汽油，还没有收到发送结果。
+      return send(...args);
+    };
+    await round(f, file);
+    for (const saved of [file, crash]) {
+      const fresh = pirateAdvanceFixture();
+      fresh.settings.pirate.enabled = fresh.settings.pirateHunt.enabled = true;
+      await round(fresh, saved);
+      await round(fresh, saved);
+      assert.deepEqual(fresh.client.writes, []);
+      fresh.state.level = 1;
+      const state = createChallengeRun();
+      await round(fresh, saved, state);
+      assert.deepEqual(fresh.client.writes.map(w => w.body.uid), [202]);
+      assert.equal(state.pirate.state.wins, 2);
+      assert.equal(state.pirate.state.spent, 600);
+    }
+  });
+  await test('未知首杀满15分钟跳过该类，归队后释放占用，可打其他种类且次日可重试原目标', async () => {
+    const f = pirateAdvanceFixture({mode:'unknown', types:[1,2]});
+    let serverNow = Date.UTC(2026,10,23,4);
+    const l = createUsageLedger('role', {file:path.join(root,'timeout-types.json'), now:()=>serverNow});
+    f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+    const round = async () => {
+      f.client.serverClockOffsetMs = serverNow - Date.now();
+      const state = createChallengeRun();
+      await runChallengeRound(f.client, f.config, {player:f.player, state, ledger:l, mode:'pirate', getSettings:()=>f.settings});
+      return state.pirate.state;
+    };
+    await round();
+    const key='pirate-first:1001001:1:1:201', first=l.keyRecords()[key];
+    serverNow += 14*60000;
+    await round();
+    assert.equal(l.pendingCounters().piratePetrol,300);
+    assert.deepEqual(f.client.writes.map(w=>w.body.uid),[201]);
+    serverNow += 61000;
+    const skipped = await round();
+    assert.match(skipped.reason,/先锋.*15分钟.*跳过/);
+    assert.equal(skipped.failures,0);
+    assert.equal(skipped.wins,0);
+    const expired = l.keyRecords()[key];
+    assert.equal(expired.details.outcome,'timedOut');
+    assert.equal(expired.expired,true);
+    assert.equal(expired.confirmed,false);
+    assert.equal(l.pendingCounters().piratePetrol??0,0);
+    assert.equal(l.confirmedCounters().piratePetrol??0,0);
+    assert.equal(l.snapshot().counters.piratePetrol,300);
+    f.state.mode='win';
+    await round();
+    assert.deepEqual(f.client.writes.map(w=>w.body.uid),[201,301]);
+    serverNow += 86400000;
+    await round();
+    assert.deepEqual(f.client.writes.map(w=>w.body.uid),[201,301,201]);
+    assert.notEqual(l.keyRecords()[key].id,first.id);
+    assert.equal(l.keyRecords()[key].details.outcome,'won');
+  });
+  await test('超时仍在途时结束本类等待，舰队归队前保留占用', async () => {
+    const f = pirateAdvanceFixture({mode:'wait'}), l = ledger();
+    f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+    const round = async () => {
+      const state=createChallengeRun();
+      await runChallengeRound(f.client, f.config, {player:f.player, state, ledger:l, mode:'pirate', getSettings:()=>f.settings});
+      return state.pirate.state;
+    };
+    await round();
+    const key='pirate-first:1001001:1:1:201';
+    f.client.serverClockOffsetMs=16*60000;
+    assert.match((await round()).reason,/15分钟.*跳过/);
+    assert.equal((await round()).halted,true);
+    assert.notEqual(l.keyRecords()[key].details.active,false);
+    assert.equal(l.keyRecords()[key].expired,undefined);
+    Object.assign(f.fleet,{state:1,curGridIdx:0,targetGridIdx:0});
+    await round();
+    assert.equal(l.keyRecords()[key].details.outcome,'timedOut');
+    assert.equal(l.keyRecords()[key].details.active,false);
+    assert.equal(f.client.writes.length,1);
+  });
+  await test('重启保留各类连败，重试被明确拒绝后仍能继续同一轮', async () => {
+    const f = pirateAdvanceFixture({mode: 'lose', types: [1,2]}), l = ledger();
+    f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+    f.settings.pirateHunt.maxFailures = 2;
+    const round = async () => {
+      const state = createChallengeRun();
+      await runChallengeRound(f.client, f.config, {player: f.player, state, ledger: l, mode: 'pirate', getSettings: () => f.settings});
+      return state.pirate.state;
+    };
+    assert.equal((await round()).failures, 1);
+    const send = f.client.sendWatch;
+    f.client.sendWatch = async name => { throw Object.assign(Error('明确拒绝'), {prompt: true, request: name}); };
+    assert.match((await round()).reason, /明确拒绝/);
+    f.client.sendWatch = send;
+    assert.deepEqual((await round()).failedTypes, [1]);
+    assert.equal((await round()).failures, 1);
+    assert.deepEqual((await round()).failedTypes, [1,2]);
+    f.settings.pirateHunt.maxFailures = 5;
+    assert.match((await round()).reason, /连续战败 2 次/);
+    assert.deepEqual(f.client.writes.map(w => w.body.uid), [201,201,301,301]);
+    assert.equal(l.snapshot().counters.piratePetrol, 1200);
+  });
+  await test('两次挂机检查之间收到的战败也保留当时的停止上限', async () => {
+    const f = pirateAdvanceFixture({mode: 'wait'}), l = ledger();
+    f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+    const round = async () => {
+      const state = createChallengeRun();
+      await runChallengeRound(f.client, f.config, {player: f.player, state, ledger: l, mode: 'pirate', getSettings: () => f.settings});
+      return state.pirate.state;
+    };
+    await round();
+    Object.assign(f.fleet, {state: 3, curGridIdx: 401});
+    f.client.emit('message', {name: 'SCMyFleetUpdate', body: {fleets: [f.fleet]}});
+    f.client.emit('message', {name: 'SCPirateCampaignEnd', body: {uid: 201, isWin: false}});
+    Object.assign(f.fleet, {state: 1, curGridIdx: 0, targetGridIdx: 0});
+    f.settings.pirateHunt.maxFailures = 3;
+    const progress = await round();
+    assert.equal(progress.halted, true);
+    assert.equal(progress.failures, 1);
+    assert.equal(f.client.writes.length, 1);
+  });
+  await test('升级前只有当日计数时说明原因，北京时间换日后正常推关', async () => {
+    let now = Date.UTC(2026, 10, 21, 15, 59, 59);
+    const f = pirateAdvanceFixture(), l = createUsageLedger('role', {file: path.join(root, 'legacy-hunt.json'), now: () => now});
+    l.confirm(l.reserve({pirateAutoRuns1001001: 1, piratePetrol: 300}));
+    f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+    let report;
+    const round = () => runChallengeRound(f.client, f.config, {player: f.player, state: createChallengeRun(), ledger: l,
+      mode: 'pirate', getSettings: () => f.settings, report: entry => { report = entry; }});
+    await round();
+    assert.match(report.reason, /旧版.*未记录推进进度/);
+    assert.deepEqual(f.client.writes, []);
+    now += 1000;
+    await round();
+    assert.equal(f.client.writes.length, 1);
+  });
   await test('海盗每日首轮在出征时占用，舰队未就绪或明确拒绝后仍能开始，跨日未知派遣不重发', async () => {
     const f = pirateAdvanceFixture({ mode: 'unknown' }), state = createChallengeRun();
     let now = Date.UTC(2026, 10, 21, 15, 59, 59);
@@ -317,29 +506,34 @@ try {
     await round();
     assert.deepEqual(f.client.writes.map(write => write.body.uid), [202]);
   });
+  await test('同开首杀与扫荡时先挑战，战果延迟或重新启动时保留次数，舰队忙时直接扫荡', async () => {
+    for (const mode of ['win', 'wait', 'busy', 'lose']) {
+      const f = pirateAdvanceFixture({ mode }), l = ledger();
+      enablePirateHuntAndSweeps(f, 1);
+      f.state.level = 1;
+      f.config.tables['1_SeasonTaskCfg'].data[0].maxPirateLevel = 2;
+      if (mode === 'busy') f.fleet.state = 2;
+      const round = () => runLoop(f.client, protocol, { config: f.config, player: f.player, rounds: 1,
+        allowMutate: true, getSettings: () => f.settings, isEnabled: key => key === 'pirate', usageLedger: l });
+      await round();
+      if (mode === 'wait') {
+        await round();
+        assert.deepEqual(f.client.writes.map(w => w.name), ['ChallengePirateRequest']);
+        f.state.level = 2;
+        await round();
+      }
+      const cleared = mode === 'busy' || mode === 'lose' ? 201 : 202;
+      const expected = mode === 'busy' ? [] : [['ChallengePirateRequest', 202]];
+      expected.push(['PirateSweepRequest', cleared], ['PirateSweepRequest', cleared]);
+      assert.deepEqual(f.client.writes.map(w => [w.name, w.body.uid]), expected, mode);
+    }
+  });
   await test('首杀到顶或连败停止后，挂机仍扫荡所选种类的最高已首杀等级', async () => {
     for (const stop of ['到顶', '连败']) {
       const f = pirateAdvanceFixture({ types: [1, 2, 3] }), state = createChallengeRun(), l = ledger();
-      f.settings.pirate.enabled = f.settings.pirateHunt.enabled = f.settings.schedule.pirate = true;
-      Object.assign(f.settings.pirateSweep,{types:['3'],times3:-1});
+      enablePirateHuntAndSweeps(f, 3);
       f.state.levels[3] = 1;
       f.config.tables['1_SeasonTaskCfg'].data[0].maxPirateLevel = stop === '到顶' ? 1 : 3;
-      f.player.vip = { vipLevel: 0 };
-      f.config.tables.PirateParamCfg = { data: [{ paramName: '每日野怪扫荡次数', paramValue: 2 }] };
-      f.config.tables.VipLevelCfg = { data: [{ level: 0, effects: [] }] };
-      let sweeps = 0;
-      const request = f.client.request;
-      f.client.request = async (name, body, response) => {
-        if (name === 'PirateSweepRequest') {
-          assert.equal(body.uid, 401);
-          sweeps++;
-          return { reward: { asset: [{ id: '木材', num: 1 }] } };
-        }
-        if (name === 'MonthCardRequest') return { cardItem: [] };
-        const data = await request(name, body, response);
-        if (name === 'AllPirateRequest') data.sweepTimes = sweeps;
-        return data;
-      };
       const round = () => runChallengeRound(f.client, f.config, { player: f.player, state,
         getSettings: () => f.settings, ledger: l, mode: 'pirate' });
       f.state.mode = stop === '到顶' ? 'win' : 'lose';
@@ -349,8 +543,8 @@ try {
       const battles = f.client.writes.length;
       await runLoop(f.client, protocol, { config: f.config, player: f.player, rounds: 1, allowMutate: true,
         getSettings: () => f.settings, isEnabled: key => key === 'pirate', usageLedger: l, challengeRun: state });
-      assert.equal(sweeps, 2);
-      assert.equal(f.client.writes.length, battles);
+      assert.deepEqual(f.client.writes.slice(battles).map(w => [w.name, w.body.uid]),
+        [['PirateSweepRequest', 401], ['PirateSweepRequest', 401]]);
     }
   });
   await test('海盗自动派遣进入挂机串行队列，每轮最多一次，不需手动启动', async () => {
@@ -403,7 +597,7 @@ try {
       for (const [, script] of page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) new Function(script);
     } finally { app.server.closeAllConnections(); await app.close(); }
   });
-  await test('手动主线和试炼使用本次参数，不继承或修改挂机失败上限', async () => {
+  await test('挂机开启时手动主线和试炼可直接接管，结束后保留挂机及其配置', async () => {
     const f = fixture(); f.client.stop = () => { f.client.connected = false; };
     const { createConsole } = await import('../src/server.mjs'), app = createConsole({ port: 0 });
     try {
@@ -415,20 +609,49 @@ try {
         const response = await fetch(url + route + '?account=a', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true, ...payload }) });
         const result = await response.json(); assert.equal(response.status, 200, result.error); return result;
       };
+      const saved = await (await fetch(url + '/api/settings?account=a')).json();
+      Object.assign(saved.settings.progression, { enabled: true, mainline: true, trials: true, raidIds: ['1'] });
+      await post('/api/settings', { settings: saved.settings, revision: saved.revision, baseRevision: saved.baseRevision });
+      session.loop.running = true;
       for (const [route, payload] of [['/api/stages', {}], ['/api/trials', { raidId: 1 }]]) {
+        const mainline = route === '/api/stages';
         for (const maxFailures of [undefined, 1]) {
           const started = await post(route + '/start', { ...payload, ...(maxFailures ? { maxFailures } : {}) });
+          assert.equal(started.running, true);
           assert.equal(started.maxFailures, maxFailures ?? 3);
           await post(route + '/stop', payload);
-          const task = route.endsWith('stages') ? session.stages : session.trials.get(1);
+          const task = mainline ? session.stages : session.trials.get(1);
           for (let i = 0; task.view().running && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10));
           assert.equal(task.view().running, false);
         }
+        Object.assign(f.settings.progression, { mainline, trials: !mainline, raidIds: ['1'] });
+        session.loop.challengeRun = f.state;
+        let markSent, release;
+        const sent = new Promise(resolve => { markSent = resolve; });
+        const reply = new Promise(resolve => { release = resolve; });
+        f.hook = async name => {
+          if (!name.includes('Challenge')) return;
+          markSent();
+          await reply;
+          throw new Error('模拟挂机战报超时');
+        };
+        session.queueTail = f.once();
+        await sent;
+        const writes = f.writes.length;
+        try { assert.equal((await post(route + '/start', payload)).running, true); }
+        finally { release(); }
+        await session.queueTail?.catch(() => {});
+        await new Promise(resolve => setImmediate(resolve));
+        const task = mainline ? session.stages : session.trials.get(1);
+        assert.equal(task.view().running, false);
+        assert.match(task.view().reason, /战果未确认/);
+        assert.equal(f.writes.length, writes, '排队中的手动任务不能重发结果未知的挑战');
+        f.hook = null;
       }
-      assert.equal(session.loop.running, false);
+      assert.equal(session.loop.running, true);
       const settings = await (await fetch(url + '/api/settings?account=a')).json();
       assert.equal(settings.settings.progression.maxFailures, 7);
-      assert.equal(settings.settings.progression.mainline, false);
+      assert.deepEqual(settings.settings.progression, saved.settings.progression);
     } finally { app.server.closeAllConnections(); await app.close(); }
   });
   await test('手动海盗失败上限独立，默认一次战败停止，显式参数可覆盖', async () => {
@@ -539,7 +762,9 @@ try {
       await round();
       const halted = await preview(); assert.equal(halted.actions.length, 0); assert.match(halted.notes.join(' '), /失败停止次数/);
       session.loop.running = false;
-      assert.equal((await preview()).actions.length, 0);
+      const stopped = await preview();
+      assert.equal(stopped.actions.length, 0);
+      assert.match(stopped.notes.join(' '), /失败停止次数/);
       f.client.serverClockOffsetMs = 86400000;
       session.loop.running = true;
       assert.equal((await preview()).actions.length, 1);

@@ -34,7 +34,169 @@ function fixture() {
 }
 const products = plan => plan.actions.filter(step => step.request === 'StartFactoryProduceRequest').map(step => step.body.productId);
 
-test('模拟原生先做主产物，候补按账号实际小于5秒分档，再按库存；不填等待格', () => {
+test('低优先级等待项和急件可同时开工时保留排队项，另一座空厂也可接急单', () => {
+  const f = fixture();
+  Object.assign(f.settings.factory,{demandFirst:true, demandPriority:['cargo'], keepStock:0});
+  f.config.tables.MonthCardCfg = table([{id:'普通月卡', effectList:[['第二生产位',1]]}]);
+  f.survey.productionTiming = {monthCards:{cardItem:[{type:1,endTime:-1}]}};
+  f.stock.set('短时品',0);
+  f.survey.cargoOrder.set('短时品',1);
+  const queue = f.factory.factory.factoryQ;
+  queue.push({idx:1,productId:'长时品',finishTime:200},{idx:2,productId:'长时品',finishTime:200},
+    {idx:3,productId:'长时品'},{idx:4,productId:'短时品'});
+  assert(!f.plan().actions.some(step=>step.queueReplan),'双生产位同时释放，急件不会延迟');
+  f.survey.productionTiming.monthCards.cardItem = [];
+  queue.splice(1,1);
+  assert(f.plan().actions.some(step=>step.queueReplan && step.body.index===3));
+  queue.pop();
+  const second = structuredClone(f.factory);
+  second.buildingId = '2食品厂'; second.factory.factoryQ = [];
+  f.survey.buildings = f.survey.factories = [f.factory,second];
+  const actions = f.plan().actions;
+  assert(!actions.some(step=>step.queueReplan));
+  assert(actions.some(step=>step.body.buildingId==='2食品厂' && step.body.productId==='短时品'));
+});
+
+test('每座工厂独立触发补库，仓容限制派单数，其他工厂继续普通生产', () => {
+  const {settings,survey,config,factory,stock} = fixture();
+  const second = structuredClone(factory); second.buildingId = '2食品厂';
+  survey.factories = survey.buildings = [factory,second];
+  survey.stockCap = 3;
+  settings.factory.refillRules = [{buildingId:'1食品厂', productId:'长时品', trigger:0, target:null}];
+  const plan = () => planWorld(survey,{settings,config,enabled:kind=>kind === 'startProduce'}).actions;
+  assert.deepEqual(plan().filter(s=>s.refillRule).map(s=>s.body.productId),Array(3).fill('长时品'));
+  assert(plan().some(s=>s.body.buildingId === '2食品厂' && s.body.productId === '短时品'));
+  stock.set('加速器',1); settings.resources.keepAccelerators = 1;
+  factory.factory.factoryQ = [{idx:0,productId:'短时品',finishTime:1000}, {idx:1,productId:'长时品'}];
+  settings.factory.refillRules[0].target = 1;
+  settings.factory.refillSpeedUp = true;
+  assert.equal(plan().filter(s=>s.refillRule).length,0,'保留量内的加速器不能花');
+  stock.set('加速器',3);
+  assert.deepEqual(plan().filter(s=>s.refillRule).map(s=>s.request),['SpeedUpFactoryProduceRequest'],'补库品虽已排足，仍应加速阻塞它的产品');
+  settings.factory.refillSpeedUp = false;
+  assert.equal(plan().filter(s=>s.refillRule).length,0,'关闭后即使加速器充足，也等在产品自然完工');
+  factory.factory.factoryQ = [];
+  assert.deepEqual(plan().filter(s=>s.refillRule).map(s=>s.body.productId),['长时品'],'生产位空出后继续补库');
+  survey.stockKnown = false;
+  assert(!plan().some(s=>s.body.buildingId === '1食品厂'));
+  survey.stockKnown = true; factory.factory.autoProductId = '短时品'; survey.autoProduceForever = true;
+  assert(!plan().some(s=>s.refillRule));
+});
+
+test('补库先等原料并撤下等待项，单生产位加速一件、双生产位分别加速', () => {
+  const {settings,stock,factory,plan} = fixture();
+  settings.factory.refillRules = [{buildingId:factory.buildingId, productId:'长时品', trigger:0, target:1}];
+  settings.factory.refillSpeedUp = true;
+  stock.set('加速器',30);
+  const queue = factory.factory.factoryQ;
+  for (let i = 0; i < 5; i++) queue.push({idx:i + 10, productId:'短时品',finishTime:i === 0 ? 300 : 0});
+  const changes = () => plan().actions.filter(s => s.refillRule && s.request !== 'StartFactoryProduceRequest')
+    .map(s => [s.request,s.body.index]);
+  stock.set('木材',0);
+  assert.deepEqual(changes(), [], '缺少一件产品的原料时保留原队列');
+  stock.set('木材',1);
+  assert.deepEqual(changes(), [14,13,12,11].map(i => ['CancelFactoryProduceRequest',i]));
+  queue.splice(1,3);
+  assert.deepEqual(changes(), [['CancelFactoryProduceRequest',14]], '撤单未全部生效时仍不加速');
+  queue[1].finishTime = 200;
+  assert.deepEqual(changes(), [['SpeedUpFactoryProduceRequest',10],['SpeedUpFactoryProduceRequest',14]]);
+  queue[0].productId = '长时品';
+  settings.factory.refillRules[0].target = 2;
+  assert.deepEqual(changes(), [['SpeedUpFactoryProduceRequest',14]], '一个生产位已做补库品时只加速另一个旧品');
+  queue[0].productId = '短时品';
+  stock.set('加速器',4); settings.resources.keepAccelerators = 1;
+  assert.deepEqual(changes(), [['SpeedUpFactoryProduceRequest',10]], '第一个生产位用尽可花余额后不再加速第二个');
+  queue.pop();
+  assert.deepEqual(changes(), [['SpeedUpFactoryProduceRequest',10]], '按服务端队首任务编号加速');
+  queue[0].productId = '长时品';
+  assert.deepEqual(changes(), [], '补库品开工后不再为腾位使用加速器');
+});
+
+test('强制补库按多级配方补缺口，上游先做自己的强制物品，原料在途不重复生产', () => {
+  const {settings,survey,config,factory,stock,plan} = fixture();
+  const mill = {...factory,buildingId:'1磨坊',type:'磨坊',factory:{factoryQ:[],finishedProducts:[]}};
+  const workshop = {...mill,buildingId:'1加工厂',type:'加工厂',factory:{factoryQ:[],finishedProducts:[]}};
+  survey.factories = survey.buildings = [workshop,mill,factory];
+  const recipe = (buildType,itemId,costItem) => ({buildType,itemId,costItem,unlockLevel:1,produceTime:10});
+  config.tables.BuildingProduceCfg.data = [recipe(factory.type,'面包',[['面粉',2]]),recipe(mill.type,'面粉',[['谷粒',1]]),
+    recipe(mill.type,'自选品',[]),recipe(workshop.type,'谷粒',[['木材',1]])];
+  const bread = {buildingId:factory.buildingId,productId:'面包',trigger:0,target:2};
+  const custom = {buildingId:mill.buildingId,productId:'自选品',trigger:0,target:1};
+  settings.factory.refillRules = [bread,custom];
+  settings.factory.refillSpeedUp = true;
+  stock.set('加速器',50); stock.set('面粉',1); stock.set('谷粒',1);
+  const forced = () => plan().actions.filter(a => a.refillRule && a.request === 'StartFactoryProduceRequest');
+  assert.deepEqual(forced().map(s => s.body.productId),['自选品','谷粒','谷粒']);
+  stock.set('自选品',1);
+  assert.deepEqual(forced().map(s => s.body.productId),['谷粒','谷粒','面粉']);
+  settings.factory.refillRules.push({buildingId:mill.buildingId,productId:'面粉',trigger:1,target:4});
+  assert.equal(forced().filter(s => s.body.productId === '谷粒').length,2,'显式面粉目标和面包所需面粉共用同一笔谷粒');
+  settings.factory.refillRules.pop();
+  workshop.factory.finishedProducts = [{id:'谷粒',num:1}];
+  workshop.factory.factoryQ = [{idx:1,productId:'谷粒',finishTime:150}];
+  assert.deepEqual(forced().map(s => s.body.productId),['面粉']);
+  stock.set('谷粒',3);
+  workshop.factory.finishedProducts = []; workshop.factory.factoryQ = [];
+  mill.factory.factoryQ = [{idx:1,productId:'旧品',finishTime:150}];
+  assert(!plan().actions.some(s => s.refillSupply && s.request === 'SpeedUpFactoryProduceRequest'));
+  assert.deepEqual(forced().map(s => s.body.productId),['面粉','面粉','面粉']);
+  stock.set('面包',2);
+  assert.equal(forced().length,0,'下游达标后取消临时的上游需求');
+  stock.set('面包',0); stock.set('面粉',0); stock.set('谷粒',0);
+  config.tables.BuildingProduceCfg.data.find(r => r.itemId === '谷粒').costItem = [['面粉',1]];
+  assert.equal(forced().length,0,'配方循环不会反复派单');
+});
+
+test('同厂也能逐级自供原料，可以开工的显式规则优先于临时补料', () => {
+  const {settings,config,factory,stock,plan} = fixture(), type = factory.type;
+  config.tables.BuildingProduceCfg.data = [['成品','半成品'],['半成品','木材'],['自选品','木材']].map(([id,input]) =>
+    ({itemId:id,buildType:type,unlockLevel:1,produceTime:5,costItem:[[input,1]]}));
+  settings.factory.refillRules = ['成品','自选品'].map(productId => ({buildingId:factory.buildingId,productId,trigger:0,target:1}));
+  const next = () => plan().actions.filter(s => s.refillRule).map(s => [s.body.productId,!!s.refillSupply]);
+  assert.deepEqual(next(),[['自选品',false]]);
+  stock.set('自选品',1);
+  assert.deepEqual(next(),[['半成品',true]]);
+  stock.set('半成品',1);
+  assert.deepEqual(next(),[['成品',false]]);
+});
+
+test('同时缺货时各厂按本厂物品顺序生产，规则跨厂排列不决定谁先分配原料', () => {
+  const {settings,survey,config,factory,stock} = fixture();
+  const other = {...factory, buildingId:'2食品厂'};
+  survey.factories = survey.buildings = [factory,other];
+  survey.factorySlots = 1; stock.set('短时品',0);
+  const makeRule = (buildingId, productId) => ({buildingId,productId,trigger:0,target:5});
+  const a = ['长时品','短时品'].map(id => makeRule(factory.buildingId,id));
+  const b = ['短时品','长时品'].map(id => makeRule(other.buildingId,id));
+  const starts = rules => {
+    settings.factory.refillRules = rules;
+    return planWorld(survey, {config,settings,enabled:kind => kind === 'startProduce'}).actions
+      .filter(step => step.refillRule).map(step => [step.body.buildingId,step.body.productId]);
+  };
+  assert.deepEqual(starts([...b,...a]), [['1食品厂','长时品'],['2食品厂','短时品']]);
+  assert.deepEqual(starts([...b,...a.toReversed()]), [['1食品厂','短时品'],['2食品厂','短时品']]);
+  stock.set('木材',1);
+  assert.deepEqual(starts([...a,...b]), [['1食品厂','长时品']]);
+  assert.deepEqual(starts([...b,...a]), starts([...a,...b]));
+});
+
+function materialFixture() {
+  const f = fixture();
+  Object.assign(f.factory, { buildingId: '1材料厂', type: '材料厂' });
+  const recipes = [['布匹', 3], ['长绳', 4], ['粗纸', 5], ['颜料', 1]].map(([itemId, produceTime]) => ({
+    itemId, produceTime, buildType: '材料厂', unlockLevel: 1, costItem: [['木材', 1]],
+  }));
+  f.config.tables.BuildingProduceCfg.data = recipes;
+  Object.assign(f.settings.factory, { demandFirst: true, demandPriority: ['cargo', 'factory'], keepStock: 3 });
+  const materialRestock = {};
+  const factoryWaitHistory = new Map();
+  const schedule = (state = materialRestock) => products(planWorld(f.survey, {
+    config: f.config, settings: f.settings, materialRestock: state, factoryWaitHistory, enabled: kind => kind === 'startProduce',
+  }));
+  return { ...f, recipes, schedule };
+}
+
+test('模拟原生先做主产物，实际耗时 5 秒的候补归入短件档，同档按库存选品', () => {
   const f = fixture(), rows = f.config.tables.BuildingProduceCfg.data;
   const [short, long] = rows;
   Object.assign(f.settings.factory,{strategy:'nativeSimulation',simulatedTargets:[long.itemId],keepStock:0,demandFirst:true});
@@ -46,6 +208,8 @@ test('模拟原生先做主产物，候补按账号实际小于5秒分档，再�
   f.survey.productionTiming = {observedDurations:[observed(4)]};
   assert.deepEqual(products(f.plan()),['另一候补']);
   f.survey.productionTiming.observedDurations=[observed(5)];
+  assert.deepEqual(products(f.plan()),['另一候补']);
+  f.survey.productionTiming.observedDurations=[observed(6)];
   assert.deepEqual(products(f.plan()),[short.itemId]);
   short.produceTime=8;
   f.survey.productionTiming.observedDurations=[observed(80)];
@@ -57,6 +221,53 @@ test('模拟原生先做主产物，候补按账号实际小于5秒分档，再�
   f.factory.factory.factoryQ=[]; f.survey.autoProduceForever=true; f.factory.factory.autoProductId=short.itemId;
   f.settings.factory.cooperateNative=true;
   assert(!f.plan().actions.some(job=>job.kind==='startProduce'));
+});
+
+test('默认配方暂时不可用时直接比较候补，恢复开放后重选主产物', () => {
+  const f = fixture(), recipes = f.config.tables.BuildingProduceCfg.data;
+  const [ordinary, primary] = recipes;
+  ordinary.produceTime = 30;
+  primary.limitType = '限时配方';
+  const fast = { ...ordinary, itemId: '快件', produceTime: 2 };
+  recipes.push(fast);
+  f.settings.factory.strategy = 'nativeSimulation';
+  for (const targetFrom of ['工厂', '模拟设置']) {
+    f.factory.factory.autoProductId = targetFrom === '工厂' ? primary.itemId : ordinary.itemId;
+    f.settings.factory.simulatedTargets = targetFrom === '工厂' ? [] : [primary.itemId];
+    f.survey.festivals = [];
+    assert.deepEqual(products(f.plan()), [fast.itemId]);
+    f.survey.festivals = [{ festivalData: { limitTimeItem: [{ item: primary.limitType, openTime: 50, closeTime: 150 }] } }];
+    assert.deepEqual(products(f.plan()), [primary.itemId]);
+  }
+  f.survey.festivals = [];
+  ordinary.produceTime = 4;
+  f.stock.set(ordinary.itemId, 0);
+  assert.deepEqual(products(f.plan()), [ordinary.itemId], '两个短件库存相同时沿用配方顺序');
+  f.stock.set(ordinary.itemId, 1);
+  assert.deepEqual(products(f.plan()), [fast.itemId], '同档改选库存较少的短件');
+  f.survey.stockKnown = false;
+  assert.deepEqual(products(f.plan()), [], '仓库未读全时不能将未知库存当作零库存');
+});
+
+test('订单优先级不改变模拟原生选品，已安排交单的材料只能使用一次', () => {
+  const f = fixture();
+  f.stock.set('木材', 1);
+  f.survey.cargoOrder.set('木材', 1);
+  f.settings.factory.demandFirst = true;
+  assert.deepEqual(products(f.plan()), [], '智能排产给待交货单留料');
+  f.settings.factory.strategy = 'nativeSimulation';
+  f.settings.factory.simulatedTargets = ['长时品'];
+  for (const priority of [['cargo', 'factory'], ['factory', 'cargo']]) {
+    f.settings.factory.demandPriority = priority;
+    assert.deepEqual(products(f.plan()), ['长时品'], '主产物可用待交订单也需要的最后一件原料');
+  }
+  f.survey.cargoOrder.clear();
+  f.settings.resident.enabled = true;
+  f.survey.orders = [{ index:1, requirements:[{ id:'木材', num:1 }], rewardExp:1000, rewardGold:1000 }];
+  const dispatched = planWorld(f.survey, { config:f.config, settings:f.settings,
+    enabled:kind => kind === 'finishOrder' || kind === 'startProduce' });
+  assert(dispatched.actions.some(step => step.kind === 'finishOrder'));
+  assert.deepEqual(products(dispatched), [], '先执行的交单已用掉同一件原料');
 });
 
 test('模拟原生只用已解锁的并行位，两个开工计划共同扣料并检查月卡到期', () => {
@@ -73,6 +284,50 @@ test('模拟原生只用已解锁的并行位，两个开工计划共同扣料�
   assert.deepEqual(products(f.plan()),[primary,'短时品']);
   card.endTime=90;
   assert.deepEqual(products(f.plan()),[primary]);
+});
+
+test('模拟原生随本轮真实扣料重排主产物与候补，在产成品不能提前付料', () => {
+  const f = fixture(), [a,b] = f.config.tables.BuildingProduceCfg.data;
+  const child = { ...f.factory, buildingId:'1装配厂', type:'装配厂', factory:{factoryQ:[],finishedProducts:[]} };
+  const assembly = { itemId:'装配件', buildType:child.type, unlockLevel:1, costItem:[[a.itemId,3]], produceTime:60 };
+  f.config.tables.BuildingProduceCfg.data.push(assembly);
+  const cap = f.survey.stockCap;
+  f.settings.factory.strategy = 'nativeSimulation';
+  f.settings.factory.simulatedTargets = [a.itemId];
+  f.stock.set(a.itemId,cap); f.stock.set(b.itemId,cap);
+  f.survey.buildings.push(child); f.survey.factories.push(child);
+  assert.deepEqual(products(f.plan()), [assembly.itemId,a.itemId], '先前满仓的上游可在下游扣料后开工');
+  f.survey.factories.reverse();
+  assert.deepEqual(products(f.plan()), [assembly.itemId,a.itemId]);
+  const primary={...b,itemId:'主产物'};
+  f.config.tables.BuildingProduceCfg.data.push(primary);
+  f.settings.factory.simulatedTargets=[primary.itemId];
+  f.stock.set(primary.itemId,cap); f.stock.set(a.itemId,4); f.stock.set(b.itemId,3);
+  a.produceTime=8;
+  assert.deepEqual(products(f.plan()), [assembly.itemId,a.itemId], '原有四件扣到一件后优先于三件的同档候补');
+  f.survey.factories.reverse();
+  f.stock.set(a.itemId,0); assembly.costItem=[[a.itemId,1]];
+  assert.deepEqual(products(f.plan()), [a.itemId], '新增在产只占仓容，必须完工入库后才能支付下游');
+  f.stock.set(a.itemId,1);
+  assert(products(f.plan()).includes(assembly.itemId), '下一次读数包含实物，沿用同一套规则');
+});
+
+test('模拟原生优先用本轮可领取的上游成品做主产物，排除禁收、选种厂及仍在产的材料', () => {
+  const f=fixture(), [fallback,primary]=f.config.tables.BuildingProduceCfg.data;
+  Object.assign(f.settings.factory,{strategy:'nativeSimulation',gain:true,simulatedTargets:[primary.itemId]});
+  primary.costItem=[['配料',1]];
+  const upstream={...f.factory,type:'材料厂',buildingId:'1材料厂',factory:{factoryQ:[],finishedProducts:[{id:'配料',num:1}]}};
+  f.survey.factories.push(upstream);
+  const head=()=>products(planWorld(f.survey,{config:f.config,settings:f.settings,enabled:k=>['gainFactory','startProduce'].includes(k)}))[0];
+  assert.equal(head(),primary.itemId);
+  f.settings.factory.blockedCollectionTypes=[upstream.type];
+  assert.equal(head(),fallback.itemId);
+  f.settings.factory.blockedCollectionTypes=[];
+  upstream.type='种子厂';
+  assert.equal(head(),fallback.itemId);
+  upstream.type='材料厂';
+  upstream.factory.finishedProducts=[]; upstream.factory.factoryQ=[{idx:1,productId:'配料',finishTime:105}];
+  assert.equal(head(),fallback.itemId);
 });
 
 test('新版按本号耗时补足两段短件再回到长单，同步保留长单原料', () => {
@@ -362,6 +617,53 @@ test('原生自动生产保持原目标，仅明确开启协同才允许切换',
   assert.deepEqual(f.plan().actions.map(step => step.request), ['SetFactoryAutoProduceRequest']);
   f.settings.factory.produce = false;
   assert.deepEqual(f.plan().actions.map(step => step.request), ['SetFactoryAutoProduceRequest']);
+});
+
+test('探宝与货船争用氧气瓶时，普通和原生工厂按优先级分配现货', () => {
+  for (const native of [false, true]) {
+    const f = fixture();
+    const recipe = f.config.tables.BuildingProduceCfg.data[1];
+    Object.assign(recipe, { itemId: '水族箱', costItem: [['氧气瓶', 1]] });
+    Object.assign(f.settings.factory, { demandFirst: true, cooperateNative: true, keepStock: 0, demandPriority: ['museum', 'cargo'] });
+    if (native) {
+      f.survey.autoProduceForever = true;
+      f.factory.factory.autoProductId = '短时品';
+    }
+    f.survey.cargoOrder.set('氧气瓶', 1);
+    const demand = { source: 'museum', requirements: [{ id: '水族箱', num: 1 }] };
+    const plan = () => planWorld(f.survey, { config: f.config, settings: f.settings, extraDemand: [demand], enabled: k => k === 'startProduce' });
+    const wantsTank = result => result.actions.some(step => step.body.productId === '水族箱'
+      && step.request === (native ? 'SetFactoryAutoProduceRequest' : 'StartFactoryProduceRequest'));
+    assert.equal(wantsTank(plan()), false);
+    f.stock.set('氧气瓶', 1);
+    const first = plan();
+    assert.equal(wantsTank(first), true);
+    assert.equal(first.cargoLoadLimits.get('氧气瓶'), 0);
+    assert.equal(new Map(first.reserved).get('氧气瓶'), 1);
+    const weekly = planWorld(f.survey, { config: f.config, settings: f.settings, extraDemand: [demand],
+      enabled: () => false, reserveFactoryInputs: true });
+    assert.equal(wantsTank(weekly), false);
+    assert.equal(weekly.cargoLoadLimits.get('氧气瓶'), 0);
+    const control = native ? 'cooperateNative' : 'produce';
+    f.settings.factory[control] = false;
+    assert.equal(plan().cargoLoadLimits.has('氧气瓶'), false);
+    f.settings.factory[control] = true;
+    f.settings.factory.demandPriority.reverse();
+    assert.equal(wantsTank(plan()), false);
+    f.settings.factory.demandPriority.reverse();
+    f.stock.set('氧气瓶', 2);
+    const surplus = plan();
+    assert.equal(wantsTank(surplus), true);
+    assert.equal(surplus.cargoLoadLimits.get('氧气瓶'), 1);
+    f.stock.set('氧气瓶', 1);
+    f.factory.factory.factoryQ.push({ idx: 1, productId: '水族箱', finishTime: 200 });
+    const queued = plan();
+    assert.equal(wantsTank(queued), false);
+    assert.equal(queued.cargoLoadLimits.has('氧气瓶'), false, '已有在产水族箱的原料已扣除');
+    f.factory.factory.factoryQ.length = 0;
+    recipe.unlockLevel = 2;
+    assert.equal(plan().cargoLoadLimits.has('氧气瓶'), false, '未解锁的配方不能占用货船材料');
+  }
 });
 
 test('商人整单缺少未解锁材料时释放库存，其他需求继续排产', () => {

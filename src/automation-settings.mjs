@@ -9,6 +9,7 @@ import { taskSettings, retiredAutomationTasks, migratedAutomationTasks, removedS
 import { EXTENDED_DEFAULTS, EXTENDED_CONSTRAINTS, SILICON_FLEET_NUMBERS, siliconTierLabels, validateSiliconFleets, validPlayerIdText } from './extended-settings.mjs';
 import { treasureRewardOptions } from './treasure-reward-filter.mjs';
 import { dailyWindowPattern } from './daily-time-windows.mjs';
+import { hasResidentMaterialRules } from './resident-materials.mjs';
 import { activityAutomationDefaults, activityAutomationFields } from './activity-automation.mjs';
 import { APPOINTMENT_PRIORITIES, DEFAULT_APPOINTMENT_PRIORITIES, normalizeAppointmentPriorities } from './appointment-priorities.mjs';
 import { validateLineupSettings, validateFleetLineupBindings } from './saved-lineups.mjs';
@@ -22,7 +23,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 56;
+export const SETTINGS_SCHEMA_VERSION = 67;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -47,11 +48,13 @@ function savedSchedule({ vipDaily, ...schedule }) { return schedule; }
 // 新账号的功能开关和执行细项全部关闭，必须由用户逐项开启。
 // ads.noPrivilege 是固定的旧格式兼容字段，不是自动执行开关。
 export const DEFAULT_SETTINGS = {
+  seasonMerit: { enabled: false, targetRank: 0, leadMinutes: 0 },
   ...EXTENDED_DEFAULTS,
   // 连接被顶号后，挂机可按当前账号的策略自动恢复连接。
   // 时间使用北京时间（HH:mm）；深夜窗口支持跨午夜配置。
   login: { autoReconnect: false, intervalSeconds: 900, jitterSeconds: 0, quietHours: false, quietStart: '02:00', quietEnd: '07:00', quietIntervalSeconds: 60, maxRetries: 5 },
   schedule: savedSchedule(taskSettings()),
+  afk: { claimIntervalHours: 0 },
   discountShop: { rules: [], fallbackCheapest: false },
   eventActions: { compassThreshold: 10, compassDrawCount: 10 },
   activityAutomation: activityAutomationDefaults,
@@ -60,20 +63,21 @@ export const DEFAULT_SETTINGS = {
   merchant: { enabled: false, fullCargoRoutes: false, autoShareIntel: false, quoteMaxAgeSeconds: 300, estimateDiscountPercent: 0, refreshWaitSeconds: 120, liquidationMinutes: 120,
     maxLossPercent: 0, minExpectedProfit: 1, autoSpeedUp: false, keepPointers: 0,
     speedUpMode: 'deadline', guardLastPointer: false, speedUpMaxPerLeg: 4, monitorSeconds: 60,
-    refreshWindowMinutes: 8, dailyPointerLimit: 28, autoBuyPointers: false, pointerDailyDiamondLimit: 0,
+    refreshWindowMinutes: 8, dailyPointerLimit: 28, periodPointerLimit: -1, autoBuyPointers: false, pointerDailyDiamondLimit: 0,
     profitLimit: 0, firstDepartureMode: 'smart', firstDepartureTime: '10:00', firstDepartureWaitMinutes: 29,
     autoUpgrade: false },
   loop: { rounds: 0, everySeconds: 60, tasks: false, dailies: false, world: false, heroes: false },
   building: { enabled: false, collect: false, build: false, upgrade: false, finish: false, supply: false, disabledTypes: [], speedUp: false, keepBlueprints: 0, maxBuilds: 5, maxUpgrades: 2 },
-  factory: { enabled: false, gain: false, blockedCollectionTypes: [], produce: false, strategy: 'smart', simulatedTargets: [], cooperateNative: false, disabledTypes: [], keepStock: 50, checkEverySeconds: 30, demandFirst: false, demandPriority: DEMAND_SOURCES.map(([id]) => id), speedUpSources: [], speedUp: false, speedUpItems: [] },
+  factory: { enabled: false, gain: false, blockedCollectionTypes: [], produce: false, strategy: 'smart', simulatedTargets: [], refillRules: [], refillSpeedUp: false, cooperateNative: false, disabledTypes: [], keepStock: 50, checkEverySeconds: 30, demandFirst: false, demandPriority: DEMAND_SOURCES.map(([id]) => id), speedUpSources: [], speedUp: false, speedUpItems: [] },
   farm: { enabled: false, harvest: false, autoPlant: false, customPlant: false, crops: [], speedUp: false },
   // 总开关与细项独立保存；开启总开关不会开启任何细项。
   gather: { enabled: false, fishing: false, fishBook: false, floaters: false, antiqueFloaters: false, continueWhenFull: false, diving: false, keyOpen: false, salvage: false, upgradeFishing: false, upgradeDiving: false, upgradeSalvage: false, targetLevel: 2 },
   resident: { enabled: false, skipCrops: false, skipProduction: false, blockedMaterials: [], minExp: 0, minGold: 0, dailyCap: 0, rewards: false, reroll: false },
   cargo: { enabled: false, dailyLoadLimit: 0 },
   events: { enabled: false, otherOption: 1 },
-  pet: { release: false, releaseQualities: [], enabled: false, claim: false, breed: false, species: [], quality: 'BLUE', universal: false, feed: false, advance: false },
-  museum: { runEnabled: false, enabled: false, revenue: false, achievements: false, display: false, maxDispatches: 1, upgrade: false, factorMode: 'materials', fullRecommendedFactor: 3, partialRecommendedFactor: 2, noRecommendedFallback: false, noRecommendedFactor: 1, factor: 1, materialFactor: false, factorMaterials: [], stockThreshold: 0, matchedFactor: 1, maps: [], useGuide: false, dailyGuideLimit: 0 },
+  pet: { release: false, releaseQualities: [], enabled: false, claim: false, breed: false, species: [], quality: 'BLUE', universal: false, feed: false, advance: false,
+    levelUp: false, levelUids: [] },
+  museum: { runEnabled: false, enabled: false, revenue: false, achievements: false, display: false, unlockCases: false, maxDispatches: 1, upgrade: false, factorMode: 'materials', fullRecommendedFactor: 3, partialRecommendedFactor: 2, noRecommendedFallback: false, noRecommendedFactor: 1, factor: 1, materialFactor: false, factorMaterials: [], stockThreshold: 0, matchedFactor: 1, maps: [], targetFragments: [], useGuide: false, dailyGuideLimit: 0 },
   resources: { keepAccelerators: 0, allowDiamonds: false, diamondThreshold: 0, diamondDailyLimit: 2000 },
   // noPrivilege 仅保留旧配置/导出的兼容字段；无权益账号统一走等待领取。
   ads: { noPrivilege: true, waitSeconds: 15 },
@@ -120,6 +124,7 @@ export const DEFAULT_SETTINGS = {
 const int = (max = 1_000_000_000, min = 0) => ({ kind: 'number', min, max });
 const strings = (max = 300) => ({ kind: 'list', max });
 const constraints = {
+  'seasonMerit.targetRank': int(2147483647), 'seasonMerit.leadMinutes': int(),
   ...WEEKLY_ACTIVITY_CONSTRAINTS,
   'fleetSpeed.fleets': { kind: 'fleetSpeeds' },
   ...Object.fromEntries([0,1,2].flatMap(index => Object.entries(FLEET_SPEED_NUMBERS).map(([key, rule]) => ['fleetSpeed.fleets.' + index + '.' + key, rule]))),
@@ -132,13 +137,14 @@ const constraints = {
   'merchant.quoteMaxAgeSeconds': int(86400, 1), 'merchant.estimateDiscountPercent': int(100),
   'merchant.refreshWaitSeconds': int(3600), 'merchant.liquidationMinutes': int(1440), 'merchant.maxLossPercent': int(100),
   'merchant.minExpectedProfit': int(1000000000, 1), 'merchant.keepPointers': int(1000000),
-  'merchant.speedUpMode': { kind: 'choice', values: ['deadline', 'refresh', 'arrival', 'race', 'full'] }, 'merchant.speedUpMaxPerLeg': int(100, 1),
-  'merchant.refreshWindowMinutes': int(30, 1), 'merchant.dailyPointerLimit': int(1000), 'merchant.pointerDailyDiamondLimit': int(100000),
+  'merchant.speedUpMode': { kind: 'choice', values: ['deadline', 'refresh', 'arrival', 'race', 'full', 'goal', 'eventFree'] }, 'merchant.speedUpMaxPerLeg': int(100, 1),
+  'merchant.refreshWindowMinutes': int(30, 1), 'merchant.dailyPointerLimit': int(1000), 'merchant.periodPointerLimit': int(1000000, -1), 'merchant.pointerDailyDiamondLimit': int(100000),
   'merchant.profitLimit': int(1000000000), 'merchant.firstDepartureMode': { kind: 'choice', values: ['smart', 'time'] },
   'merchant.firstDepartureTime': { kind: 'time' }, 'merchant.firstDepartureWaitMinutes': int(120),
   'merchant.monitorSeconds': int(300, 10),
 
   'ads.waitSeconds':int(120,5),
+  'afk.claimIntervalHours': int(),
   'fleetDispatch.priority': {...strings(8),values:['cityWar','pirateHunt','worldBoss','follow','treasure','radar','silicon','resourceFields']},
   'resourceFields.allocationMode': { kind: 'choice', values: ['ratio', 'quota'] },
   'resourceFields.ratios': { kind: 'resourceAmounts' }, 'resourceFields.quotas': { kind: 'resourceAmounts' },
@@ -153,18 +159,20 @@ const constraints = {
   'building.keepBlueprints': int(), 'building.maxBuilds': int(100), 'building.maxUpgrades': int(100),
   'building.disabledTypes': strings(), 'factory.disabledTypes': strings(), 'factory.blockedCollectionTypes': strings(),
   'factory.strategy': { kind: 'choice', values: ['smart', 'nativeSimulation'] }, 'factory.simulatedTargets': strings(),
+  'factory.refillRules': { kind: 'refillRules' },
   'factory.keepStock': int(100000), 'factory.checkEverySeconds': int(300, 1),
   'factory.demandPriority': { ...strings(12), values: DEMAND_SOURCES.map(([id]) => id) },
   'factory.speedUpSources': { ...strings(12), values: DEMAND_SOURCES.map(([id]) => id) },
   'factory.speedUpItems': strings(), 'farm.crops': { kind: 'crops' }, 'gather.targetLevel': int(1000, 1),
   'resident.blockedMaterials': strings(), 'resident.minExp': int(), 'resident.minGold': int(), 'resident.dailyCap': int(),
   'pet.releaseQualities': { ...strings(4), values: ['BLUE','PURPLE','ORANGE','RED'] },
+  'pet.levelUids': strings(),
   'forge.decomposeQualities': { ...strings(5), values: ['GREEN','BLUE','PURPLE','ORANGE','RED'] },
   'cargo.dailyLoadLimit': int(), 'pet.species': strings(), 'pet.quality': { kind: 'choice', values: ['BLUE', 'PURPLE', 'ORANGE', 'RED'] },
   'museum.factorMode': { kind: 'choice', values: ['materials', 'recommended'] },
   'museum.fullRecommendedFactor': int(3, 1), 'museum.partialRecommendedFactor': int(3, 1), 'museum.noRecommendedFactor': int(3, 1),
   'museum.maxDispatches': int(100), 'museum.factor': int(3, 1), 'museum.factorMaterials': strings(), 'museum.stockThreshold': int(), 'museum.matchedFactor': int(3, 1),
-  'museum.maps': strings(), 'museum.dailyGuideLimit': int(), 'resources.keepAccelerators': int(), 'resources.diamondThreshold': int(),
+  'museum.maps': strings(), 'museum.targetFragments': strings(), 'museum.dailyGuideLimit': int(), 'resources.keepAccelerators': int(), 'resources.diamondThreshold': int(),
   'resources.diamondDailyLimit': int(), 'gold.times': int(1000), 'heroes.heroIds': strings(), 'heroes.keepExp': int(),
   'discountShop.rules': { kind: 'discountRules' },
   'heroes.targetLevel': int(10000), 'heroes.targetStar': int(1000),
@@ -244,7 +252,7 @@ const nativeFields = {
   tasks: ['loop.tasks', 'resident.rewards'],
 };
 export function applyNativeTask(settings, key, enabled) {
-  const result = copy(settings);
+  const result = copy(migrateVersion62Settings(settings));
   if (removedScheduleKeys.has(key)) { delete result.schedule[key]; return result; }
   if (retiredAutomationTasks.has(key)) enabled = false;
   if (Object.hasOwn(result.schedule, key)) result.schedule[key] = enabled;
@@ -304,7 +312,7 @@ export function settingsFromLegacyNative(tasks, options) {
 }
 
 export function nativeTaskValues(settings, current) {
-  const result = { ...current, ...settings.schedule };
+  const result = { ...current, ...migrateVersion62Settings(settings).schedule };
   delete result.weekFactory;
   delete result.vipDailyGift;
   for (const [key, fields] of Object.entries(nativeFields)) result[key] = fields.some(field => { const [group, name] = field.split('.'); return settings[group][name]; });
@@ -312,19 +320,21 @@ export function nativeTaskValues(settings, current) {
   for (const key of retiredAutomationTasks) result[key] = false;
   for (const key of removedScheduleKeys) delete result[key];
   result.startProduce = settings.factory.produce || settings.factory.cooperateNative;
+  result.denyOrder = settings.resident.reroll || hasResidentMaterialRules(settings.resident);
   result.speedUp = settings.building.speedUp || settings.factory.speedUp || settings.farm.speedUp || settings.factory.speedUpSources.length > 0;
   return result;
 }
 
 export function hasExtraWork(settings) {
+  if (settings?.seasonMerit?.enabled) return true;
   if (settings?.radar?.runEnabled && (settings.radar.enabled || settings.radar.repairIdle)) return true;
   if (settings?.weeklyActivity?.enabled && ['farm', 'pet', 'antique', 'order', 'forge', 'hero'].some(kind => settings.weeklyActivity[kind + 'Enabled'])) return true;
   if (fleetSpeedEnabled(settings) || settings?.appointments?.enabled || settings?.alliance?.enabled || settings?.guildShip?.enabled || settings?.heroRaid?.enabled || settings?.silicon?.enabled || settings?.resourceFields?.enabled) return true;
-  return !!settings && ((settings.loop.world && (settings.museum.runEnabled !== false && ['enabled', 'upgrade', 'revenue', 'achievements', 'display'].some(key => settings.museum[key]) || settings.events.enabled || settings.pet.enabled || (settings.gather.enabled !== false && settings.gather.diving && settings.gather.keyOpen))) || (settings.loop.heroes && settings.heroes.enabled)
+  return !!settings && ((settings.loop.world && (settings.museum.runEnabled !== false && ['enabled', 'upgrade', 'revenue', 'achievements', 'display', 'unlockCases'].some(key => settings.museum[key]) || settings.events.enabled || settings.pet.enabled || (settings.gather.enabled !== false && settings.gather.diving && settings.gather.keyOpen))) || (settings.loop.heroes && settings.heroes.enabled)
     || (settings.progression?.enabled && (settings.progression.mainline || settings.progression.trials)) || (settings.pirate?.enabled && (settings.schedule.pirate || settings.pirateHunt.enabled)));
 }
 export function hasBaseWork(settings) {
-  return !!settings && ((settings.loop.world && (settings.museum.runEnabled !== false && ['enabled', 'upgrade', 'revenue', 'achievements', 'display'].some(key => settings.museum[key]) || settings.events.enabled ||
+  return !!settings && ((settings.loop.world && (settings.museum.runEnabled !== false && ['enabled', 'upgrade', 'revenue', 'achievements', 'display', 'unlockCases'].some(key => settings.museum[key]) || settings.events.enabled ||
     settings.pet.enabled || (settings.gather.enabled !== false && settings.gather.diving && settings.gather.keyOpen))) ||
     (settings.loop.dailies && settings.gold.enabled));
 }
@@ -372,6 +382,14 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   input = migrateVersion53Settings(input);
   input = migrateVersion54Settings(input);
   input = migrateVersion55Settings(input);
+  input = migrateVersion57Settings(migrateVersion56Settings(input));
+  input = migrateVersion59Settings(migrateVersion58Settings(input));
+  input = migrateVersion60Settings(input);
+  input = migrateVersion61Settings(input);
+  input = migrateVersion62Settings(input);
+  if (plain(input?.merchant) && !Object.hasOwn(input.merchant, 'periodPointerLimit')) {
+    input = { ...input, merchant: { ...input.merchant, periodPointerLimit: DEFAULT_SETTINGS.merchant.periodPointerLimit } };
+  }
   if (plain(input?.resourceFields) && !Object.hasOwn(input.resourceFields, 'refillAfterLoss')) {
     input = { ...input, resourceFields: { ...input.resourceFields, refillAfterLoss: false } };
   }
@@ -430,6 +448,27 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
         if (!Array.isArray(value) || value.length > rule.max || value.some(v => typeof v !== 'string' || !v.trim() || v.length > 120) || new Set(value).size !== value.length) errors[name] = '选项必须为不重复的有效列表';
         else if (rule.values && value.some(v => !rule.values.includes(v))) errors[name] = '列表中含有不支持的选项';
         else output[group][key] = [...value];
+      } else if (rule?.kind === 'refillRules') {
+        const ids = new Set();
+        if (!Array.isArray(value) || value.length > 100) errors[name] = '工厂补库规则列表无效';
+        else for (const row of value) {
+          if (!plain(row) || Object.keys(row).some(k => !['buildingId','productId','trigger','target'].includes(k))
+            || ![row.buildingId, row.productId].every(id => typeof id === 'string' && id.trim() && id.length <= 120)
+            || !Number.isSafeInteger(row.trigger) || row.trigger < 0
+            || !(row.target === null || Number.isSafeInteger(row.target) && row.target > row.trigger)) {
+            errors[name] = '请选择工厂和物品，触发库存须为非负整数，补至库存须留空或填大于触发库存的整数'; break;
+          }
+          const pair = JSON.stringify([row.buildingId, row.productId]);
+          if (ids.has(pair)) { errors[name] = '同一工厂的补库物品不能重复'; break; }
+          ids.add(pair);
+          if (catalog) {
+            const factory = catalog.refillFactories?.find(f => f.value === row.buildingId);
+            if (!factory || !catalog.factoryProducts?.some(p => p.value === row.productId && p.factoryType === factory.factoryType)) {
+              errors[name] = '请选择该工厂可以生产的物品'; break;
+            }
+          }
+        }
+        if (!errors[name]) output[group][key] = copy(value);
       } else if (rule?.kind === 'discountRules') {
         const ids = new Set();
         if (!Array.isArray(value) || value.length > 500) errors[name] = '购买规则最多可设置 500 项';
@@ -472,6 +511,8 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   validateWeeklyActivitySettings(output.weeklyActivity, errors);
   if (output.heroes.heroIds.length) output.heroes.needsSelection = false;
   if (output.progression.trials && !output.progression.raidIds.length) errors['progression.raidIds'] = '请选择自动推关的试炼副本';
+  if (output.seasonMerit.enabled && !output.seasonMerit.targetRank) errors['seasonMerit.targetRank'] = '请填写目标名次';
+  if (output.seasonMerit.enabled && !output.seasonMerit.leadMinutes) errors['seasonMerit.leadMinutes'] = '请填写结算前多少分钟开始检查';
   if (output.pirateHunt.enabled && !output.pirateHunt.fleetIds.length) errors['pirateHunt.fleetIds'] = '请至少选择一支首杀舰队';
   if(!output.forge.nativeAuto && output.forge.decompose && !output.forge.decomposeQualities.length)errors['forge.decomposeQualities']='请选择可自动分解的装备品质';
   if(output.pet.release && !output.pet.releaseQualities.length)errors['pet.releaseQualities']='请选择可自动放生的海兽品质';
@@ -500,6 +541,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   for (const field of ['followNames', 'avoidNames', 'chaseNames']) if (output.treasure[field].some(value => value !== value.trim() || value.length > 40 || /[\r\n\u0000-\u001f]/.test(value))) errors['treasure.' + field] = '请输入不重复的完整昵称，每项不超过40字符，不含首尾空格或换行';
   for (const field of ['followPlayerIds', 'avoidPlayerIds', 'chasePlayerIds']) if (!output.treasure[field].every(validPlayerIdText)) errors['treasure.' + field] = '角色ID必须为完整的正整数文本，不能使用科学计数法';
   if (!output.alliance.memberIds.every(validPlayerIdText)) errors['alliance.memberIds'] = '请填写完整的正整数角色 ID';
+  if (!output.pet.levelUids.every(validPlayerIdText)) errors['pet.levelUids'] = '请选择编号有效的海兽';
   if (output.treasure.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['treasure.fleetIds'] = '请选择有效的远征舰队';
   if (output.cityWar.enabled && !output.cityWar.fleetIds.length) errors['cityWar.fleetIds'] = '请明确选择参与城战接续的舰队';
   if (output.cityWar.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['cityWar.fleetIds'] = '请选择有效的远征舰队';
@@ -524,7 +566,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
     for (const [name, collection] of Object.entries({
       'building.disabledTypes': 'buildings', 'factory.disabledTypes': 'factories', 'factory.speedUpItems': 'materials',
       'factory.blockedCollectionTypes': 'collectionBuildings', 'factory.simulatedTargets': 'factoryProducts',
-      'resident.blockedMaterials': 'materials', 'museum.factorMaterials': 'materials', 'museum.maps': 'maps',
+      'resident.blockedMaterials': 'materials', 'museum.factorMaterials': 'materials', 'museum.maps': 'maps', 'museum.targetFragments': 'museumFragments',
       'heroes.heroIds': 'heroes', 'pet.species': 'petSpecies',
       'treasure.fleetIds': 'expeditionFleets', 'treasure.rewardItems': 'materials',
       'treasure.fallbackMediumRewardPriority': 'materials', 'treasure.fallbackSmallRewardPriority': 'materials',
@@ -568,9 +610,14 @@ export function settingsCatalog(config) {
   // These two rewards appeared in DiscountShopResponse without a shop link in ItemJumpCfg.
   const shopIds = new Set(['原料自选包', '玉米']);
   for (const row of rows('ItemJumpCfg')) if (row.accessList?.includes('折扣商店')) shopIds.add(row.id);
+  const museumLoot = new Set(rows('MuseumExpeditionRewardCfg').flatMap(row => (row.randomRewards ?? [])
+    .filter(([, count], index) => count > 0 && row.randomRewardWeights?.[index] > 0).map(([id]) => id)));
   const materialLabels = new Map(materials.map(item => [item.value, item.label]));
   return {
     buildings, factories: buildings.filter(r => factoryTypes.has(r.value)),
+    refillFactories: rows('BuildingUnlockCfg').filter(r => factoryTypes.has(r.buildingType)).map(r => ({
+      ...option(r.buildingId, buildings.find(b => b.value === r.buildingType)?.label ?? r.buildingType), factoryType: r.buildingType,
+    })),
     factoryProducts: unique(rows('BuildingProduceCfg').map(r => ({
       ...option(r.itemId, (buildings.find(b => b.value === r.buildType)?.label ?? r.buildType) + ' · ' + (materialLabels.get(r.itemId) ?? r.itemId)),
       factoryType: r.buildType,
@@ -582,6 +629,7 @@ export function settingsCatalog(config) {
     treasureQualities: Object.entries(treasureQualityLabels).map(([value, label]) => option(value, label)),
     siliconTiers: Object.entries(siliconTierLabels).map(([value, label]) => option(value, label)),
     crops: rows('FarmlandPlantCfg').map(r => option(r.id)),
+    museumFragments: rows('ItemCfg').filter(row => row.type === '藏品碎片' && museumLoot.has(row.id)).map(row => option(row.id, row.show_name || row.id)),
     maps: rows('MuseumExpeditionStageCfg').map(r => option(r.stageId, r.name)),
     heroes: rows('HeroCfg').filter(r => r.universalItemId || r.quality).map(r => ({
       ...option(r.id, r.showName || r.name || r.id), ...(r.type && r.type !== '英雄' ? { hidden: true } : {}),
@@ -733,7 +781,20 @@ export function importAutomationSettings(document, options) {
   return validateSettings(migrateSettingsVersion(document.settings, document.version), { ...options, partial: false });
 }
 
-const settingsMigrations = new Map([[1, migrateVersion1Settings], [2, migrateVersion2Settings], [3, migrateVersion3Settings], [4, migrateVersion4Settings], [5, migrateVersion5Settings], [6, migrateVersion6Settings], [7, migrateVersion7Settings], [8, migrateVersion8Settings], [9, migrateVersion9Settings], [10, migrateVersion10Settings], [11, migrateVersion11Settings], [12, migrateVersion12Settings], [13, migrateVersion13Settings], [14, migrateVersion14Settings], [15, migrateVersion15Settings], [16, migrateVersion16Settings], [17, migrateVersion17Settings], [18, migrateVersion18Settings], [19, migrateVersion19Settings], [20, migrateVersion20Settings], [21, migrateVersion21Settings], [22, migrateVersion22Settings], [23, migrateVersion23Settings], [24, migrateVersion24Settings], [25, migrateVersion25Settings], [26, migrateVersion26Settings], [27, migrateVersion27Settings], [28, migrateVersion28Settings], [29, migrateVersion29Settings], [30, migrateVersion30Settings], [31, migrateVersion31Settings], [32, migrateVersion32Settings], [33, migrateVersion33Settings], [34, migrateVersion34Settings], [35, migrateVersion35Settings], [36, migrateVersion36Settings], [37, migrateVersion37Settings], [38, migrateVersion38Settings], [39, migrateVersion39Settings], [40, migrateVersion40Settings], [41, migrateVersion41Settings], [42, migrateVersion42Settings], [43, migrateVersion43Settings], [44, migrateVersion44Settings], [45, migrateVersion45Settings], [46, migrateVersion46Settings], [47, migrateVersion47Settings], [48, migrateVersion48Settings], [49, migrateVersion49Settings], [50, migrateVersion50Settings], [51, migrateVersion51Settings], [52, migrateVersion52Settings], [53, migrateVersion53Settings], [54, migrateVersion54Settings], [55, migrateVersion55Settings]]);
+const settingsMigrations = new Map([[1, migrateVersion1Settings], [2, migrateVersion2Settings], [3, migrateVersion3Settings], [4, migrateVersion4Settings], [5, migrateVersion5Settings], [6, migrateVersion6Settings], [7, migrateVersion7Settings], [8, migrateVersion8Settings], [9, migrateVersion9Settings], [10, migrateVersion10Settings], [11, migrateVersion11Settings], [12, migrateVersion12Settings], [13, migrateVersion13Settings], [14, migrateVersion14Settings], [15, migrateVersion15Settings], [16, migrateVersion16Settings], [17, migrateVersion17Settings], [18, migrateVersion18Settings], [19, migrateVersion19Settings], [20, migrateVersion20Settings], [21, migrateVersion21Settings], [22, migrateVersion22Settings], [23, migrateVersion23Settings], [24, migrateVersion24Settings], [25, migrateVersion25Settings], [26, migrateVersion26Settings], [27, migrateVersion27Settings], [28, migrateVersion28Settings], [29, migrateVersion29Settings], [30, migrateVersion30Settings], [31, migrateVersion31Settings], [32, migrateVersion32Settings], [33, migrateVersion33Settings], [34, migrateVersion34Settings], [35, migrateVersion35Settings], [36, migrateVersion36Settings], [37, migrateVersion37Settings], [38, migrateVersion38Settings], [39, migrateVersion39Settings], [40, migrateVersion40Settings], [41, migrateVersion41Settings], [42, migrateVersion42Settings], [43, migrateVersion43Settings], [44, migrateVersion44Settings], [45, migrateVersion45Settings], [46, migrateVersion46Settings], [47, migrateVersion47Settings], [48, migrateVersion48Settings], [49, migrateVersion49Settings], [50, migrateVersion50Settings], [51, migrateVersion51Settings], [52, migrateVersion52Settings], [53, migrateVersion53Settings], [54, migrateVersion54Settings], [55, migrateVersion55Settings], [56, migrateVersion56Settings], [57, migrateVersion57Settings]]);
+settingsMigrations.set(58, migrateVersion58Settings);
+settingsMigrations.set(59, migrateVersion59Settings);
+settingsMigrations.set(60, migrateVersion60Settings);
+settingsMigrations.set(61, migrateVersion61Settings);
+settingsMigrations.set(62, migrateVersion62Settings);
+settingsMigrations.set(63, settings => plain(settings) && !Object.hasOwn(settings, 'seasonMerit')
+  ? { ...settings, seasonMerit: { ...DEFAULT_SETTINGS.seasonMerit } } : settings);
+settingsMigrations.set(64, settings => plain(settings?.factory) && !Object.hasOwn(settings.factory, 'refillRules')
+  ? { ...settings, factory: { ...settings.factory, refillRules: [] } } : settings);
+settingsMigrations.set(65, settings => plain(settings?.factory) && !Object.hasOwn(settings.factory, 'refillSpeedUp')
+  ? { ...settings, factory: { ...settings.factory, refillSpeedUp: false } } : settings);
+settingsMigrations.set(66, settings => plain(settings?.weeklyActivity)
+  ? { ...settings, weeklyActivity: migrateWeeklyActivitySettings(settings.weeklyActivity) } : settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {
@@ -1017,15 +1078,23 @@ function migrateVersion8Settings(settings) {
 // Version 10 unifies the world Boss reward switches. Either old switch could
 // enable claims; preserve that choice once without enabling fleet dispatch.
 function migrateVersion9Settings(settings) {
-  if (!plain(settings) || !plain(settings.schedule) || !Object.hasOwn(settings.schedule, 'worldBossDamage')) return settings;
+  return mergeRewardSwitch(settings, 'worldBossDamage', 'worldBossRewards');
+}
+
+function migrateVersion62Settings(settings) {
+  return mergeRewardSwitch(settings, 'worldOnline', 'worldOnlineRewards');
+}
+
+function mergeRewardSwitch(settings, legacyKey, currentKey) {
+  if (!plain(settings) || !plain(settings.schedule) || !Object.hasOwn(settings.schedule, legacyKey)) return settings;
   const schedule = { ...settings.schedule };
-  for (const key of ['worldBossDamage', 'worldBossRewards']) {
+  for (const key of [legacyKey, currentKey]) {
     if (Object.hasOwn(schedule, key) && typeof schedule[key] !== 'boolean') {
       throw new SettingsError({ ['schedule.' + key]: '开关值必须为 true 或 false' });
     }
   }
-  schedule.worldBossRewards = schedule.worldBossRewards === true || schedule.worldBossDamage === true;
-  delete schedule.worldBossDamage;
+  schedule[currentKey] = schedule[currentKey] === true || schedule[legacyKey] === true;
+  delete schedule[legacyKey];
   return { ...settings, schedule };
 }
 
@@ -1151,6 +1220,37 @@ function migrateVersion22Settings(settings) {
 function migrateVersion55Settings(settings) {
   if (!plain(settings?.factory) || Object.hasOwn(settings.factory, 'strategy') && Object.hasOwn(settings.factory, 'simulatedTargets')) return settings;
   return { ...settings, factory: { strategy: 'smart', simulatedTargets: [], ...settings.factory } };
+}
+
+function migrateVersion58Settings(settings) {
+  if (!plain(settings?.pet) || Object.hasOwn(settings.pet, 'levelUp') && Object.hasOwn(settings.pet, 'levelUids')) return settings;
+  return { ...settings, pet: { levelUp: false, levelUids: [], ...settings.pet } };
+}
+
+function migrateVersion59Settings(settings) {
+  if (!plain(settings?.pet) || !Object.hasOwn(settings.pet, 'targetLevel')) return settings;
+  const { targetLevel, ...pet } = settings.pet;
+  return { ...settings, pet };
+}
+
+function migrateVersion60Settings(settings) {
+  if (!plain(settings) || Object.hasOwn(settings, 'afk')) return settings;
+  return { ...settings, afk: { ...DEFAULT_SETTINGS.afk } };
+}
+
+function migrateVersion61Settings(settings) {
+  if (!plain(settings?.schedule) || Object.hasOwn(settings.schedule, 'afkUpgrade')) return settings;
+  return { ...settings, schedule: { ...settings.schedule, afkUpgrade: false } };
+}
+
+function migrateVersion57Settings(settings) {
+  if (!plain(settings?.museum) || Object.hasOwn(settings.museum, 'unlockCases')) return settings;
+  return { ...settings, museum: { ...settings.museum, unlockCases: false } };
+}
+
+function migrateVersion56Settings(settings) {
+  if (!plain(settings?.museum) || Object.hasOwn(settings.museum, 'targetFragments')) return settings;
+  return { ...settings, museum: { ...settings.museum, targetFragments: [] } };
 }
 
 function migrateVersion54Settings(settings) {

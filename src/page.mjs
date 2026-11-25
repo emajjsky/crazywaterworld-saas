@@ -24,6 +24,7 @@ const siliconOverviewCss = readFileSync(new URL('./silicon-overview.css', import
 const resourceFieldsScript = readFileSync(new URL('./resource-fields-ui.js', import.meta.url), 'utf8');
 const resourceFieldsCss = readFileSync(new URL('./resource-fields.css', import.meta.url), 'utf8');
 import {mapMotionPosition} from './world-map-geometry.mjs';
+const roleSelectionScript = readFileSync(new URL('./role-selection-ui.js', import.meta.url), 'utf8');
 const phoneLoginScript = readFileSync(new URL('./phone-login-ui.js', import.meta.url), 'utf8');
 const alipayLoginScript = readFileSync(new URL('./alipay-login-ui.js', import.meta.url), 'utf8');
 const wechatLoginScript = readFileSync(new URL('./wechat-login-ui.js', import.meta.url), 'utf8');
@@ -56,6 +57,7 @@ ${chrome()}
     <button type="button" data-resource-tab="giftcodes">礼包兑换</button>
     <button type="button" data-resource-tab="dailies">日常任务</button>
     <button type="button" data-resource-tab="shops">商店</button>
+    <button type="button" data-resource-tab="season-preview">赛季预览</button>
     <button type="button" data-resource-tab="chat">聊天</button>
   </nav>
   <section id="tab-overview">
@@ -99,6 +101,7 @@ ${chrome()}
   <section id="tab-giftcodes" class="hidden">
     ${giftCodesPage()}
   </section>
+  <section id="tab-season-preview" class="hidden" aria-label="赛季预览"><div id="season-preview-root"></div></section>
   <section id="tab-account" class="hidden">
     ${accountPage()}
   </section>
@@ -225,10 +228,12 @@ async function call(path, options) {
   versionGuard.assertWritable(path, method);
   const headers = new Headers(opts.headers); headers.set('X-CW-Console-Version', versionGuard.version); opts.headers = headers;
   let url = path;
-  if (current && url.indexOf('/api/') === 0 && url.indexOf('account=') < 0) {
+  const params = new URL(path, location.href).searchParams;
+  let account = params.get('account');
+  if (current && path.startsWith('/api/') && account === null && params.get('scope') !== 'all') {
+    account = current;
     url += (url.indexOf('?') < 0 ? '?' : '&') + 'account=' + encodeURIComponent(current);
   }
-  const account = new URL(url, location.href).searchParams.get('account');
   trackCall(1);
   try {
     const res = await fetch(url, opts);
@@ -389,31 +394,36 @@ function openJournal() {
   document.body.classList.add('has-log-dialog'); $('journal-dialog').showModal();
   const selectedAccount = $('log-account-tabs').querySelector('[aria-pressed=true]');
   selectedAccount.focus({ preventScroll: true });
-  revealHorizontalTab(selectedAccount); revealHorizontalTab($('log-tabs').querySelector('[aria-selected=true]'));
+  revealLogTag(selectedAccount); revealLogTag($('log-tabs').querySelector('[aria-selected=true]'));
 }
 $('logs-open').onclick = openJournal;
 $('logs-close').onclick = () => $('journal-dialog').close();
 $('journal-dialog').addEventListener('close', () => { document.body.classList.remove('has-log-dialog'); (logReturnFocus?.isConnected ? logReturnFocus : $('logs-open')).focus(); });
 const featureBar = $('log-tabs');
 function revealHorizontalTab(button) {
-  // 使用布局坐标，避免弹窗开场缩放影响横向定位。
   const container = button.parentElement, left = button.offsetLeft - 3, right = button.offsetLeft + button.offsetWidth + 3;
   if (left < container.scrollLeft) container.scrollLeft = left;
   else if (right > container.scrollLeft + container.clientWidth) container.scrollLeft = right - container.clientWidth;
 }
+function revealLogTag(button) {
+  const container = button.parentElement;
+  const top = button.offsetTop - 3, bottom = button.offsetTop + button.offsetHeight + 3;
+  if (top < container.scrollTop) container.scrollTop = top;
+  else if (bottom > container.scrollTop + container.clientHeight) container.scrollTop = bottom - container.clientHeight;
+}
 function selectLogFeature(key) {
   stateActions.setView({ logFeature: key });
   const selected = featureBar.querySelector('[aria-selected=true]');
-  if (selected) revealHorizontalTab(selected);
+  if (selected) revealLogTag(selected);
 }
 $('log-group').onchange = event => {
   stateActions.setView({ logGroup: event.target.value, logFeature: 'all' });
-  featureBar.scrollLeft = 0;
+  featureBar.scrollTop = 0;
 };
 function selectLogAccount(id) {
   stateActions.setView({ logAccount: id });
   updateLogSummary();
-  revealHorizontalTab($('log-account-tabs').querySelector('[aria-pressed=true]'));
+  revealLogTag($('log-account-tabs').querySelector('[aria-pressed=true]'));
 }
 $('log-account-tabs').onkeydown = event => {
   const buttons = [...$('log-account-tabs').querySelectorAll('[data-log-account]')];
@@ -476,8 +486,10 @@ function updateLogAccounts() {
   }
 }
 function clearedLog(entry) {
-  const watermark = logClearWatermarks.get(entry.account || '');
-  return watermark && (entry.id ? entry.id <= watermark.before : entry.t <= watermark.at);
+  return ['all', entry.account].some(key => {
+    const watermark = logClearWatermarks.get(key);
+    return watermark && (entry.id ? entry.id <= watermark.before : entry.t <= watermark.at);
+  });
 }
 let guildRefreshTimer;
 const featureOrder = new Intl.Collator('zh-CN', { numeric: true });
@@ -548,9 +560,11 @@ function updateLogSummary() {
     const label = (option.value === 'all' ? '全部分类' : option.value) + ' · ' + (groupCounts[option.value] || 0);
     if (option.textContent !== label) option.textContent = label;
   }
-  const account = accounts.find(item => item.id === logAccount);
-  $('log-clear').disabled = logClearing || !account;
-  $('log-clear').title = account ? '清空“' + logAccountLabel(logAccount) + '”的全部运行日志（不限当前分类）' : '选择一个账号后可清空该账号的全部运行日志';
+  const clearButton = $('log-clear');
+  clearButton.disabled = logClearing || (logAccount !== 'all' && !accounts.some(item => item.id === logAccount));
+  const clearLabel = logAccount === 'all' ? '清空全部账号和系统的运行日志' : '清空“' + logAccountLabel(logAccount) + '”的运行日志';
+  clearButton.title = clearLabel + '（包含被筛选隐藏的记录）';
+  clearButton.setAttribute('aria-label', clearLabel);
   $('log-top-count').textContent = logEl.children.length;
   $('log-count').textContent = String(count);
   $('log-empty').hidden = logEl.childElementCount > 0 || logAccount !== 'all' || logGroup !== 'all' || logFeature !== 'all' || onlyIssues;
@@ -648,23 +662,25 @@ function appendLog(entry) {
   }
 }
 function clearLogBefore(data) {
-  if (!data.account) return;
-  const previous = logClearWatermarks.get(data.account);
-  logClearWatermarks.set(data.account, { before: Math.max(previous?.before || 0, data.before || 0), at: Math.max(previous?.at || 0, data.at || 0) });
+  const key = data.scope === 'all' ? 'all' : data.account;
+  if (!key) return;
+  const previous = logClearWatermarks.get(key);
+  logClearWatermarks.set(key, { before: Math.max(previous?.before || 0, data.before || 0), at: Math.max(previous?.at || 0, data.at || 0) });
   for (const row of [...logEl.children]) {
-    if (row.dataset.account !== data.account) continue;
-    if (clearedLog(row.logEntry)) row.remove();
+    if (clearedLog(row.logEntry)) {
+      seen.delete(row.logEntry.id);
+      row.remove();
+    }
   }
-  seen.clear();
-  for (const row of logEl.children) if (row.logEntry.id) seen.add(row.logEntry.id);
   updateLogSummary();
 }
 $('log-clear').onclick = async () => {
-  if (logClearing || !accounts.some(account => account.id === logAccount)) return;
-  const account = logAccount;
+  if ($('log-clear').disabled) return;
+  const account = logAccount === 'all' ? null : logAccount;
+  const query = account === null ? 'scope=all' : 'account=' + encodeURIComponent(account);
   logClearing = true; updateLogSummary();
   try {
-    const data = await call('/api/logs/clear?account=' + encodeURIComponent(account), { method: 'POST', body: JSON.stringify({ confirm: true }) });
+    const data = await call('/api/logs/clear?' + query, { method: 'POST', body: JSON.stringify({ confirm: true }) });
     clearLogBefore(data);
   } catch (error) { reportError(error, undefined, account); }
   finally { logClearing = false; updateLogSummary(); }
@@ -834,6 +850,7 @@ function refreshAccountStatuses() {
       accountStatusRevision++;
       stateActions.mergeStatuses(data.accounts);
       renderAccountSelect();
+      refreshChangedProductionPlan();
       if (!$('tab-account').classList.contains('hidden')) refreshAccountCards();
     } catch {
       /* call 已记录错误，下次刷新继续读取。 */
@@ -855,9 +872,9 @@ function renderHostingControl() {
   $('loop-toggle').title = snapshot.paused ? '请先恢复托管' : running ? '停止自动循环，保留游戏连接和手动操作' : '按已保存的任务持续挂机，直到手动暂停';
   $('account-pause').disabled = pending || ((resume || !hosting) && (!!snapshot.loopStopping || loopAccount !== current));
   const switchRole = snapshot.paused && accounts.find(account => account.id === current)?.hasSiblingRoles;
-  $('account-pause').textContent = switchRole ? '切换并托管' : resume ? '恢复托管' : hosting ? '暂停托管' : '开始托管';
+  $('account-pause').textContent = switchRole ? '同时托管此角色' : resume ? '恢复托管' : hosting ? '暂停托管' : '开始托管';
   $('account-pause').title = resume ? '重新登录游戏并按已保存的任务开始持续托管' : hosting ? '停止任务并断开游戏连接，方便自行上号' : '按已保存的任务开始持续托管';
-  if (switchRole) $('account-pause').title = '先暂停同一账号的其他角色，再按本角色的配置开始托管';
+  if (switchRole) $('account-pause').title = '按本角色的配置开始挂机，其他区服继续运行';
 }
 function renderAccountSelect() {
   if(accountDetailsOwner!==current){
@@ -1465,33 +1482,46 @@ const pendingResidentOrders = new Set();
 function residentOrderButton(order) {
   const account = current, key = account + ':' + order.index;
   const pending = pendingResidentOrders.has(key);
-  const button = smallButton(pending ? '提交中…' : '提交订单');
+  const button = smallButton(pending ? '提交中…' : '强制提交');
   button.dataset.residentOrder = String(order.index);
   const ready = Boolean(order.orderKey) && order.manualDecision?.status === 'ready';
   button.disabled = pending || !ready || !account || snapshot.paused || disconnected.has(account);
   button.title = pending ? '账号忙时自动排队，结果见运行日志' : order.manualDecision?.reason || '请先刷新订单状态';
-  button.setAttribute('aria-label', '提交' + (order.workerName || '居民') + '的订单 #' + order.index);
-  button.onclick = async () => {
-    if (button.disabled || pendingResidentOrders.has(key) || current !== account || snapshot.paused || disconnected.has(account)) return;
+  button.setAttribute('aria-label', '强制提交' + (order.workerName || '居民') + '的订单 #' + order.index);
+  const submit = async (acceptStockWarning = false) => {
+    if (pendingResidentOrders.has(key) || current !== account || snapshot.paused || disconnected.has(account)) return;
     pendingResidentOrders.add(key);
     button.disabled = true;
-    button.textContent = '提交中…';
+    button.textContent = acceptStockWarning ? '提交中…' : '正在核对…';
+    let stockWarning;
     try {
-      await call('/api/world/order/submit', { method: 'POST', body: JSON.stringify({ confirm: true, index: order.index, orderKey: order.orderKey }) });
+      const result = await call('/api/world/order/submit', { method: 'POST', body: JSON.stringify({
+        confirm: true, index: order.index, orderKey: order.orderKey, acceptStockWarning,
+      }) });
+      stockWarning = result.stockWarning;
     } catch (error) {
       if (current === account) reportError(error, '提交居民订单');
     } finally {
       pendingResidentOrders.delete(key);
       if (current === account) {
         const displayed = $('world-orders').querySelector('[data-resident-order="' + order.index + '"]');
-        if (displayed) {
-          displayed.disabled = true;
-          displayed.textContent = '待刷新';
+        if (stockWarning && displayed === button) {
+          button.disabled = snapshot.paused || disconnected.has(account);
+          button.textContent = '强制提交';
+        } else {
+          if (displayed) {
+            displayed.disabled = true;
+            displayed.textContent = '待刷新';
+          }
+          refreshManualWorld(true);
         }
-        refreshManualWorld(true);
       }
     }
+    if (stockWarning && current === account && !snapshot.paused && !disconnected.has(account)) {
+      openConfirm((order.workerName || '居民') + '的订单 #' + order.index, [el('p', '', stockWarning)], () => submit(true), '继续提交');
+    }
   };
+  button.onclick = () => { if (!button.disabled) return submit(); };
   return button;
 }
 
@@ -1589,12 +1619,14 @@ const factoryFinishClock = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
 
-function factoryProduct(job, recipes, num = 1) {
+function factoryProduct(job, recipes) {
   if (!job.productId) return el('span', 'dim', job.name || '产物未同步');
-  return planMaterialList([{ id: job.productId, name: job.name, icon: job.icon, num }], recipes);
+  return planMaterialList([{ id: job.productId, name: job.name, icon: job.icon, num: 1 }], recipes);
 }
 
 const pendingFactoryStarts = new Set();
+const pendingFactoryAuto = new Set();
+let lastWorldData = null;
 
 function showFactoryStartState(key, message) {
   for (const button of document.querySelectorAll('[data-factory-start]')) {
@@ -1743,39 +1775,6 @@ function factoryProductionQueue(factory, recipes, accelerators) {
   return section;
 }
 
-function factoryPlannedProduction(factory, recipes) {
-  const section = el('section', 'factory-planned-section');
-  const heading = el('h3', null, '排产计划');
-  section.appendChild(heading);
-  const jobs = factory.plannedJobs;
-  if (!jobs?.length) {
-    section.appendChild(el('p', 'dim', Array.isArray(jobs) ? '本轮没有待投产任务' : '本轮计划未同步'));
-    return section;
-  }
-  const list = el('ol', 'factory-planned-list');
-  const groups = [];
-  for (const job of jobs) {
-    const last = groups.at(-1);
-    if (last && (job.productId || job.name) === (last[0].productId || last[0].name)) last.push(job);
-    else groups.push([job]);
-  }
-  heading.appendChild(el('span', 'factory-planned-caption dim', '整批预计完成（北京时间）'));
-  for (const group of groups) {
-    const row = el('li', 'factory-planned-group');
-    const first = group[0];
-    row.appendChild(factoryProduct(first, recipes, group.length));
-    if (group.every(job => Number.isFinite(job.estimatedFinishTime) && job.estimatedFinishTime > 0)) {
-      const time = Math.max(...group.map(job => job.estimatedFinishTime));
-      const stamp = el('time', 'factory-planned-time', factoryFinishClock.format(time * 1000));
-      stamp.dateTime = new Date(time * 1000).toISOString();
-      row.appendChild(stamp);
-    } else row.appendChild(el('span', 'dim', '时间待定'));
-    list.appendChild(row);
-  }
-  section.appendChild(list);
-  return section;
-}
-
 function factoryCurrentProduction(factory, recipes) {
   if (!Array.isArray(factory.jobs) || factory.queueKnown === false) {
     return el('span', 'dim', '生产队列未同步');
@@ -1798,62 +1797,227 @@ function factoryCurrentProduction(factory, recipes) {
   return current;
 }
 
-const pendingNativeFactorySwitches = new Set();
-
-function factoryAutoSwitch(factory) {
-  const account = current, key = JSON.stringify([account, factory.buildingId]);
-  const name = factory.displayName || factory.buildingId;
-  const cell = el('span', 'factory-auto-control');
-  cell.dataset.factoryAuto = key;
-  const button = component('config-switch-template');
-  const status = el('small', 'dim');
-  status.setAttribute('role', 'status');
-  cell.append(button, status);
-  const connected = () => current === account && !!account && snapshot.connected && !snapshot.paused && !disconnected.has(account);
-  cell.updateAutoSwitch = (message = '') => {
-    const control = factory.autoControl, on = factory.autoEnabled;
-    const busy = pendingNativeFactorySwitches.has(key);
-    button.setAttribute('aria-checked', String(on === true));
-    button.dataset.state = on ? 'checked' : 'unchecked';
-    button.setAttribute('aria-label', name + '原生自动生产');
-    button.title = control?.reason || (!control ? '请刷新工厂状态' : (on ? '关闭' : '开启') + name + '原生自动生产 · ' + control.name);
-    cell.title = button.title;
-    button.disabled = busy || !connected() || !control?.key || !!control.reason || on == null;
-    status.textContent = message || (busy ? '切换中…' : on == null ? '未同步' : on ? '已开启' : '');
-    status.hidden = !status.textContent;
+function applyFactoryAutoResult(result, account) {
+  if (!result?.confirmed || !lastWorldData || current !== account) return false;
+  const data = lastWorldData;
+  const factory = (data.factories || []).find(item => item.buildingId === result.buildingId);
+  if (!factory) return false;
+  const product = (factory.autoProducts || []).find(item => item.productId === result.autoProductId);
+  factory.autoProductId = result.autoProductId || null;
+  factory.auto = result.autoProductName || product?.name || null;
+  factory.autoIcon = product?.icon || null;
+  factory.autoEnabled = !!factory.autoProductId && result.active === true;
+  factory.autoPending = !!factory.autoProductId && result.active !== true;
+  data.autoProduce = {
+    ...(data.autoProduce || {}),
+    active: result.active === true,
+    forever: result.forever === true,
+    endTime: result.endTime ?? 0,
+    remainingSeconds: result.remainingSeconds ?? null,
+    costRuby: result.costRuby,
+    durationSeconds: result.durationSeconds,
+    ruby: Number.isFinite(result.ruby) ? result.ruby : (data.autoProduce?.ruby ?? null),
   };
-  cell.updateAutoSwitch();
-  button.onclick = async () => {
-    if (button.disabled || !connected() || pendingNativeFactorySwitches.has(key)) return;
-    pendingNativeFactorySwitches.add(key);
-    cell.updateAutoSwitch();
-    let message = '';
-    try {
-      const control = factory.autoControl;
-      const result = await call('/api/world/production-auto', { method:'POST', body:JSON.stringify({
-        buildingId:factory.buildingId, on:!factory.autoEnabled, productId:control.productId, key:control.key, confirm:true,
-      }) });
-      if (result.control) {
-        factory.autoControl = result.control;
-        factory.autoEnabled = result.control.on;
+  renderWorld(data);
+  return true;
+}
+
+function showFactoryAutoState(key, message) {
+  let buildingId = key;
+  try {
+    const parts = JSON.parse(key);
+    if (Array.isArray(parts) && typeof parts[1] === 'string') buildingId = parts[1];
+  } catch { /* 保持原值，兼容直接传入工厂标识。 */ }
+  for (const button of document.querySelectorAll('[data-factory-auto]')) {
+    if (button.dataset.factoryAuto === buildingId) {
+      button.disabled = pendingFactoryAuto.has(key);
+      button.toggleAttribute('aria-busy', pendingFactoryAuto.has(key));
+      if (message) button.title = message;
+    }
+  }
+}
+
+function autoTimeText(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0 分钟';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours ? hours + ' 小时 ' + minutes + ' 分钟' : minutes + ' 分钟';
+}
+
+function factoryAutoButton(factory, autoProduce) {
+  const active = factory.autoEnabled === true;
+  const pending = factory.autoPending === true;
+  const button = el('button', 'factory-auto-button');
+  button.type = 'button';
+  button.dataset.factoryAuto = factory.buildingId;
+  const badge = chip(factory.autoEnabled == null ? 'unknown' : active ? 'ready' : pending ? 'waiting' : 'unknown',
+    factory.autoEnabled == null ? '未同步' : active ? '已开启' : '未开启');
+  badge.classList.add('factory-auto-badge');
+  button.appendChild(badge);
+  if (factory.auto) {
+    const material = el('span', 'factory-auto-material');
+    material.append(iconEl(factory.autoIcon, 16, factory.auto), el('span', null, factory.auto));
+    button.appendChild(material);
+  }
+  const cost = Number(autoProduce?.costRuby) || 500;
+  const hours = Math.max(1, Math.round((Number(autoProduce?.durationSeconds) || 28800) / 3600 * 10) / 10);
+  const globallyActive = autoProduce?.active === true;
+  button.title = active
+    ? (factory.autoProductId ? '已设置自动生产，点击更换物料或关闭该工厂自动生产' : '点击选择该工厂的自动物料')
+    : globallyActive
+      ? '点击选择该工厂的自动物料'
+      : pending
+        ? '自动物料已设置，但自动生产时长未开通；点击开通'
+        : '点击开通自动生产（' + cost + ' 钻石 / ' + hours + ' 小时）';
+  button.disabled = !current || snapshot.paused || disconnected.has(current) || pendingFactoryAuto.has(JSON.stringify([current, factory.buildingId]));
+  button.onclick = () => openFactoryAutoDialog(factory, current, autoProduce);
+  return button;
+}
+
+function openFactoryAutoDialog(factory, account, autoProduce) {
+  const key = JSON.stringify([account, factory.buildingId]);
+  const available = () => current === account && account && !snapshot.paused && !disconnected.has(account) && !pendingFactoryAuto.has(key);
+  if (!available()) return;
+  const active = autoProduce?.active === true;
+  const forever = autoProduce?.forever === true;
+  const cost = Number(autoProduce?.costRuby) || 500;
+  const hours = Math.max(1, Math.round((Number(autoProduce?.durationSeconds) || 28800) / 3600 * 10) / 10);
+  const ruby = Number.isFinite(autoProduce?.ruby) ? autoProduce.ruby : null;
+  const products = Array.isArray(factory.autoProducts) ? factory.autoProducts
+    : Array.isArray(factory.manualProducts) ? factory.manualProducts : [];
+  const currentProduct = products.find(product => product.productId === factory.autoProductId)
+    || products.find(product => factory.auto && product.name === factory.auto);
+  let selected = currentProduct || products.find(product => !product.reason) || products[0] || null;
+  const body = [];
+  const intro = el('div', 'factory-auto-summary');
+  if (!active) {
+    intro.appendChild(el('strong', 'factory-auto-cost', '消耗 ' + cost + ' 钻石，获得 ' + hours + ' 小时自动生产'));
+    intro.appendChild(el('span', 'dim', '开通后本工厂按所选物料自动生产；已购时长不退。'));
+    if (ruby != null) intro.appendChild(el('strong', ruby < cost ? 'bad' : 'dim', '当前持有 ' + ruby + ' 钻石'));
+  } else {
+    intro.appendChild(el('strong', null, forever ? '自动生产：永久已开通' : '自动生产：已开通，剩余 ' + autoTimeText(Number(autoProduce?.remainingSeconds) || 0)));
+    if (factory.auto) intro.appendChild(el('span', 'dim', '当前自动物料：' + factory.auto));
+  }
+  body.push(intro);
+  let applySelection = null;
+  if (!products.length) {
+    body.push(el('p', 'bad', '这个工厂当前没有可自动生产的物料，请先确认工厂产物列表。'));
+  } else {
+    const choices = el('div', 'factory-product-choices');
+    choices.setAttribute('role', 'radiogroup');
+    choices.setAttribute('aria-label', '选择自动生产物料');
+    const detail = el('div', 'factory-recipe-detail');
+    detail.setAttribute('aria-live', 'polite');
+    let initialInput;
+    const select = product => {
+      selected = product;
+      clear(detail);
+      if (!product) {
+        detail.appendChild(el('span', 'dim', '没有可选物料'));
+        $('m-ok').disabled = true;
+        return;
       }
-      if (!result.confirmed) message = result.label;
+      detail.appendChild(el('strong', null, product.name + ' ×1'));
+      detail.appendChild(el('span', 'dim', '基础耗时 ' + productionPlanDuration(product.seconds)));
+      if (product.inputs?.length) {
+        const list = el('ul', 'factory-recipe-costs');
+        for (const input of product.inputs) {
+          const row = el('li');
+          row.append(el('span', null, input.name + ' ×' + input.num),
+            el('span', 'dim', input.owned == null ? '库存未同步' : '持有 ' + input.owned));
+          list.appendChild(row);
+        }
+        detail.appendChild(list);
+      } else detail.appendChild(el('span', 'dim', '无需原料'));
+      if (product.reason) detail.appendChild(el('span', 'dim', product.reason + '（仍可设置自动生产）'));
+      $('m-ok').disabled = !active && ruby != null && ruby < cost;
+    };
+    for (const product of products) {
+      const label = el('label', 'factory-product-choice');
+      const input = el('input');
+      input.type = 'radio';
+      input.name = 'factory-auto-product';
+      input.value = product.productId;
+      input.checked = product === selected;
+      if (input.checked) initialInput = input;
+      input.onchange = () => { if (input.checked) select(product); };
+      label.append(input, iconEl(product.icon, 24, product.name), el('span', null, product.name));
+      choices.appendChild(label);
+    }
+    body.push(choices, detail);
+    applySelection = () => { select(selected); initialInput?.focus(); };
+  }
+  const hasTarget = !!factory.autoProductId;
+  if (active && hasTarget) {
+    const close = smallButton('关闭该工厂自动生产', true);
+    close.type = 'button';
+    close.classList.add('factory-auto-close');
+    close.onclick = async () => {
+      if (!available()) return;
+      close.disabled = true;
+      pendingFactoryAuto.add(key);
+      showFactoryAutoState(key, '正在关闭自动生产…');
+      try {
+        const result = await call('/api/world/factory-auto-produce', { method: 'POST', body: JSON.stringify({
+          action: 'cancel', buildingId: factory.buildingId, confirm: true, fast: true,
+          active,
+          forever,
+          endTime: Number(autoProduce?.endTime) || 0,
+          ruby,
+          currentProductId: factory.autoProductId || null,
+        }) });
+        closeModal();
+        if (applyFactoryAutoResult(result, account)) return;
+        if (current === account) await refreshManualWorld(true);
+      } catch (error) {
+        close.disabled = false;
+        if (!error.logged) reportError(error);
+      } finally {
+        pendingFactoryAuto.delete(key);
+        if (current === account) showFactoryAutoState(key, '');
+      }
+    };
+    body.push(close);
+  }
+  openConfirm((factory.displayName || factory.buildingId) + ' · 自动生产', body, async () => {
+    if (!available() || !selected) throw Error('账号或工厂状态已变化，请重新选择自动物料');
+    pendingFactoryAuto.add(key);
+    showFactoryAutoState(key, '正在提交自动生产…');
+    let message;
+    let applied = false;
+    try {
+      const result = await call('/api/world/factory-auto-produce', { method: 'POST', body: JSON.stringify({
+        action: active ? 'set' : 'enable',
+        buildingId: factory.buildingId,
+        productId: selected.productId,
+        productName: selected.name || null,
+        confirm: true,
+        fast: true,
+        active,
+        forever,
+        endTime: Number(autoProduce?.endTime) || 0,
+        ruby,
+        currentProductId: factory.autoProductId || null,
+      }) });
+      message = result.label;
+      applied = applyFactoryAutoResult(result, account);
     } catch (error) {
       message = error.message;
+      throw error;
     } finally {
-      try { if (connected()) await refreshManualWorld(true); }
+      try { if (current === account && !applied) await refreshManualWorld(true); }
       finally {
-        pendingNativeFactorySwitches.delete(key);
-        if (current === account) for (const visible of document.querySelectorAll('[data-factory-auto]')) {
-          if (visible.dataset.factoryAuto === key) visible.updateAutoSwitch(message);
+        pendingFactoryAuto.delete(key);
+        if (current === account) {
+          showFactoryAutoState(key, message || '');
         }
       }
     }
-  };
-  return cell;
+  }, !active ? '消耗 ' + cost + ' 钻石并开启' : hasTarget ? '保存自动物料' : '开启自动生产');
+  applySelection?.();
 }
 
-function factoryProductionSection(factories, expanded, recipes, accelerators) {
+function factoryProductionSection(factories, expanded, recipes, accelerators, autoProduce) {
   const headers = ['建筑', '类型', '等级', '当前产物', '自动生产', '游戏排队'];
   const result = table(headers, factories.map(b => {
     const button = component('ui-factory-toggle');
@@ -1867,7 +2031,7 @@ function factoryProductionSection(factories, expanded, recipes, accelerators) {
     if (first) preview.appendChild(factoryProduct(first, recipes));
     if (queued?.length > 1) preview.appendChild(el('small', 'dim', '共 ' + queued.length + ' 件'));
     return [button, b.typeName || b.type, 'lv' + b.level, factoryCurrentProduction(b, recipes),
-      factoryAutoSwitch(b), preview];
+      factoryAutoButton(b, autoProduce), preview];
   }), 'sea-records');
   const toggleAll = component('ui-button');
   toggleAll.type = 'button';
@@ -1886,11 +2050,7 @@ function factoryProductionSection(factories, expanded, recipes, accelerators) {
       button.setAttribute('aria-label', (open ? '收起' : '展开') + (factory.displayName || factory.buildingId) + '的生产格');
       detail.hidden = !open;
       clear(cell);
-      if (open) {
-        const sections = el('div', 'factory-detail-sections');
-        sections.append(factoryProductionQueue(factory, recipes, accelerators), factoryPlannedProduction(factory, recipes));
-        cell.appendChild(sections);
-      }
+      if (open) cell.appendChild(factoryProductionQueue(factory, recipes, accelerators));
     };
     setExpanded(expanded.has(factory.buildingId));
     button.onclick = () => {
@@ -1946,36 +2106,80 @@ function buildingListSection(title, className, content, collapsed) {
   return buildingSection(title, className, content, button);
 }
 
-function residentOrderProgress(daily) {
-  if (!Number.isSafeInteger(daily?.orderNum) || daily.orderNum < 0) {
-    return el('p', 'dim', '今日交付进度未同步');
+function orderRewardNode(required, progress) {
+  let status = '未达标';
+  if (required <= progress.rewardedNum) status = '已领取';
+  else if (required <= progress.orderNum) status = required === progress.tier ? '可领取' : '已达标';
+  else if (progress.cap != null && required > progress.cap) status = '超出账号上限';
+  else if (progress.configuredCap != null && required > progress.configuredCap) status = '超挂机上限';
+  else if (required === progress.tier) status = '下一档';
+
+  const node = el('li', 'resident-reward-node', required);
+  node.dataset.status = status;
+  node.title = required + ' 单档 · ' + status;
+  node.setAttribute('aria-label', node.title);
+  return node;
+}
+
+function renderOrderProgress(progress) {
+  const box = $('resident-order-progress');
+  clear(box);
+  box.hidden = !progress;
+  if (box.hidden) return;
+  const head = el('div', 'resident-order-progress-head');
+  const maximum = progress.configuredCap || progress.cap;
+  const count = el('strong', '', maximum > 0 ? progress.orderNum : '已交 ' + progress.orderNum + ' 单');
+  if (maximum > 0) {
+    const source = progress.configuredCap ? '设定上限' : '账号上限';
+    count.append(el('span', 'resident-order-limit-label', ' / ' + source + ' '), el('span', '', maximum));
   }
-  const count = daily.orderNum;
-  const target = daily.dailyLimit;
-  if (!Number.isSafeInteger(target) || target <= 0) return el('p', '', '今日已完成 ' + fmt(count) + ' 单 · 每日上限未同步');
+  head.append(el('span', 'dim', '今日居民订单'), count);
+  box.append(head);
+  const tiers = progress.reqNums;
+  if (progress.total > 0 || tiers.length) {
+    const timeline = el('div', 'resident-order-timeline');
+    const scale = el('div', 'resident-order-scale');
+    const track = el('div', 'resident-order-progress-track');
+    const fill = el('i');
+    const end = tiers.length ? Math.max(progress.total ?? 0, tiers.at(-1), progress.orderNum) : progress.total;
+    const position = value => Math.min(100, value / end * 100) + '%';
+    track.style.setProperty('--goal', position(progress.total ?? end));
+    fill.style.width = position(progress.orderNum);
+    track.append(fill);
+    scale.append(track);
+    if (tiers.length) {
+      const rewards = el('ol', 'resident-reward-steps');
+      rewards.setAttribute('aria-label', '奖励档位（单）');
+      const gaps = tiers.map((required, index) => required - (tiers[index - 1] ?? 0));
+      // Leave room for adjacent numbers when a high daily cap compresses the reward tiers.
+      scale.style.setProperty('--scale-intervals', String(end / Math.min(...gaps)));
+      tiers.forEach((required, index) => {
+        const node = orderRewardNode(required, progress);
+        node.style.left = position(required);
+        node.style.width = position(Math.min(gaps[index], gaps[index + 1] ?? gaps[index]));
+        rewards.append(node);
+      });
+      scale.append(rewards);
+    }
+    timeline.append(scale);
+    box.append(timeline);
+  }
+  const limits = [];
+  if (progress.cap == null) limits.push('账号上限待同步');
+  else if (progress.configuredCap) limits.push('账号上限 ' + progress.cap + ' 单');
+  if (progress.bonus > 0) limits.push('基础 ' + progress.baseMax + ' + 加成 ' + progress.bonus);
+  if (tiers.includes(progress.tier)) {
+    const tier = progress.tier;
+    limits.push(progress.orderNum >= tier ? tier + ' 单档可领取' : '下一档 ' + tier + ' 单');
+  }
+  if (limits.length) box.append(el('div', 'dim resident-order-progress-note', limits.join(' · ')));
 
-  const box = el('div', 'resident-order-progress');
-  const ring = el('div', 'resident-order-ring');
-  const filled = Math.min(count, target);
-  ring.style.setProperty('--order-fill', (filled / target * 100) + '%');
-  ring.setAttribute('role', 'progressbar');
-  ring.setAttribute('aria-label', '今日居民订单交付进度');
-  ring.setAttribute('aria-valuemin', '0');
-  ring.setAttribute('aria-valuemax', String(target));
-  ring.setAttribute('aria-valuenow', String(filled));
-  ring.title = '今日已交付 ' + fmt(count) + ' 单，每日上限 ' + fmt(target) + ' 单';
-  ring.setAttribute('aria-valuetext', ring.title);
-  const fraction = el('strong', '', fmt(count));
-  fraction.appendChild(el('small', '', '/' + fmt(target)));
-  ring.append(fraction, el('span', '', '每日上限'));
-
-  const status = count >= target ? '今日已达上限' : '今日还可交 ' + fmt(target - count) + ' 单';
-  box.append(ring, el('span', 'resident-order-remaining', status));
-  return box;
+  if (!tiers.length) box.append(el('div', 'dim resident-order-progress-note', '奖励档位待同步'));
 }
 
 function renderWorld(data) {
   stateActions.setGameData(current, 'world', data);
+  lastWorldData = data;
   orderClockOffset=Number.isFinite(data.serverNow)?data.serverNow*1000-Date.now():0;
   $('world-view').textContent = '';
   const recipes = new Map((data.recipes || []).map(recipe => [recipe.productId, recipe]));
@@ -1987,7 +2191,7 @@ function renderWorld(data) {
   clear(fbox);
   if (data.factories?.length) {
     const factories = [...data.factories].sort((a, b) => a.buildingId.localeCompare(b.buildingId, 'zh-CN', { numeric: true }));
-    fbox.appendChild(factoryProductionSection(factories, expanded, recipes, data.accelerators));
+    fbox.appendChild(factoryProductionSection(factories, expanded, recipes, data.accelerators, data.autoProduce));
   }
   if (data.farms?.length) {
     const plots = [...data.farms].sort((a, b) => a.plot.localeCompare(b.plot, 'zh-CN', { numeric: true }));
@@ -2031,16 +2235,26 @@ function renderWorld(data) {
     (button || $('tab-manual')).focus({ preventScroll: true });
   }
   const obox = clear($('world-orders'));
-  if (data.orderOfTheDay || data.orders.length) obox.appendChild(residentOrderProgress(data.orderOfTheDay));
-  if (data.orders.length) {
-    const ordersTable = table(['订单', '居民', '需求', '挂机交付', '手动操作'], data.orders.map((o) => [
-      '#' + o.index,
-      { cell: o.workerIcon, text: (o.workerName || '未知居民') + (o.isSpecial ? '（特殊）' : '') },
-      o.requirements.length && o.decision?.status !== 'refreshing' ? planMaterialList(o.requirements, recipes, 'resident-order-products-' + o.index) : '—',
-      orderState(o, data),
-      residentOrderActions(o),
-    ]), 'sea-records');
+  renderOrderProgress(data.orderProgress);
+  if (data.orders?.length) {
+    const headers = ['订单', '居民', '需求', { label: '经验', num: true }, { label: '金币', num: true }, '挂机交付', '手动操作'];
+    const ordersTable = table(headers, data.orders.map((o) => {
+      const refreshing = o.refreshPending || o.refreshTime || o.decision?.status === 'refreshing';
+      const rewardCell = value => ({ num: true, text: !refreshing && Number.isFinite(value) ? fmt(value) : '—' });
+      return [
+        '#' + o.index,
+        { cell: o.workerIcon, text: (o.workerName || '未知居民') + (o.isSpecial ? '（特殊）' : '') },
+        o.requirements.length && !refreshing ? planMaterialList(o.requirements, recipes, 'resident-order-products-' + o.index) : '—',
+        rewardCell(o.rewardExp),
+        rewardCell(o.rewardGold),
+        orderState(o, data),
+        residentOrderActions(o),
+      ];
+    }), 'sea-records');
     obox.appendChild(ordersTable);
+  } else {
+    obox.appendChild(el('p', 'resident-order-empty', Array.isArray(data.orders)
+      ? '当前没有待处理的居民订单。' : '居民订单列表尚未同步。'));
   }
   renderInventory(data.stock);
 }
@@ -2058,7 +2272,7 @@ function refreshManualWorld(force = false) {
     resetInventory();
     worldVersion++;
     worldRead = null;
-    for (const id of ['world-factories', 'world-orders', 'world-stock']) clear($(id));
+    for (const id of ['world-factories', 'world-orders', 'world-stock', 'resident-order-progress']) clear($(id));
     if (!available) $('world-view').textContent = account ? '账号已断开连接' : '请先选择账号';
   }
   if (!available || worldRead?.account === account) return;
@@ -2180,11 +2394,11 @@ async function useAccountCard(id) {
   return true;
 }
 
-async function toggleAccountCardLoop(id) {
+async function toggleAccountCardLoop(id, exclusive = false) {
   const account = accounts.find(row => row.id === id);
   if (!account || hostingActions.has(id)) return;
   const status = id === current ? snapshot : account.status ?? {};
-  const stop = !!(status.looping || status.reconnecting);
+  const stop = !exclusive && !!(status.looping || status.reconnecting);
   if (status.loopStopping || (!stop && id === current && loopAccount !== id)) return;
   stateActions.setFlag('hosting', id, true);
   accountStatusRevision++;
@@ -2197,7 +2411,7 @@ async function toggleAccountCardLoop(id) {
     }
     if (!accounts.some(row => row.id === id)) return;
     const data = await call((stop ? '/api/loop/stop' : '/api/accounts/pause') + '?account=' + encodeURIComponent(id), {
-      method: 'POST', body: JSON.stringify(stop ? { confirm: true } : { confirm: true, paused: false, start: true }),
+      method: 'POST', body: JSON.stringify(stop ? { confirm: true } : { confirm: true, paused: false, start: true, ...(exclusive ? { exclusive: true } : {}) }),
     });
     if (id === current) loopVersion++;
     setAccountStatus(id, stop ? data.status : data);
@@ -2222,6 +2436,10 @@ function createAccountCard(id) {
   const action = name => card.querySelector('[data-account-action="' + name + '"]');
   action('select').onclick = async () => {
     if (await useAccountCard(id)) card.querySelector('[data-account-field="title"]').focus();
+  };
+  action('exclusive').onclick = () => {
+    card.querySelector('details').open = false;
+    return toggleAccountCardLoop(id, true);
   };
   action('loop').onclick = () => toggleAccountCardLoop(id);
   action('worlds').onclick = () => openWorldManager(card);
@@ -2351,9 +2569,12 @@ function renderAccountCard(card, account) {
   loop.textContent = status.loopStopping ? '暂停中…' : hostingActions.has(account.id) ? '处理中…' : running ? '暂停挂机' : '开始挂机';
   loop.title = running ? '停止此账号自动循环，保留游戏连接和手动操作' : '按此账号已保存的任务持续挂机，直到手动暂停';
   if (account.hasSiblingRoles && status.paused && !loop.disabled) {
-    loop.textContent = '切换并托管';
-    loop.title = '先暂停同一账号的其他角色，再按本角色的配置开始托管';
+    loop.textContent = '同时托管此角色';
+    loop.title = '按本角色的配置开始挂机，其他区服继续运行';
   }
+  const exclusive = card.querySelector('[data-account-action="exclusive"]');
+  exclusive.hidden = !account.hasSiblingRoles;
+  exclusive.disabled = loop.disabled;
   renderAccountResources(card, view, status);
 }
 
@@ -2417,6 +2638,20 @@ async function renderWorlds(context) {
   const data = await call('/api/worlds?account=' + encodeURIComponent(context.id));
   if (!worldManagerOpen(context)) return;
   const box = clear($('worlds'));
+  const selected = new Set();
+  const save = smallButton('添加所选角色');
+  save.disabled = true;
+  save.onclick = () => runWorldAction(context, '正在添加角色…', async () => {
+    const worldIds = [...selected];
+    if (!worldIds.length) return;
+    await call('/api/worlds/save-role?account=' + encodeURIComponent(context.id), {
+      method: 'POST', body: JSON.stringify({ confirm: true, worldIds }),
+    });
+    await loadAccounts(false);
+    if (worldManagerOpen(context)) await renderWorlds(context);
+    return '已添加 ' + worldIds.length + ' 个角色';
+  });
+  let available = false;
   for (const world of data.recentWorlds) {
     const role = world.role || {};
     const row = el('div', 'acct');
@@ -2428,23 +2663,25 @@ async function renderWorlds(context) {
     enter.onclick = () => enterWorld(context, world.worldId);
     top.appendChild(enter);
     if (role.id) {
-      const save = smallButton(world.saved ? '已添加' : '添加角色');
-      save.disabled = world.saved;
-      save.onclick = () => runWorldAction(context, '正在添加角色…', async () => {
-        await call('/api/worlds/save-role?account=' + encodeURIComponent(context.id), {
-          method: 'POST', body: JSON.stringify({ confirm: true, worldId: world.worldId }),
-        });
-        if (worldManagerOpen(context)) {
-          save.textContent = '已添加';
-          save.disabled = true;
-        }
-        await loadAccounts(false);
-      });
-      top.appendChild(save);
+      if (world.saved) top.appendChild(el('span', 'dim', '已添加'));
+      else {
+        available = true;
+        const label = el('label', 'bar');
+        const input = el('input');
+        input.type = 'checkbox';
+        input.onchange = () => {
+          if (input.checked) selected.add(world.worldId);
+          else selected.delete(world.worldId);
+          save.disabled = !selected.size;
+        };
+        label.append(input, el('span', null, '选择 ' + (role.nickname || world.worldName)));
+        top.appendChild(label);
+      }
     }
     row.appendChild(top);
     box.appendChild(row);
   }
+  if (available) box.appendChild(save);
   if (!data.recentWorlds.length) box.appendChild(el('div', 'dim', '这个账号下没有区服'));
   else box.appendChild(el('div', 'dim', '共 ' + data.recentWorlds.length + ' 个区服，分组 ' + data.latestGroupId));
 }
@@ -2483,6 +2720,72 @@ let captureFlowVersion = 0;
 let captureActionBusy = false;
 let captureConfirmation = false;
 
+async function readCaptureChoices(owner) {
+  if (!owner || captureOwner !== owner || captureActionBusy) return;
+  captureActionBusy = true;
+  renderCapture(captureView);
+  try {
+    const result = await call('/api/capture/roles', { method: 'POST', body: JSON.stringify({ confirm: true, id: owner.previewId }) });
+    owner.choices = result.choices || [];
+    owner.roleError = result.roleError;
+    owner.selection.receive(owner.previewId, owner.choices, true);
+  } catch (error) { owner.roleError = error.message; }
+  finally {
+    captureActionBusy = false;
+    if (captureOwner === owner) renderCapture(captureView);
+  }
+}
+
+function renderCaptureRoles(box, owner) {
+  const choices = owner.choices || [];
+  const list = el('fieldset', 'phone-roles');
+  list.appendChild(el('legend', null, '选择要保存的角色（可多选）'));
+  const save = smallButton('保存所选角色');
+  save.disabled = captureActionBusy || !owner.selection.selected(choices).length || !!owner.roleError;
+  for (const choice of choices) {
+    const row = el('label', 'phone-role');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.disabled = captureActionBusy;
+    input.checked = owner.selection.has(choice);
+    input.onchange = () => {
+      owner.selection.set(choice, input.checked);
+      save.disabled = !owner.selection.selected(choices).length || !!owner.roleError;
+    };
+    row.append(input, el('span', null, selectedRoleNames([choice]) + (choice.worldId !== choice.roleWorldId ? '（原 ' + choice.worldName + '）' : '')));
+    list.appendChild(row);
+  }
+  if (choices.length) box.appendChild(list);
+  if (owner.roleError || (!choices.length && !captureActionBusy)) {
+    box.appendChild(el('p', 'dim', owner.roleError || '暂无可选择的角色'));
+    const retry = smallButton('重新读取角色');
+    retry.disabled = captureActionBusy;
+    retry.onclick = () => readCaptureChoices(owner);
+    box.appendChild(retry);
+  }
+  save.onclick = async () => {
+    const roles = owner.selection.selected(choices);
+    if (!roles.length || captureActionBusy || owner !== captureOwner) return;
+    captureActionBusy = true;
+    renderCapture(captureView);
+    try {
+      owner.saveError = '';
+      if (!await configMayChangeAccount(roles[0].profileId || roles[0].accountId)) return;
+      const data = await call('/api/capture/save-roles', { method: 'POST', body: JSON.stringify({
+        confirm: true, id: owner.previewId, ...roleSavePayload(roles),
+      }) });
+      owner.saved = true;
+      showSavedRoleAccounts(data);
+      accountDetailsOwner = null;
+      selectLoadedAccount(data.account.id);
+      renderAccounts();
+      await loadAccounts(false);
+    } catch (error) { owner.saveError = error.message; }
+    finally { captureActionBusy = false; renderCapture(captureView); }
+  };
+  if (choices.length) box.appendChild(save);
+}
+
 function renderCapture(state) {
   captureView = state;
   const hint = $('cap-hint');
@@ -2499,8 +2802,10 @@ function renderCapture(state) {
   $('cap-recover').hidden = !recovery?.pending;
   $('cap-recover').disabled = captureActionBusy || state.running || !recovery?.recoverable;
   const ownResult = captureOwner?.startedAt && captureOwner.startedAt === state.startedAt;
-  const phase = cleanupPending || state.error ? 'error' : state.running ? state.phase : ownResult && state.accountId ? 'saved' : 'entry';
-  const messages = { starting: '正在准备登录采集…', ca: '请完成 Windows 证书安装提示。', listening: '正在准备本机登录通道…', proxy: '正在准备本机登录通道…', waiting: '采集已就绪，请在电脑客户端中重新打开游戏。', captured: '已读取账号，正在完成验证和清理…', stopping: '正在恢复本机代理和证书设置…', saved: '账号已添加。可关闭此窗口，在账号卡片中查看角色和运行状态。', entry: '' };
+  const phase = cleanupPending || state.error ? 'error' : state.running ? state.phase
+    : ownResult && (state.accountId || captureOwner.saved) ? 'saved'
+      : ownResult && state.rolePreviewId ? 'selecting' : 'entry';
+  const messages = { starting: '正在准备登录采集…', ca: '请完成 Windows 证书安装提示。', listening: '正在准备本机登录通道…', proxy: '正在准备本机登录通道…', waiting: '采集已就绪，请在电脑客户端中重新打开游戏。', captured: '已读取账号，正在完成验证和清理…', stopping: '正在恢复本机代理和证书设置…', selecting: '勾选要添加的区服角色，一次保存。', saved: '账号已添加，可在各角色卡片配置并启动挂机。', entry: '' };
   hint.textContent = state.error ? cleanupPending ? '采集清理未完成，请点击「停止读取」重试。' : state.failureHint || '本次读取失败，请重新开始或查看运行日志。' : messages[phase] || '';
   hint.className = state.error ? 'bad' : 'warn';
   if (otherChannelRunning) {
@@ -2516,7 +2821,13 @@ function renderCapture(state) {
     ? '电脑抖音账号添加尚未完成，请点击「添加账号」并选择「电脑抖音采集」继续处理。'
     : '微信账号添加尚未完成，请点击「添加账号」并选择对应渠道继续处理。';
 
-  if (!state.running && !cleanupPending && phase !== 'saved') {
+  if (phase === 'selecting') {
+    captureOwner.previewId = state.rolePreviewId;
+    captureOwner.selection ??= createRoleSelection();
+    renderCaptureRoles(box, captureOwner);
+  }
+  if (ownResult && captureOwner.saveError) hint.textContent = captureOwner.saveError;
+  if (!state.running && !cleanupPending && phase === 'entry') {
     const clientName = accountAddChannel() === 'douyin' ? '抖音' : '微信';
     const steps = el('ol', 'steps');
     for (const text of ['先登录电脑版' + clientName + '。', '点击「开始读取」可再次查看并确认本次采集。', '等页面显示「采集已就绪」后，再按提示操作。']) {
@@ -2530,7 +2841,7 @@ function renderCapture(state) {
     const lines = [
       '先登录电脑版' + (state.platform === 'douyin' ? '抖音' : '微信') + '，再从该客户端打开《疯狂水世界》',
       '如果游戏已经打开，请完全退出后重新进入，让它重新发送登录请求',
-      '捕获后保存凭证，并尝试读取角色验证登录；验证失败会显示在日志中',
+      '读取登录信息后选择已有区服角色，点击「保存所选角色」完成添加',
       '完成、失败或等待超时后会自动恢复代理，只移除本次新安装的证书',
     ];
     for (const text of lines) steps.appendChild(el('li', null, text));
@@ -2566,6 +2877,7 @@ async function pollCapture() {
     if (!state.running && capturePoll) {
       clearInterval(capturePoll);
       capturePoll = null;
+      if (captureOwner?.previewId && !captureOwner.saved) await readCaptureChoices(captureOwner);
       await loadAccounts(false);
       renderAccounts();
     }
@@ -2632,7 +2944,7 @@ async function beginCapture(platform) {
     $('cap-hint').className = 'warn';
     $('cap-hint').textContent = '正在准备采集。若 Windows 弹出证书窗口，请核对是安装还是删除，以及证书名称。';
     try {
-      const next = await call('/api/capture/start', { method: 'POST', body: JSON.stringify({ confirm: true, platform }) });
+      const next = await call('/api/capture/start', { method: 'POST', body: JSON.stringify({ confirm: true, platform, selectRoles: true }) });
       captureOwner.startedAt = next.startedAt;
       renderCapture(next);
       if (capturePoll) clearInterval(capturePoll);
@@ -2686,6 +2998,9 @@ async function resetAccountAddCapture() {
         : state.platform === captureOwner.platform && state.startedAt !== captureOwner.previousStartedAt;
       captureActionBusy = false;
       if (ownRun && (state.running || state.phase === 'error')) await stopAccountCapture();
+      else if (ownRun && state.rolePreviewId && !captureOwner.saved) {
+        await call('/api/capture/cancel-roles', { method: 'POST', body: JSON.stringify({ confirm: true, id: state.rolePreviewId }) });
+      }
     }
     captureOwner = null;
     clear($('cap-box'));
@@ -2698,6 +3013,8 @@ async function resetAccountAddCapture() {
 }
 
 // ---- APP 账号登录 ---------------------------------------------------------
+${roleSelectionScript}
+
 ${phoneLoginScript}
 
 // ---- 支付宝扫码登录 --------------------------------------------------------
@@ -2794,7 +3111,7 @@ new ResizeObserver(() => {
 async function boot() {
   // 显式链接优先，否则恢复当前历史记录的页面；配置分组由 configApplyHash 恢复。
   const previousView = history.state?.consoleView;
-  const savedView = ['chat', 'items'].includes(previousView?.tab)
+  const savedView = ['chat', 'items', 'season-preview'].includes(previousView?.tab)
     ? { tab: 'resources', resource: previousView.tab } : previousView;
   const initialTab = location.hash.startsWith('#config-group-') ? 'settings'
     : location.hash === '#pirate-first-kill' ? 'stages' : location.hash === '#journal' ? 'overview'
@@ -2803,7 +3120,7 @@ async function boot() {
   try {
     // 恢复账号页时先显示保存的角色资料，由该页按连接状态决定是否读取资源。
     await loadAccounts(true, initialTab !== 'account'
-      && !(initialTab === 'resources' && ['shops', 'chat', 'items'].includes(savedView?.resource)));
+      && !(initialTab === 'resources' && ['shops', 'season-preview', 'chat', 'items'].includes(savedView?.resource)));
   } catch (error) {
     reportError(error);
     return;

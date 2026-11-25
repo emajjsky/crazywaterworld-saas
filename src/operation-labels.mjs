@@ -1,5 +1,7 @@
 // Operation names shared by the server journal and the browser's network errors.
 export const operationLabels = {
+  '/api/season/rank': '读取赛季排名', '/api/season/mail': '预览邮件物品',
+  '/api/season/guild': '读取所在联盟赛季排名',
   '/api/shops': '读取商店商品',
   '/api/shops/purchase': '购买商店商品',
   '/api/shops/game-refresh': '刷新折扣商店',
@@ -39,6 +41,7 @@ export const operationLabels = {
   '/api/lineups/apply': '应用推荐阵容',
   '/api/lineup-presets': '读取保存的阵容',
   '/api/lineup-editor': '读取布阵信息',
+  '/api/settings/stationed-pets': '读取值守海兽',
   '/api/lineup-presets/save': '保存阵容预设',
   '/api/lineup-presets/capture': '保存当前游戏阵容',
   '/api/lineup-presets/delete': '删除阵容预设',

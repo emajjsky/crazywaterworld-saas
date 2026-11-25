@@ -17,9 +17,11 @@ import {readGuildTech,upgradeGuildTech} from './guild-tech.mjs';
 import {resourceFieldRows,resourceFieldTotals} from './resource-fields.mjs';
 import { readResourceFieldsOverview, previewResourceField, runResourceFieldShortcut, previewResourceFieldPlan, previewResourceFieldGiveUp, runResourceFieldGiveUp } from './resource-field-automation.mjs';
 import {activityRankCatalog,readActivityRanking} from './activity-rankings.mjs';
+import { readSeasonRanking, readSeasonMail, readSeasonGuildRank } from './season-preview.mjs';
 import {readActivityStatistics} from './activity-statistics.mjs';
 import { merchantActivity, readMerchantStatus, readMerchantOverview, readMerchantJournal, merchantJournalSummary } from './merchant-activity.mjs';
 import { saveMerchantIntel } from './merchant-intel.mjs';
+import { merchantPresets, merchantPresetOptions } from './merchant-presets.mjs';
 import { watchMerchant } from './merchant-monitor.mjs';
 import { giftCodeStatus, giftCodeSummary, startGiftCodes, startGiftCodeBatch } from './gift-codes.mjs';
 import { publicGiftCodes } from './gift-code-library.mjs';
@@ -51,7 +53,7 @@ import { readAllianceRadar } from './alliance-radar.mjs';
 import { previewRadarSweep } from './radar-sweep.mjs';
 import { planRadarPreview, pendingPetrol } from './dispatch-preview.mjs';
 import { inspectHunt } from './pirates.mjs';
-import { pirateAutoDay, selectPirateAdvance, runSinglePirateHunt } from './pirate-advance.mjs';
+import { pirateAutoDay, pirateTimeoutTypes, selectPirateAdvance, runSinglePirateHunt } from './pirate-advance.mjs';
 import { fleetRecordReason, dispatchReservationReason, fleetDispatchView, dispatchLabels, bridgeFleetReservations } from './fleet-availability.mjs';
 import { watchFreeRewardClock } from './extra-free-rewards.mjs';
 import { createPirateAdvanceTask } from './pirate-advance.mjs';
@@ -71,7 +73,8 @@ import { readHeroEquipment, equipHeroEmptySlots, enhanceHeroEquipment, uidText }
 import { readEquipmentCrafting, startEquipmentCraft, collectEquipmentCraft } from './equipment-crafting.mjs';
 import { readLineups, applyLineup, editorLineupRecommendations } from './lineups.mjs';
 import { moveLeagueTeam, readManualLeagueOrder, recoverLeagueOrder } from './league-order.mjs';
-import { getLineupCatalog, normalizeFormation, readLineupEditor, validateLineupSettings } from './saved-lineups.mjs';
+import { describePets, getLineupCatalog, normalizeFormation, readLineupEditor, validateLineupSettings } from './saved-lineups.mjs';
+import { readPetLevelRoster } from './pet-leveling.mjs';
 import { readLineupRuntime, recoverLineup } from './lineup-runtime.mjs';
 import { createLineupExecutor, lineupRole, selectedSavedLineup } from './lineup-execution.mjs';
 import { lineupArt } from './lineup-art.mjs';
@@ -87,6 +90,7 @@ import { iconThumb } from './art-thumbs.mjs';
 import { listWorlds, enterWorld, describeRole } from './worlds.mjs';
 import { collectState, summarize, formatState, ENTRY_QUERIES } from './game.mjs';
 import { claimRewards } from './claim-rewards.mjs';
+import { readAfkUpgrade } from './afk-upgrade.mjs';
 import { newbieView } from './collections.mjs';
 import { normalize } from './worlds.mjs';
 import { pirateTracker, pirateHuntOptions, startPirateHunt } from './pirates.mjs';
@@ -97,8 +101,9 @@ import { readHeroGrowthPlan, heroStepLabel, runHeroPlan, formatHeroPlan } from '
 import { appointments } from './appointments.mjs';
 import { surveyDailies, runDailies, formatSurvey, canClaimDailyReward } from './dailies.mjs';
 import { dailySingleState, addDailyOptions, runDailySingle } from './daily-single.mjs';
-import { surveyTasks, runTasks, formatTaskPlan, selectTaskSettings } from './tasks.mjs';
-import { makeTypeResolver, displayBuilding, weekFactoryInfo, surveyWorld, inventoryStockRows, factoryIncomingStock, manualFactoryProducts, startManualFactoryProduction, nativeFactoryControl, toggleNativeFactory, planWorld, runWorldRound, speedUpProduction, SPEED_UP_ITEM, manualResidentOrderDecision, submitResidentOrder, rerollResidentOrder, watchResidentRefreshes, formatWorldPlan, formatFieldReport, loadMapAsset } from './world.mjs';
+import { surveyTasks, runTasks, formatTaskPlan, selectTaskSettings, nextOrderTier } from './tasks.mjs';
+import { makeTypeResolver, displayBuilding, weekFactoryInfo, surveyWorld, inventoryStockRows, factoryIncomingStock, manualFactoryProducts, autoFactoryProducts, startManualFactoryProduction, nativeFactoryControl, toggleNativeFactory, planWorld, runWorldRound, speedUpProduction, SPEED_UP_ITEM, manualResidentOrderDecision, submitResidentOrder, rerollResidentOrder, watchResidentRefreshes, formatWorldPlan, formatFieldReport, loadMapAsset } from './world.mjs';
+import { autoProduceView, runFactoryAutoProduce } from './factory-auto.mjs';
 import { runLoop, formatLoopRound, formatLoopStep } from './loop.mjs';
 import { foldBusinessEntry, createOperationJournal } from './business-journal.mjs';
 import { upgradeChanges } from './building-upgrade-log.mjs';
@@ -111,6 +116,7 @@ import { automationTasks, retiredAutomationTasks, migratedAutomationTasks, defau
 import { rewardSchedule } from './reward-schedule.mjs';
 import { beijingDay, loadAutomationSettings, loadRecoverableAutomationSettings, settingsFile, defaultSettings, saveAutomationSettings, validateSettings, settingsCatalog, settingsFromNative, settingsFromLegacyNative, nativeTaskValues, applyNativeTask, hasExtraWork, createUsageLedger, exportAutomationSettings, importAutomationSettings, SettingsError, settingsUiRules } from './automation-settings.mjs';
 import { listedPlayerNames, knownListPlayerIds, rememberPlayerNames, prunePlayerNames, readWorldListPlayers } from './player-name-history.mjs';
+import { playerPowerText } from './opponent-power.mjs';
 import { budgetPreview, exactAutomationId, createActionGuard, nativePreferenceEnabled, needsCargoDemand, AutomationSkip } from './automation-policy.mjs';
 import { guardRuntimeActions, validateRuntimeSettings } from './settings-runtime.mjs';
 import { assertResourcesReady, resourceReadiness } from './resource-store.mjs';
@@ -121,25 +127,27 @@ import { readEquipmentForge, releaseStaleEquipmentForge, forgeEnabled } from './
 import { previewEquipmentForge } from './equipment-forge-preview.mjs';
 import { reconcileManualForge } from './manual-forge-sync.mjs';
 import { readAntiqueUpgrade, planAntiqueUpgrade, antiqueEnabled } from './antique-upgrade.mjs';
+import { readMuseumPreview } from './museum-preview.mjs';
 import { watchBasePushes, surveyBaseAutomation, planBaseAutomation, baseDemands, previewNativeAutomation } from './base-automation.mjs';
 import { reconcileManualProduction } from './manual-production-sync.mjs';
 import { configuredMaterialRecipes, readProductionSnapshot } from './production-snapshot.mjs';
 import { materialTreeRecipes, planProduction } from './production-planning.mjs';
 import { forecastProductionDay } from './production-day.mjs';
 import { factoryInsertions } from './factory-insert-store.mjs';
+import { productionDemandChanged } from './factory-replanning.mjs';
 import { advanceFactoryInsertion, prepareFactoryInsertion } from './factory-insertion.mjs';
 import { createProductionTiming, watchProductionTimings } from './production-timing.mjs';
 import { captureManualProductionMaterialState, refreshOrderMaterialSpends } from './order-reservations.mjs';
 import { createStageTask } from './stages.mjs';
 import { createChallengeRun } from './challenge-automation.mjs';
 import { runAction } from './actions.mjs';
-import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR } from './accounts.mjs';
+import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR } from './accounts.mjs';
 import { ACCOUNT_BACKUP_MAX_BYTES, exportAccountBackup, previewAccountImport, importAccountBackup } from './account-backup.mjs';
 import { startCapture, stopCapture, captureState, inspectCaptureRecovery, recoverCapture, DEFAULT_PROXY_PORT } from './capture.mjs';
 import { createPhoneLogin, loadDeviceProfile, saveDeviceProfile, DEVICE_PROFILE_PATH } from './phone-login.mjs';
 import { createAlipayLogin } from './alipay-login.mjs';
 import { createWechatLogin } from './wechat-login.mjs';
-import { iconIndex, atlasFile, itemIcon, resourceIcon, materialIcon, heroIcon, heroCard, buildingIcon, workerIcon } from './art.mjs';
+import { iconIndex, atlasFile, itemIcon, resourceIcon, materialIcon, heroIcon, heroCard, buildingIcon, residentOrderIcon } from './art.mjs';
 
 const LOG_LIMIT = 400;
 const STREAM_BUFFER_LIMIT = 1024 * 1024;
@@ -203,6 +211,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   const traceLog = createTraceLog(TRACE_PATH, { maxBytes: TRACE_MAX_BYTES });
   const protocolDiagnostics = createProtocolDiagnostics(path.join(DATA_DIR, 'protocol-errors'));
   const globalLog = [];
+  let allLogsCleared = null;
   const streams = new Set();
   const sessions = new Map();
   const hostingChanges = new Map();
@@ -214,6 +223,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   // 密码只用于当次请求；待保存凭证和待选账号只放在内存，十分钟后清理。
   const pendingPhoneLogins = new Map();
   const phonePreviewClients = new Set();
+  let captureRoleDraft = null;
+  function clearCaptureRoleDraft() {
+    if (!captureRoleDraft) return;
+    captureRoleDraft.controller.abort();
+    clearTimeout(captureRoleDraft.timer);
+    captureRoleDraft = null;
+  }
   const smsSendAt = new Map();
   const smsPending = new Set();
   let phoneLoginBusy = false;
@@ -304,19 +320,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     return pending;
   }
 
-  async function saveAlipayRole(pending, choice) {
-    // 排队期间扫码可能被取消、过期或刷新，落盘前重新检查本次选择。
-    if (requireAlipayRoles(pending.id) !== pending || pending.reading || !pending.entry.choices.includes(choice)) {
-      throw new Error('角色列表已变化，请重新选择角色');
-    }
+  async function saveAlipayRoles(pending, selections) {
+    const validateSelection = () => {
+      if (requireAlipayRoles(pending.id) !== pending || pending.reading
+        || selections.some(({ choice }) => !pending.entry.choices.includes(choice))) {
+        throw new Error('角色列表已变化或扫码已结束，请重新扫码');
+      }
+    };
+    validateSelection();
     pending.entry.credential = alipayLogin.takeCredential(pending.id);
-    const result = await saveSelectedRole(pending.entry, choice, { sourceLabel: '支付宝扫码', stopExisting: true,
-      validateSelection() {
-        if (requireAlipayRoles(pending.id) !== pending || pending.reading || !pending.entry.choices.includes(choice)) {
-          throw new Error('角色列表已变化或扫码已结束，请重新扫码');
-        }
-      },
-    });
+    const result = await saveSelectedRoles(selections, { sourceLabel: '支付宝扫码', stopExisting: true, validateSelection });
     pending.entry.credential = null;
     pending.entry.choices = [];
     cancelledAlipayLoginId = pending.id;
@@ -390,19 +403,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     return pending;
   }
 
-  async function saveWechatRole(pending, choice) {
-    // 排队期间扫码可能被取消、过期或刷新，落盘前重新检查本次选择。
-    if (requireWechatRoles(pending.id) !== pending || pending.reading || !pending.entry.choices.includes(choice)) {
-      throw new Error('角色列表已变化，请重新选择角色');
-    }
+  async function saveWechatRoles(pending, selections) {
+    const validateSelection = () => {
+      if (requireWechatRoles(pending.id) !== pending || pending.reading
+        || selections.some(({ choice }) => !pending.entry.choices.includes(choice))) {
+        throw new Error('角色列表已变化或扫码已结束，请重新扫码');
+      }
+    };
+    validateSelection();
     pending.entry.credential = wechatLogin.takeCredential(pending.id);
-    const result = await saveSelectedRole(pending.entry, choice, { sourceLabel: '微信扫码', stopExisting: true,
-      validateSelection() {
-        if (requireWechatRoles(pending.id) !== pending || pending.reading || !pending.entry.choices.includes(choice)) {
-          throw new Error('角色列表已变化或扫码已结束，请重新扫码');
-        }
-      },
-    });
+    const result = await saveSelectedRoles(selections, { sourceLabel: '微信扫码', stopExisting: true, validateSelection });
     pending.entry.credential = null;
     pending.entry.choices = [];
     cancelledWechatLoginId = pending.id;
@@ -418,7 +428,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (closing) throw new Error('控制台已关闭');
     signal?.throwIfAborted();
     const profiles = loginProfiles(loadStore(), credential);
-    const session = profiles.map(profile => sessions.get(profile.id)).find(s => s && !s.paused);
+    const candidates = profiles.map(profile => sessions.get(profile.id)).filter(s => s && !s.paused);
+    const session = candidates.find(s => s.client?.connected) ?? candidates.find(s => s.connecting);
     if (session?.connecting) {
       await session.connecting.catch(() => {});
       return readPhoneWorlds(credential, { signal });
@@ -475,7 +486,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   // 旧采集记录的 worldId=0 表示最近登录。添加其他角色前，先绑定旧记录的真实入口。
   function pinLegacyWorld(store, entry) {
-    const legacy = loginProfiles(store, entry.credential).find(profile => !Number(profile.login.worldId));
+    const legacy = loginProfiles(store, entry.credential).find(profile => !toNumber(profile.login.worldId));
     if (!legacy) return;
     const choices = entry.choices;
     const seen = legacy.lastSeen;
@@ -492,10 +503,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   function roleChoices(entry, store) {
     pinLegacyWorld(store, entry);
     const idOfAccount = accountId(entry.credential);
+    const hasProfiles = loginProfiles(store, entry.credential).length > 0;
     return entry.choices.map(choice => {
       const existing = matchingProfile(store, entry.credential, choice.worldId);
       return {
         id: choice.id, accountId: idOfAccount, userName: entry.userName,
+        profileId: existing?.id ?? (hasProfiles
+          ? worldProfileId({ ...entry.credential, login: { ...entry.credential.login, worldId: choice.worldId } }) : idOfAccount),
         nickname: choice.role.nickname || '未命名角色', level: choice.role.level ?? null, power: choice.role.power ?? null,
         worldId: choice.worldId, worldName: choice.worldName,
         roleWorldId: choice.role.worldId || choice.worldId, roleWorldName: choice.role.worldName || choice.worldName,
@@ -524,7 +538,22 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       linkedAccountCount: pending.linkedAccountCount, expiresAt: pending.createdAt + PHONE_PENDING_MS };
   }
 
-  async function saveSelectedRole(entry, choice, { sourceLabel = 'APP 登录', stopExisting = false, validateSelection = () => {} } = {}) {
+  function selectedLoginRoles(payload, entries) {
+    const available = entries.filter(entry => !entry.roleError).flatMap(entry => entry.choices.map(choice => ({ entry, choice })));
+    const ids = payload.choiceIds !== undefined ? payload.choiceIds : (payload.choiceId ? [payload.choiceId] : available.length === 1 ? [available[0].choice.id] : []);
+    if (payload.worldId !== undefined || (payload.choiceIds !== undefined && payload.choiceId !== undefined)
+      || !Array.isArray(ids) || !ids.length || ids.length > available.length || new Set(ids).size !== ids.length) {
+      throw new Error('请选择列表中的区服和角色后再保存');
+    }
+    const byId = new Map(available.map(item => [item.choice.id, item]));
+    return ids.map(id => {
+      const item = byId.get(id);
+      if (!item) throw new Error('请选择列表中的区服和角色后再保存');
+      return item;
+    });
+  }
+
+  async function prepareSelectedRole(entry, choice, { sourceLabel, stopExisting, validateSelection, interrupted }) {
     const session = selectedSession(entry, choice);
     if (session?.connectionDrain) await session.connectionDrain;
     if (closing) throw new Error('控制台已关闭');
@@ -537,6 +566,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       : toNumber(session?.player?.worldId) === roleWorldId
         && toNumber(session?.player?.bornWorldId || previous?.login?.worldId) === choice.worldId;
     if (session && (stopExisting || !sameRole || session.loginBlocked || session.loginRecoveryJob)) {
+      if (session.loop.running) interrupted.add(session);
       const reason = stopExisting ? `${sourceLabel}已重新登录，正在更新连接`
         : sameRole ? '账号凭证已更新，正在恢复连接' : '已选择其他角色，停止旧角色任务';
       requireProductionSync(session);
@@ -548,39 +578,61 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       for (const task of session.trials.values()) task.stop(reason);
       await closeSessionConnection(session, { includeWorld: true });
     }
-    if (closing) throw new Error('控制台已关闭');
-    validateSelection();
-    const store = loadStore();
+  }
+
+  function storeSelectedRole(store, { entry, choice }) {
     pinLegacyWorld(store, entry);
     const existing = matchingProfile(store, entry.credential, choice.worldId);
     const credential = { ...entry.credential, login: { ...entry.credential.login, worldId: choice.worldId },
-      loginFrameHex: Number(entry.credential.login.worldId) === choice.worldId ? entry.credential.loginFrameHex : null };
+      loginFrameHex: toNumber(entry.credential.login.worldId) === choice.worldId ? entry.credential.loginFrameHex : null };
     const fallbackLabel = ['alipay', 'wechat', 'douyin'].includes(entry.credential.source) ? '未命名角色' : entry.userName;
     const label = existing?.label && existing.label !== existing.lastSeen?.nickname ? existing.label : choice.role.nickname || fallbackLabel;
     const { account, created } = upsertAccount(store, credential, { label });
-    account.roleId = selectedRoleId;
+    account.roleId = uidText(choice.role.id);
     account.automation = { ...account.automation, autoStart: autoStartEnabled(account), loginBlocked: false, loginRecovery: null };
-    rememberSeen(account, { ...choice.role, nickname: choice.role.nickname || '未命名角色', worldId: roleWorldId });
-    setActive(store, account.id);
-    saveStore(store);
-    rememberLogAccounts(store.accounts);
-    emit(null, 'info', `${sourceLabel}${created ? '已新增' : '已更新'}账号 ${describeAccount(account).title}，已选择 ${choice.worldName} ${choice.role.nickname || '未命名角色'}`);
-    const savedSession = sessionFor(account.id);
-    savedSession.loginBlocked = false;
-    savedSession.loginRecovery = null;
-    void startAutomaticLoop(savedSession);
-    return {
-      ok: true,
-      account: { ...describeAccount(account, { active: true, hasSiblingRoles: loginProfiles(store, account).length > 1 }), status: accountStatus(savedSession) },
-      selectedRole: { nickname: choice.role.nickname || '未命名角色', worldId: choice.worldId, worldName: choice.worldName,
-        roleWorldId, roleWorldName: choice.role.worldName || choice.worldName },
-    };
+    rememberSeen(account, { ...choice.role, nickname: choice.role.nickname || '未命名角色', worldId: choice.role.worldId || choice.worldId });
+    return { account, choice, created };
   }
 
-  async function savePhoneRole(pending, entry, choice) {
-    const result = await saveSelectedRole(entry, choice);
-    pendingPhoneLogins.delete(pending.id);
-    return result;
+  async function saveSelectedRoles(selections, { sourceLabel = 'APP 登录', stopExisting = false, validateSelection }) {
+    // Lock existing role queues in a stable order. Check expiry again immediately before the single store write.
+    const queues = [...new Set(selections.map(({ entry, choice }) => selectedSession(entry, choice)))]
+      .filter(session => session && !session.paused).sort((a, b) => a.id.localeCompare(b.id));
+    const interrupted = new Set();
+    async function save() {
+      for (const { entry, choice } of selections) {
+        await prepareSelectedRole(entry, choice, { sourceLabel, stopExisting, validateSelection, interrupted });
+      }
+      if (closing) throw new Error('控制台已关闭');
+      validateSelection();
+      const store = loadStore();
+      const saved = selections.map(selection => storeSelectedRole(store, selection));
+      setActive(store, saved[0].account.id);
+      saveStore(store);
+      rememberLogAccounts(store.accounts);
+      const results = saved.map(({ account, choice, created }) => {
+        const session = sessionFor(account.id);
+        session.loginBlocked = false;
+        session.loginRecovery = null;
+        void startAutomaticLoop(session);
+        emit(null, 'info', sourceLabel + (created ? '已新增' : '已更新') + '角色 ' + describeAccount(account).title);
+        return {
+          account: { ...describeAccount(account, { active: account.id === store.activeId, hasSiblingRoles: loginProfiles(store, account).length > 1 }), status: accountStatus(session) },
+          selectedRole: { nickname: choice.role.nickname || '未命名角色', worldId: choice.worldId, worldName: choice.worldName,
+            roleWorldId: choice.role.worldId || choice.worldId, roleWorldName: choice.role.worldName || choice.worldName },
+        };
+      });
+      return { ok: true, ...results[0], accounts: results.map(row => row.account), selectedRoles: results.map(row => row.selectedRole) };
+    }
+    const lock = index => index === queues.length ? save() : enqueue(queues[index], () => lock(index + 1));
+    try {
+      return await lock(0);
+    } catch (error) {
+      // A cancelled preview can expire while existing connections drain.
+      // Resume only roles that still have a saved intent to run.
+      for (const session of interrupted) void startAutomaticLoop(session);
+      throw error;
+    }
   }
   let logId = 0;
   const logAccountLabels = new Map();
@@ -610,6 +662,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function terminal(entry) {
     try { if (onLog) Promise.resolve(onLog(entry)).catch(() => {}); } catch { /* Logging is an observer. */ }
+  }
+  function sendLogClear(stream, cleared) {
+    return writeStream(stream, `event: logs-cleared\ndata: ${JSON.stringify(cleared)}\n\n`);
   }
   function flushBatch(session) {
     if (!session?.batchOutput) return;
@@ -675,6 +730,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     session.waitingJobs++;
     const run = async () => {
       session.waitingJobs--;
+      if (session.priorityWork?.length) {
+        const priority = session.priorityWork.shift();
+        await priority();
+      }
       if (closing || session.connectionDrain || session.paused || generation !== session.generation) throw new Error('账号已暂停，已取消排队操作');
       if (recoverFormation && !session.lineupJob && session.client?.connected && session.player
         && readLineupRuntime(session.id).pending) {
@@ -688,6 +747,24 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const clear = () => { if (session.queueTail === job) session.queueTail = null; };
     job.then(clear, clear);
     return job;
+  }
+
+  // 用户手动操作优先于自动挂机队列：在当前和下一个队列边界执行，
+  // 不再排到所有已排队的自动任务后面。
+  function enqueuePriority(session, work) {
+    const generation = session.generation;
+    return new Promise((resolve, reject) => {
+      session.priorityWork ??= [];
+      session.priorityWork.push(async () => {
+        try {
+          resolve(await work({ generation }));
+        } catch (error) {
+          reject(error);
+        }
+      });
+      // 始终放一个队列边界任务；若前面已有任务，会先执行优先操作。
+      enqueue(session, async () => {}, undefined, { recoverFormation: false }).catch(() => {});
+    });
   }
 
   function newSession(id) {
@@ -753,8 +830,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       progressionJobs: new Map(),
       log: [],
       upgradeRevision: 0,
-      logClearBefore: 0,
-      logClearAt: 0,
+      logsCleared: null,
       dailySingle: dailySingleState(),
       shops: createShopState(),
       loop: {
@@ -968,6 +1044,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     finally { if (session.lineupJob === job) session.lineupJob = null; }
   }
 
+  function manualChallengeSchedule(session, autoProgress) {
+    const resultWasUnknown = autoProgress?.resultUnknown;
+    return work => enqueue(session, () => {
+      if (!resultWasUnknown && autoProgress?.resultUnknown) throw new Error('刚才的挂机战果未确认，请核对进度后再开始挑战');
+      return work();
+    });
+  }
+
   function sessionLineupExecutor(session, client, presetId) {
     const generation = session.generation;
     const execute = createLineupExecutor(client, {
@@ -1101,6 +1185,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         merchant: current.settings.merchant,
         schedule: Object.fromEntries(merchantTaskKeys.map(key => [key, current.settings.schedule[key]])),
       },
+      presets: merchantPresetOptions(current.settings),
       rules: { numbers: Object.fromEntries(Object.entries(current.rules.numbers).filter(([key]) => key.startsWith('merchant.'))) },
       revision: current.revision,
       baseRevision: current.baseRevision,
@@ -1184,10 +1269,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
     instance.on('list-player-profiles', rows => noteNames(rows));
     instance.on('message', ({name,body}) => {
+      if (session.client === instance && (productionDemandChanged(name,body)
+        || name === 'SCUpdateWaterBuilding' && body?.building?.some(b => b.factory || b.farm))) {
+        session.productionRevision = (session.productionRevision ?? 0) + 1;
+      }
       if (name === 'GuildMemberResponse' || name === 'BlackListResponse' || name === 'WorldInfoResponse' || name === 'SCFleet') {
         const members = name === 'GuildMemberResponse' ? (body.titleList ?? []).flatMap(group => group.members ?? []) :
           name === 'BlackListResponse' ? body.list ?? [] : (body.fleets ?? []).map(fleet => fleet.owner).filter(Boolean);
-        noteNames(members.map(member => ({ id: exactAutomationId(member.playerId), name: member.nickname })), name !== 'GuildMemberResponse');
+        noteNames(members.map(member => ({ id: exactAutomationId(member.playerId), name: member.nickname, power: playerPowerText(member) })), name !== 'GuildMemberResponse');
       }
       if (session.client===instance && ['MyFleetsResponse','SCMyFleetUpdate'].includes(name)) {
         observeOwnedFleets(session,body?.fleets,{complete:name==='MyFleetsResponse'});
@@ -1210,21 +1299,25 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const current=()=>session.client===instance && instance.connected && session.player && !session.paused && !session.productionSyncRequired;
     let servicingInserts = false;
     const insertTimer = setInterval(async () => {
-      if (servicingInserts || !current() || closing) return;
+      if (servicingInserts || !current() || closing || !session.loop.running) return;
       const player = session.player, generation = session.generation;
-      const enabled = () => current() && !closing && session.player === player && session.generation === generation;
+      const running = () => current() && !closing && session.player === player && session.generation === generation
+        && session.loop.running && !session.loop.controller?.signal.aborted;
       servicingInserts = true;
       try {
-        const ids = Object.keys(factoryInsertions(player));
-        if (ids.length) await enqueue(session, async () => {
-          for (const id of ids) {
-            if (!enabled()) return;
+        const entries = Object.entries(factoryInsertions(player));
+        if (entries.length) await enqueue(session, async () => {
+          for (const [id, entry] of entries) {
+            if (!running()) return;
+            const task = entry.jobs[0]?.crop ? 'farm' : 'startProduce';
+            const enabled = () => running() && session.loop.tasks[task] && nativePreferenceEnabled(session.preferences, task);
+            if (!enabled()) continue;
             const message = await advanceFactoryInsertion(instance, protocolFor(instance),
               { player, enabled, config:loadConfigSafe(), settings:session.preferences }, id);
             if (message) emit(session,'warn',message,{ worldUpdated:true });
           }
         }, '执行排产插单');
-      } catch (error) { if (enabled()) emit(session,'warn','排产插单待核对：' + error.message); }
+      } catch (error) { if (running()) emit(session,'warn','排产插单待核对：' + error.message); }
       finally { servicingInserts = false; }
     }, 10000);
     insertTimer.unref?.();
@@ -1301,7 +1394,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (name === 'SCPlayerExpUpdate' && session.client === instance && session.player && body.level > 0) {
         if (session.player.level !== body.level) {
           for (const key of ['adShop', 'afkAd', 'adSpeedUpProduce', 'adSpeedUpBuilding', 'adSpeedUpMuseum', 'weekPass', 'trialSweep', 'dailyRewards', 'chests',
-            'museumCollect', 'museumExplore', 'petCollect', 'petBreed', 'worldOnline', 'tradeTasks', 'seasonTasks',
+            'museumCollect', 'museumExplore', 'petCollect', 'petBreed', 'worldOnlineRewards', 'tradeTasks', 'seasonTasks',
             'museumRevenue', 'museumAchievements', 'heroGrowth', 'stageAuto', 'treasureLoot', 'comicDrama', 'tournamentDailyGift']) rewardSchedule(instance).clearTask(key);
         }
         session.player.level = body.level;
@@ -1834,6 +1927,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function accountStatus(session) {
     return {
+      productionRevision: session.productionRevision ?? 0,
       paused: session.paused,
       syncingProduction: Boolean(session.syncingProduction),
       loginBlocked: session.loginBlocked,
@@ -1864,7 +1958,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       return { source: latest.kind, packageVersion: latest.packageVersion, modifiedAt: new Date(latest.mtimeMs).toISOString(),
         automaticDownload: false, refreshOnConnect: true,
         pendingConnections: active.filter(session => getProtocolSource(protocolFor(session.client))?.signature !== latest.signature).length,
-        message: '协议来自本机游戏包；新连接自动读取更新后的协议，已有连接保留原快照' };
+        message: '新连接自动读取当前游戏协议，已有连接保留原快照' };
     } catch (error) { return { automaticDownload: false, refreshOnConnect: true, error: error.message }; }
   }
 
@@ -1948,6 +2042,33 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     return { ...survey, text: formatTaskPlan(survey) };
   }
 
+  function orderProgressView(config, survey, player, configuredCap) {
+    const order = survey.orderOfTheDay;
+    if (!order) return null;
+    const tier = nextOrderTier(config, { ...order, player, now: survey.serverNow });
+    const baseMax = Number(config?.tables?.OrderParamCfg?.data
+      ?.find(row => row.paramName === '订单每日上限')?.paramValue ?? 0);
+    const cap = survey.residentOrderLimit;
+    const setting = configuredCap > 0 ? configuredCap : null;
+    const useSetting = setting !== null && (cap === null || setting < cap);
+    const total = useSetting ? setting : cap;
+    const orderNum = Number(order.orderNum ?? 0);
+    return {
+      orderNum,
+      rewardedNum: Number(order.rewardedNum ?? 0),
+      tier: tier.tier,
+      reqNums: tier.reqNums,
+      claimable: tier.claimable,
+      baseMax,
+      bonus: cap === null ? null : cap - baseMax,
+      cap,
+      configuredCap: setting,
+      total,
+      totalKind: useSetting ? 'configuredCap' : 'dailyCap',
+      percent: total > 0 ? Math.min(100, Math.round(orderNum / total * 1000) / 10) : 0,
+    };
+  }
+
   async function world(session, account, allowAccelerators = false) {
     const instance = await ensureConnected(session, account);
     const config = loadConfigSafe();
@@ -1962,11 +2083,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     plan.actions = plan.actions.filter(step => allowAccelerators || !(step.costs ?? []).some(cost => cost.id === '加速器' && cost.num > 0));
     // Manual preview and idle execution can use different toggles. The order
     // table describes what the account's idle loop can actually deliver.
-    const autoOrders = survey.orders.length ? planWorld(survey, {
+    const autoOrders = settings || !survey.orders.length ? plan.orderDecisions : planWorld(survey, {
       config, enabled: kind => session.loop.tasks[worldTaskKey(kind)] === true,
       allowReroll: session.loop.tasks.denyOrder, minOrderExp: null,
       settings, usage,
-    }).orderDecisions : [];
+    }).orderDecisions;
     let map = null, mapError;
     try {
       map = await loadMapAsset(Number(session.player?.scenarioId ?? 0), config?.resources ?? null);
@@ -2036,9 +2157,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           buildingId: b.buildingId, displayName: displayBuilding(config, b), type: b.type, typeName: typeNames.get(b.type), level: b.level,
           queue: jobs.length, queueKnown, jobs, plannedJobs,
           manualProducts: manualFactoryProducts(b, survey, config, incoming).map(product => ({ ...product, icon: materialIcon(product.productId) })),
+          autoProducts: autoFactoryProducts(b, survey, config).map(product => ({ ...product, icon: materialIcon(product.productId) })),
           capacity: Number.isSafeInteger(survey.factorySlots) && survey.factorySlots > 0 ? survey.factorySlots : null,
           auto: b.factory.autoProductId ? displayMaterial(config, b.factory.autoProductId) : null,
+          autoProductId: b.factory.autoProductId || null,
+          autoIcon: b.factory.autoProductId ? materialIcon(b.factory.autoProductId) : null,
           autoEnabled: autoControl.on, autoControl,
+          autoPending: !!b.factory.autoProductId && !autoControl.on,
           icon: buildingIcon(b.type),
         };
       }),
@@ -2046,9 +2171,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         orderNum: survey.orderOfTheDay.orderNum ?? 0,
         dailyLimit: survey.residentOrderLimit,
       },
+      orderProgress: orderProgressView(config, survey, session.player, settings?.resident.dailyCap),
+      autoProduce: autoProduceView(config, survey),
       orders: survey.orders.map((order) => ({
         ...order,
-        workerIcon: workerIcon(order.workerId),
+        workerIcon: residentOrderIcon(order.workerId),
         decision: autoOrders.find(row => row.index === order.index),
         manualRefresh:{allowed:!!order.orderKey&&!order.refreshTime&&!order.refreshPending&&order.requirements.length>0&&session.player?.level>=12,reason:order.refreshPending?'上次换单待确认':order.refreshTime?'等待新订单':session.player?.level<12?'角色12级开放':!order.orderKey?'订单身份待确认':!order.requirements.length?'订单需求未同步':''},
         manualDecision: manualResidentOrderDecision(survey, order, config),
@@ -2111,18 +2238,25 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   }
 
   // 抓到登录包就落库；顺手连一次把昵称/等级/区服回填，账号列表才看得到人话。
-  async function addCapturedAccount({ url, body, rawFrameHex }, platform) {
+  async function addCapturedAccount({ url, body, rawFrameHex }, platform, draft = null) {
     if (platform === 'douyin' && !['openId', 'token', 'sign', 'timestamp'].every(key => body?.eworldParams?.[key])) {
       throw new Error('抖音游戏登录报文缺少凭证字段');
     }
     const credential = { url, login: body, loginFrameHex: rawFrameHex, source: platform === 'douyin' ? 'douyin-mitm' : 'mitm', capturedAt: new Date().toISOString() };
+    if (draft) {
+      if (captureRoleDraft !== draft || closing) return;
+      draft.entry = { credential, userName: platform === 'douyin' ? '电脑抖音' : '电脑微信', choices: [] };
+      draft.timer = setTimeout(() => { if (captureRoleDraft === draft) clearCaptureRoleDraft(); }, PHONE_PENDING_MS);
+      draft.timer.unref?.();
+      return;
+    }
     let store = loadStore();
-    const unpinned = loginProfiles(store, credential).find(row => !Number(row.login.worldId));
-    if (Number(body.worldId) && unpinned?.lastSeen) {
+    const unpinned = loginProfiles(store, credential).find(row => !toNumber(row.login.worldId));
+    if (toNumber(body.worldId) && unpinned?.lastSeen) {
       const worlds = await readPhoneWorlds(credential);
       store = loadStore();
       pinLegacyWorld(store, { credential, choices: worlds.recentWorlds.filter(row => uidText(row.role?.id)), player: worlds.player });
-      if (store.accounts.some(row => row.id === unpinned.id && !Number(row.login.worldId))) {
+      if (store.accounts.some(row => row.id === unpinned.id && !toNumber(row.login.worldId))) {
         throw new Error('未能确认旧角色的登录区服，请打开对应卡片的区服管理，加载区服并核对角色');
       }
     }
@@ -2194,7 +2328,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         '/api/guild/mutual/stop', '/api/trials/stop'].includes(parsed.pathname)) assertSettingsReady(found.session);
       if (req.method === 'POST' && found.session.syncingProduction
         && !['/api/accounts/pause', '/api/disconnect', '/api/loop/stop', '/api/stages/stop', '/api/pirates/advance/stop',
-          '/api/guild/mutual/stop', '/api/loop/auto-start', '/api/loop/interval', '/api/settings', '/api/settings/validate', '/api/login-settings', '/api/week-order/settings', '/api/hero-raid/settings', '/api/merchant/settings', '/api/guild-ship/settings', '/api/activities/settings', '/api/appointments/settings', '/api/logs/clear',
+          '/api/guild/mutual/stop', '/api/loop/auto-start', '/api/loop/interval', '/api/settings', '/api/settings/validate', '/api/login-settings', '/api/week-order/settings', '/api/hero-raid/settings', '/api/merchant/settings', '/api/guild-ship/settings', '/api/activities/settings', '/api/season/merit-settings', '/api/appointments/settings', '/api/logs/clear',
           '/api/lineup-presets/save', '/api/lineup-presets/delete', '/api/lineup-presets/bind'].includes(parsed.pathname)) {
         throw new Error('正在自动同步手动操作后的生产状态，请等待同步完成后操作');
       }
@@ -2247,6 +2381,22 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           }); } catch { /* 读取失败保留上次已确认名单；从未同步时不展示虚构舰队。 */ }
         }
         json(settingsView(session));
+        return;
+      }
+      if (route === 'GET /api/season/merit-settings' || route === 'POST /api/season/merit-settings') {
+        if (!parsed.searchParams.get('account')) throw Error('请选择赛季预览账号');
+        const { session } = scoped_(parsed);
+        let current = settingsView(session);
+        if (req.method === 'POST') {
+          const payload = jsonBody();
+          needConfirm(payload);
+          if (payload.revision !== current.revision || !current.revision && payload.baseRevision !== current.baseRevision)
+            throw new SettingsError({ revision: '挂机配置已变化，请重新读取再保存' });
+          const next = { ...current.settings, seasonMerit: payload.seasonMerit };
+          adoptPreferences(session, saveAutomationSettings(session.id, next, { revision: current.revision }));
+          current = settingsView(session);
+        }
+        json({ ...current.settings.seasonMerit, revision: current.revision, baseRevision: current.baseRevision });
         return;
       }
       if (route === 'GET /api/activities/settings') {
@@ -2429,14 +2579,19 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           ...Object.keys(current.settings.merchant).map(key => 'merchant.' + key),
           ...merchantTaskKeys.map(key => 'schedule.' + key),
         ]);
-        if (!fields.has(payload.key)) throw new SettingsError({ settings: '请选择有效的海商王活动设置' });
+        const preset = payload.key === 'preset' && merchantPresets.find(row => row.id === payload.value);
+        if (!preset && !fields.has(payload.key)) throw new SettingsError({ settings: '请选择有效的海商王活动设置' });
         if (!Number.isSafeInteger(payload.revision) || payload.revision !== current.revision
           || !current.revision && payload.baseRevision !== current.baseRevision) {
           throw new SettingsError({ revision: '海商王活动设置已变化，请重新读取后再保存' });
         }
         const next = structuredClone(current.settings);
-        const [group, field] = payload.key.split('.');
-        next[group][field] = payload.value;
+        if (preset) {
+          for (const [group, values] of Object.entries(preset.settings)) Object.assign(next[group], values);
+        } else {
+          const [group, field] = payload.key.split('.');
+          next[group][field] = payload.value;
+        }
         adoptPreferences(session, saveAutomationSettings(session.id, next, { revision: current.revision }));
         if (session.client) {
           for (const key of merchantTaskKeys) rewardSchedule(session.client).clearTask(key);
@@ -2468,6 +2623,24 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         json(loginSettingsView(session));
         return;
       }
+      if (route === 'GET /api/settings/stationed-pets') {
+        const { session } = scoped_(parsed);
+        const { client, generation } = session;
+        const check = () => {
+          if (!client?.connected || session.client !== client || session.generation !== generation || session.paused)
+            throw Error('请先连接当前账号，再读取值守海兽');
+        };
+        check();
+        json(await readJob(session, async () => {
+          check();
+          const roster = await readPetLevelRoster(client);
+          check();
+          const stationed = [...roster.values()].filter(row => row.buildingId);
+          const pets = describePets(stationed.map(row => row.pet), loadConfigSafe());
+          return { pets: pets.map(({ uid, name }) => ({ value: uid, label: name + ' · ' + roster.get(uid).buildingId })) };
+        }, { recoverFormation: false }));
+        return;
+      }
       if (route === 'GET /api/settings/player-names') {
         const { session } = scoped_(parsed);
         const settings = effectiveSettings(session), history = listedPlayerNames(session.id, settings);
@@ -2486,7 +2659,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             }, { recoverFormation: false });
             if (!current()) break;
             if (typeof profile?.nickname !== 'string' || !profile.nickname.trim()) continue;
-            recordListNames(session, effectiveSettings(session), [{ id, name: profile.nickname }]);
+            recordListNames(session, effectiveSettings(session), [{ id, name: profile.nickname, power: playerPowerText(profile) }]);
             synced.push(id);
           } catch (error) { if (!error.prompt) break; }
         }
@@ -2502,15 +2675,26 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             throw new Error('角色连接已变化，请重新读取名单');
         };
         const world = parsed.searchParams.get('scope') === 'world';
-        const result = await readJob(session, () => {
+        const next = parsed.searchParams.get('rankPage');
+        const result = await readJob(session, async () => {
           check();
-          return world ? readWorldListPlayers(client, player, check) : readGuildMembers(client, loadConfigSafe(), player);
+          const cached = playerPickerLists.get(client);
+          const lists = cached?.player === player && cached.generation === generation ? cached : { player, generation };
+          if (next !== null) {
+            const page = Number(next), last = lists.world;
+            if (!world || !last || !Number.isSafeInteger(page) || page < 2 || String(page) !== next || page > last.rankPages || page > last.rankPage + 1)
+              throw Error('战力榜页码已变化，请刷新玩家名单');
+            if (page <= last.rankPage) return last;
+          }
+          const data = world
+            ? await readWorldListPlayers(client, player, check, protocolFor(client).RankType?.PLAYER_POWER, next !== null ? lists.world : undefined)
+            : await readGuildMembers(client, loadConfigSafe(), player);
+          check();
+          lists[world ? 'world' : 'guild'] = data;
+          playerPickerLists.set(client, lists);
+          return data;
         }, { recoverFormation: false });
         check();
-        const cached = playerPickerLists.get(client);
-        const lists = cached?.player === player ? cached : { player };
-        lists[world ? 'world' : 'guild'] = result.members;
-        playerPickerLists.set(client, lists);
         try { recordListNames(session, effectiveSettings(session), result.members, true); }
         catch (error) { emit(session, 'warn', '名单昵称记录失败：' + error.message); }
         json(result);
@@ -2581,7 +2765,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         adoptPreferences(session, entry);
         try {
           const lists = playerPickerLists.get(session.client);
-          if (lists && lists.player === session.player) recordListNames(session, entry.settings, [...(lists.guild ?? []), ...(lists.world ?? [])], true);
+          if (lists && lists.player === session.player && lists.generation === session.generation)
+            recordListNames(session, entry.settings, [...(lists.guild?.members ?? []), ...(lists.world?.members ?? [])], true);
           prunePlayerNames(session.id, entry.settings);
         }
         catch (error) { emit(session, 'warn', '配置已保存，名单昵称记录清理失败：' + error.message); }
@@ -2597,7 +2782,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (!config) throw new Error('缺少游戏配置表，暂时不能预览');
         const settings = validateSettings(payload.settings ?? settingsView(session).settings, { catalog: settingsCatalog(config) });
         const category = payload.category ?? 'base';
-        if (!['base', 'world', 'heroes', 'daily', 'arena', 'league', 'discountShop', 'runtime', 'cityWar', 'forge', 'antique', 'equipmentGrowth', 'activity', 'radar', 'pirateHunt', 'fleetDispatch','fleetSpeed','worldBoss','pirateSweep','alliance','guildShip','guildFort','silicon','heroRaid','resourceFields'].includes(category)) throw new Error('不支持的预览分类');
+        if (!['base', 'world', 'heroes', 'daily', 'arena', 'league', 'discountShop', 'runtime', 'cityWar', 'forge', 'antique', 'equipmentGrowth', 'activity', 'museum', 'radar', 'pirateHunt', 'fleetDispatch','fleetSpeed','worldBoss','pirateSweep','alliance','guildShip','guildFort','silicon','heroRaid','resourceFields'].includes(category)) throw new Error('不支持的预览分类');
 
         if (category === 'runtime') {
           json({ checkedAt: new Date().toISOString(), usage: usageFor(session).snapshot(), actions: [], counts: {}, viewOnly: true, scopeLabel: '运行安排（仅查看，不执行）',
@@ -2606,6 +2791,20 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
               '在对应配置页点击「只读预览」可查看该功能的检查结果。'] }); return;
         }
         if (!session.client?.connected || session.paused) throw new Error('请先连接当前账号，再读取真实游戏状态');
+        if (category === 'museum') {
+          const client = session.client, player = session.player;
+          const usage = usageFor(session).snapshot();
+          const generation = session.generation;
+          const check = () => {
+            if (generation !== session.generation || client !== session.client || player !== session.player || !client.connected || session.paused)
+              throw new Error('账号或连接已变化，请重新预览博物馆');
+          };
+          const { actions, notes, ...museum } = await readJob(session, () => readMuseumPreview(client, config, player, settings, usage, check), { recoverFormation: false });
+          check();
+          json({ checkedAt: new Date().toISOString(), usage, scopeLabel: '博物馆探宝', counts: { maps: museum.maps.length }, museum, notes,
+            actions: actions.map(step => ({ kind: step.kind, label: step.label, costs: (step.costs ?? []).map(c => ({ name: displayMaterial(config, c.id), num: c.num })) })) });
+          return;
+        }
         const result = await enqueue(session, async () => {
           const client = session.client;
           const usage = usageFor(session).snapshot();
@@ -2692,7 +2891,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             return {...output({actions:[],notes:['任务顺序：'+settings.fleetDispatch.priority.map(k=>dispatchLabels[k]).join(' → '),'意向仅表示配置允许；派遣前仍核对目标和费用，正在执行的任务不抢占。']},{fleets:table.length},'舰队调度'),viewOnly:true,dispatch:{fleets:table.map(f=>({name:f.buildingId,reason:[f.reason,...f.reserved.map(r=>'预留给'+r),'允许顺序：'+(f.intents.map(i=>i.label).join(' → ')||'无'),'当前目标：'+(f.targetGrid??'主城')].filter(Boolean).join('；')}))}};
           }
           if(category==='pirateSweep'){
-            const state=await readPirateSweeps(client,config,session.player,settings,usageFor(session).keyRecords()),notes=[];
+            const state=await readPirateSweeps(client,config,session.player,settings,usageFor(session)),notes=[];
             if(state.left!==null)notes.push('今日剩余 '+state.left+'/'+state.limit+' 次（三种海盗共用）');
             for(const row of state.allocations)notes.push(row.name+' · 挂机已用 '+row.used+' 次，'+(row.times===-1?'使用剩余次数':'每日设定 '+row.times+' 次'));
             if(state.reason)notes.push(state.reason);if(!settings.schedule.pirate)notes.push('每日免费扫荡已关闭');
@@ -2713,11 +2912,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           if (category === 'pirateHunt') {
             const snapshot=await inspectHunt(client,config,session.player),ledger=usageFor(session);
             for(const fleet of snapshot.view.fleets??[])fleet.reason ||= (!settings.pirateHunt.fleetIds.includes(fleet.buildingId)?'未选择此舰队':'')|| fleetRecordReason(ledger.keyRecords(),fleet.buildingId,exactAutomationId(session.player.worldId))||(previewCityReserved.includes(fleet.buildingId)?'城战时段预留':dispatchReservationReason(client,settings,'pirateHunt',fleet.buildingId,{ignoreOwners:['cityWar']}));
-            const checkpoint=session.loop.running?session.loop.challengeRun?.pirate:null;
-            const dailyRun=pirateAutoDay(ledger,session.player,checkpoint);
-            const halted=checkpoint?.scope===dailyRun.scope && checkpoint.state?.halted;
-            const reason=dailyRun.reason || (halted && checkpoint.state.reason) || (session.pirateAdvance.view().running && '手动首杀推进中，本轮跳过');
-            const autoState=checkpoint?.scope===dailyRun.scope ? checkpoint.state??{} : {};
+            const dailyRun=pirateAutoDay(ledger,session.player,session.loop.running?session.loop.challengeRun?.pirate:null);
+            const {checkpoint}=dailyRun;
+            const timedOut=pirateTimeoutTypes(ledger,exactAutomationId(session.player.worldId),dailyRun.day,Date.now()+(client.serverClockOffsetMs||0));
+            const autoState={...checkpoint.state,timedOutTypes:[...new Set([...(checkpoint.state?.timedOutTypes??[]),...timedOut])]};
+            const reason=dailyRun.reason || (checkpoint.state?.halted && checkpoint.state.reason)
+              || (session.pirateAdvance.view().running && '手动首杀推进中，本轮跳过')
+              || (checkpoint.active && !checkpoint.active.counted && !autoState.timedOutTypes.includes(checkpoint.active.type) && '等待核对上一场海盗首杀战果');
             const selection=reason?{reason}:selectPirateAdvance(snapshot,settings.pirateHunt,{pendingFuel:pendingPetrol(ledger),autoState});
             const plan={actions:selection.reason?[]:[{kind:'pirateFirst',label:selection.fleet.name+' → '+selection.target.name+' '+selection.target.level+'级',costs:[{id:'汽油',num:selection.cost}]}],notes:selection.reason?[selection.reason]:[]};
             return {...output(plan,{fleets:snapshot.view.fleets?.length??0,targets:snapshot.view.targets?.length??0},'海盗首杀'),dispatch:{fleets:snapshot.view.fleets,fuel:snapshot.view.fuel,pending:pendingPetrol(ledger)}};
@@ -2739,7 +2940,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             const online = await readWorldOnlineReward(client, config, session.player);
             if (!settings.schedule.worldOnlineRewards) plan.notes.push('城战在线奖励自动领取未开启');
             else if (online.ready && worldOnlineRewardKey(session.player, online)) {
-              if (ledger.hasKey(worldOnlineRewardKey(session.player, online))) plan.notes.push('本档在线奖励已发送，等待计数确认，不重复领取');
+              if (ledger.hasKey(worldOnlineRewardKey(session.player, online))) plan.notes.push('本档已有领取记录，挂机将核对服务器计数');
               else plan.actions.push({ kind: 'worldOnlineReward', label: `领取城战在线奖励第 ${online.stage} 档`, costs: [] });
             }
             if (online.reason) plan.notes.push('城战在线奖励：' + online.reason);
@@ -2798,7 +2999,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             const gearOnly = category === 'equipmentGrowth';
             const excluded = gearOnly
               ? { level: false, star: false, skill: false, skillAdvance: false, exclusiveLevel: false, exclusiveStar: false, showSkillReward: false }
-              : { equipment: false, badge: false };
+              : { equipment: false };
             const previewSettings = { ...settings, heroes: { ...settings.heroes, ...excluded } };
             const { plan, heroes, stock } = await readHeroGrowthPlan(client, config, session.player, previewSettings);
             const actions = plan.steps.map(step => ({ ...step, label: heroStepLabel(step), setting: 'heroes.' + step.kind }));
@@ -2843,9 +3044,17 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             }
             const checked = budgetPreview(actions, new Map([['RUBY', daily.ruby]]), settings, usage);
             const dailyNotes = daily.tasks.filter(entry => entry.reason).map(entry => entry.task.title + '：' + entry.reason);
-            return { ...output({ ...checked, notes: [...tasks.notes, ...trialNotes, ...dailyNotes, ...checked.notes,
+            const rewardNotes = [...tasks.notes];
+            if (settings.schedule.afkUpgrade) {
+              const upgrade = await readAfkUpgrade(client, config, session.player, usageFor(session));
+              if (upgrade.action) {
+                checked.actions.push(upgrade.action);
+                rewardNotes.push('挂机升级预览显示下一次升级。实际运行时会连续升级，直到定位芯片用完或达到主线允许的等级。');
+              } else rewardNotes.push('自动升级挂机等级：' + upgrade.reason);
+            }
+            return { ...output({ ...checked, notes: [...rewardNotes, ...trialNotes, ...dailyNotes, ...checked.notes,
               '此处预览日常任务与领奖。限时活动、挑战的开放状态可在对应页面查看。'] }, { dailyTasks: daily.tasks.length }, '日常与任务奖励'),
-              moduleNotes: { 'daily-actions': dailyNotes, 'daily-challenges': trialNotes, rewards: tasks.notes } };
+              moduleNotes: { 'daily-actions': dailyNotes, 'daily-challenges': trialNotes, rewards: rewardNotes } };
           }
           const survey = await surveyWorld(client, protocolFor(client), { config, player: session.player, includeCargo: settings.cargo.enabled || settings.factory.demandPriority.includes('cargo') });
           const extra = await surveyBaseAutomation(client, protocolFor(client), config, session.player, settings, survey, { ledger: usageFor(session), enabled: () => session.client === client && client.connected !== false });
@@ -2853,7 +3062,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           const worldPlan = planWorld(survey, { config, settings, usage, extraDemand: baseDemands(extra, config, settings),
             enabled: kind => flags[worldTaskKey(kind)] === true, allowSpeedUp: flags.speedUp, allowReroll: settings.resident.reroll, minOrderExp: settings.resident.minExp });
           const extraPlan = planBaseAutomation(extra, config, settings, usage);
-          const nativePlan = await previewNativeAutomation(client, config, session.player, settings, flags, survey, usage);
+          const nativePlan = await previewNativeAutomation(client, config, session.player, settings, flags, survey, usage, worldPlan.cargoLoadLimits);
           const plan = budgetPreview([...worldPlan.actions, ...extraPlan.actions, ...nativePlan.actions], survey.stock, settings, usage);
           const moduleNotes = { ...nativePlan.moduleNotes, building: worldPlan.upgradeReasons,
             factory: [...worldPlan.factoryReasons].map(([id, reason]) => id+'：'+reason),
@@ -2909,17 +3118,23 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
       if (route === 'POST /api/logs/clear') {
         needConfirm(jsonBody());
-        const { session } = scoped_(parsed);
-        const cleared = { account: session.id, before: logId, at: Date.now() };
-        session.log.length = 0;
-        session.operations.clear();
-        clearTimeout(session.batchOutput?.timer);
-        session.batchOutput = null;
-        session.upgradeInspection = null;
-        session.logClearBefore = cleared.before;
-        session.logClearAt = cleared.at;
+        const all = parsed.searchParams.get('scope') === 'all';
+        const selected = all ? null : scoped_(parsed).session;
+        const cleared = { ...(all ? { scope: 'all' } : { account: selected.id }), before: logId, at: Date.now() };
+        if (all) {
+          globalLog.length = 0;
+          allLogsCleared = cleared;
+        }
+        for (const session of all ? sessions.values() : [selected]) {
+          session.log.length = 0;
+          session.operations.clear();
+          clearTimeout(session.batchOutput?.timer);
+          session.batchOutput = null;
+          session.upgradeInspection = null;
+          session.logsCleared = all ? null : cleared;
+        }
         for (const stream of streams) {
-          if (stream.allAccounts || stream.account === session.id) writeStream(stream, `event: logs-cleared\ndata: ${JSON.stringify(cleared)}\n\n`);
+          if (all || stream.allAccounts || stream.account === cleared.account) sendLogClear(stream, cleared);
         }
         json(cleared);
         return;
@@ -2937,9 +3152,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         res.once('close', () => streams.delete(res));
         const logSession = sessions.get(res.account);
         const logSessions = res.allAccounts ? [...sessions.values()] : logSession ? [logSession] : [];
-        const since = Math.max(Number(req.headers['last-event-id'] ?? 0) || 0, res.allAccounts ? 0 : logSession?.logClearBefore ?? 0);
+        const since = Math.max(Number(req.headers['last-event-id'] ?? 0) || 0, res.allAccounts ? 0 : logSession?.logsCleared?.before ?? 0);
+        if (allLogsCleared && !sendLogClear(res, allLogsCleared)) return;
         for (const item of logSessions) {
-          if (item.logClearAt && !writeStream(res, `event: logs-cleared\ndata: ${JSON.stringify({ account: item.id, before: item.logClearBefore, at: item.logClearAt })}\n\n`)) return;
+          if (item.logsCleared && !sendLogClear(res, item.logsCleared)) return;
         }
         const entries = [...globalLog, ...logSessions.flatMap(item => item.log)]
           .sort((a, b) => a.id - b.id).slice(-LOG_LIMIT);
@@ -3102,15 +3318,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const pending = requireAlipayRoles(payload.id);
         if (pending.reading) throw new Error('正在读取区服和角色，请稍候');
         if (pending.entry.roleError) throw new Error('角色列表读取失败，请重试后再保存');
-        const choices = pending.entry.choices;
-        const choice = payload.choiceId ? choices.find(item => item.id === String(payload.choiceId))
-          : choices.length === 1 ? choices[0] : null;
-        if (!choice || payload.worldId !== undefined) throw new Error('请选择列表中的区服和角色后再保存');
+        const selections = selectedLoginRoles(payload, [pending.entry]);
         alipaySaving = true;
         try {
-          const session = selectedSession(pending.entry, choice);
-          const save = () => saveAlipayRole(pending, choice);
-          const result = session && !session.paused ? await enqueue(session, save) : await save();
+          const result = await saveAlipayRoles(pending, selections);
           // 凭证已落盘，临时浏览器清理失败也应返回已保存的账号。
           try { await alipayLogin.cancel(payload.id); } catch {}
           json(result);
@@ -3166,15 +3377,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const pending = requireWechatRoles(payload.id);
         if (pending.reading) throw new Error('正在读取区服和角色，请稍候');
         if (pending.entry.roleError) throw new Error('角色列表读取失败，请重试后再保存');
-        const choices = pending.entry.choices;
-        const choice = payload.choiceId ? choices.find(item => item.id === String(payload.choiceId))
-          : choices.length === 1 ? choices[0] : null;
-        if (!choice || payload.worldId !== undefined) throw new Error('请选择列表中的区服和角色后再保存');
+        const selections = selectedLoginRoles(payload, [pending.entry]);
         wechatSaving = true;
         try {
-          const session = selectedSession(pending.entry, choice);
-          const save = () => saveWechatRole(pending, choice);
-          const result = session && !session.paused ? await enqueue(session, save) : await save();
+          const result = await saveWechatRoles(pending, selections);
           // 凭证已落盘，临时授权会话清理失败也应返回已保存的账号。
           try { await wechatLogin.cancel(payload.id); } catch {}
           json(result);
@@ -3292,22 +3498,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const pending = pendingPhoneLogins.get(String(payload.id ?? ''));
         if (!pending) throw new Error('登录结果已过期，请重新登录');
         if (pending.busy) throw new Error('正在处理此登录结果，请稍候');
-        const available = pending.entries.flatMap(entry => entry.choices.map(choice => ({ entry, choice })));
-        const selected = payload.choiceId
-          ? available.find(item => item.choice.id === String(payload.choiceId))
-          : available.length === 1 ? available[0] : null;
-        if (!selected) throw new Error('请选择列表中的区服和角色后再保存');
+        const selections = selectedLoginRoles(payload, pending.entries);
         pending.busy = true;
         try {
-          const session = selectedSession(selected.entry, selected.choice);
-          const save = () => {
-            if (closing) throw new Error('控制台已关闭');
+          const result = await saveSelectedRoles(selections, { validateSelection() {
             if (pendingPhoneLogins.get(pending.id) !== pending || Date.now() - pending.createdAt >= PHONE_PENDING_MS) {
               throw new Error('登录结果已过期，请重新登录');
             }
-            return savePhoneRole(pending, selected.entry, selected.choice);
-          };
-          json(session && !session.paused ? await enqueue(session, save) : await save());
+          } });
+          pendingPhoneLogins.delete(pending.id);
+          json(result);
         } finally {
           pending.busy = false;
         }
@@ -3324,7 +3524,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (route === 'POST /api/accounts/pause') {
         const { account, session } = scoped_(parsed);
         const payload = jsonBody();
-        const { paused, start = false } = payload;
+        const { paused, start = false, exclusive = false } = payload;
+        if (typeof exclusive !== 'boolean' || (exclusive && !start)) throw new Error('切换托管需要开始目标角色');
         if (typeof paused !== 'boolean') throw new Error('请选择暂停或恢复');
         if (typeof start !== 'boolean' || (start && paused)) throw new Error('开始托管需要先恢复账号');
         if (start) needConfirm(payload);
@@ -3337,7 +3538,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const identity = accountId(account);
         const revision = session.hostingPauseRevision;
         const previous = hostingChanges.get(identity);
-        const change = (previous ?? Promise.resolve()).catch(() => {}).then(() => changeHosting(session, account, false, start, revision));
+        const change = (previous ?? Promise.resolve()).catch(() => {}).then(() => changeHosting(session, account, false, start, revision, exclusive));
         hostingChanges.set(identity, change);
         try { await change; }
         finally { if (hostingChanges.get(identity) === change) hostingChanges.delete(identity); }
@@ -3366,7 +3567,32 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
       // ---- 从电脑微信采集登录 ----
       if (route === 'GET /api/capture') {
-        json({ ...captureController.captureState(), qr: qrInfo() });
+        json({ ...captureController.captureState(), qr: qrInfo(), rolePreviewId: captureRoleDraft?.entry ? captureRoleDraft.id : null });
+        return;
+      }
+      if (['POST /api/capture/roles', 'POST /api/capture/save-roles', 'POST /api/capture/cancel-roles'].includes(route)) {
+        const payload = jsonBody();
+        needConfirm(payload);
+        const draft = captureRoleDraft;
+        if (!draft?.entry || draft.id !== payload.id) throw new Error('角色选择已过期，请重新读取账号');
+        if (route.endsWith('/cancel-roles')) { clearCaptureRoleDraft(); json({ ok: true }); return; }
+        if (draft.busy) throw new Error('正在处理所选角色，请稍候');
+        draft.busy = true;
+        try {
+          const validateSelection = () => {
+            if (closing || captureRoleDraft !== draft) throw new Error('角色选择已结束，请重新读取账号');
+          };
+          if (route.endsWith('/roles')) {
+            await readPhoneRoles(draft.entry, { signal: draft.controller.signal });
+            validateSelection();
+            json({ choices: roleChoices(draft.entry, loadStore()), roleError: draft.entry.roleError });
+          } else {
+            const selections = selectedLoginRoles(payload, [draft.entry]);
+            const result = await saveSelectedRoles(selections, { sourceLabel: draft.entry.userName, validateSelection });
+            clearCaptureRoleDraft();
+            json(result);
+          }
+        } finally { draft.busy = false; }
         return;
       }
       if (route === 'GET /api/capture/qrcode') {
@@ -3386,17 +3612,21 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const platform = payload.platform ?? 'wechat';
         if (!['wechat', 'douyin'].includes(platform)) throw new Error('未知的采集渠道');
         emit(null, 'info', `开始抓包：本地 CA 与系统代理（127.0.0.1:${DEFAULT_PROXY_PORT}）都是当前用户范围，抓到即自动还原`);
+        clearCaptureRoleDraft();
+        const draft = payload.selectRoles === true ? { id: randomUUID(), controller: new AbortController() } : null;
+        captureRoleDraft = draft;
         await captureController.startCapture({
           port: DEFAULT_PROXY_PORT,
           platform,
           onLog: (line) => emit(null, /失败|超时/.test(line) ? 'error' : 'info', line),
-          onLogin: record => addCapturedAccount(record, platform),
+          onLogin: record => addCapturedAccount(record, platform, draft),
         });
         json({ ...captureController.captureState(), qr: qrInfo() });
         return;
       }
       if (route === 'POST /api/capture/stop') {
         needConfirm(jsonBody());
+        clearCaptureRoleDraft();
         await captureController.stopCapture('用户点了停止');
         json({ ...captureController.captureState(), qr: qrInfo() });
         return;
@@ -3589,6 +3819,37 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           const value=await readActivityStatistics(client,loadConfigSafe(),session.player,usageFor(session),session.preferences);
           session.activityStatistics={client,at:Date.now(),value};return value;
         },{read:true});json(result);return;
+      }
+      if (['GET /api/season/rank', 'GET /api/season/mail', 'GET /api/season/guild'].includes(route)) {
+        if (!parsed.searchParams.get('account')) throw Error('请选择赛季预览账号');
+        const { session } = scoped_(parsed);
+        const { client, player, generation } = session;
+        const current = () => client?.connected && !session.paused && player && session.player === player
+          && session.client === client && session.generation === generation;
+        if (!current()) throw Error('请先连接当前账号，再读取赛季预览');
+        const verifyConnection = () => {
+          if (!current()) throw Error('账号连接已变化，请刷新赛季预览');
+        };
+        if (parsed.pathname === '/api/season/mail') {
+          // A long mailbox scan yields the read slot between pages.
+          const reader = { request: (...args) => readJob(session, async () => {
+            verifyConnection();
+            return client.request(...args);
+          }, { recoverFormation: false }) };
+          const mail = await readSeasonMail(client, player, loadConfigSafe({ allowStale: true }), reader);
+          verifyConnection();
+          json(mail);
+          return;
+        }
+        json(await readJob(session, async () => {
+          verifyConnection();
+          const result = route.endsWith('/rank')
+            ? await readSeasonRanking(client, player, parsed.searchParams.get('kind'))
+            : await readSeasonGuildRank(client, player);
+          verifyConnection();
+          return result;
+        }, { recoverFormation: false }));
+        return;
       }
       if(route==='GET /api/activity-ranks'||route==='GET /api/activity-ranks/view'){
         const {account,session}=scoped_(parsed);
@@ -4407,20 +4668,29 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             const config = loadConfigSafe();
             const timing = watchProductionTimings(client, loadConfigSafe);
             await refreshOrderMaterialSpends(client, player, { enabled, request: 'PetFeedRequest' });
+            const productionRevision = session.productionRevision ?? 0;
             const snapshot = await readProductionSnapshot(client, protocolFor(client), config, player, settings,
               { enabled, observedDurations: timing.snapshot() });
             if (!enabled()) throw new Error('账号或排产设置已变化，请重新计算');
             if (loadConfigSafe() !== config) throw new Error('游戏配置已更新，请重新计算');
             snapshot.timing.observedDurations = timing.snapshot();
             const pendingMaterials = captureManualProductionMaterialState(session.player).all;
-            return { snapshot, config, pendingMaterials, insertions:factoryInsertions(player) };
-          }).then(async ({ snapshot, config, pendingMaterials, insertions }) => {
+            return { snapshot, config, productionRevision, pendingMaterials, insertions:factoryInsertions(player) };
+          }).then(async ({ snapshot, config, productionRevision, pendingMaterials, insertions }) => {
             if (!enabled()) throw new Error('账号或排产设置已变化，请重新计算');
-            const result = planProduction(snapshot, config, settings, { pendingMaterials });
+            let result = planProduction(snapshot, config, settings, { pendingMaterials });
             const anchors = new Map();
-            result.forecast = await forecastProductionDay(snapshot, config, settings, result.orders, {
+            const forecast = await forecastProductionDay(snapshot, config, settings, result.orders, {
               anchors, insertions, pendingMaterials, checkCurrent() { if (!accountCurrent()) throw new Error('账号已变化，请重新计算'); },
             });
+            if (forecast.initialQueueChanges?.length) {
+              const removed = new Map(forecast.initialQueueChanges.map(({buildingId, indices}) => [buildingId, new Set(indices)]));
+              const factories = snapshot.factories.map(f => removed.has(f.id)
+                ? {...f, queue:f.queue.filter(job => !removed.get(f.id).has(job.index))} : f);
+              result = planProduction({...snapshot, factories}, config, settings, {pendingMaterials});
+            }
+            result.forecast = forecast;
+            result.productionRevision = productionRevision;
             if (result.strategy === 'nativeSimulation' && !result.forecast.partial) {
               const ready = new Map(result.forecast.completions.map(order => [order.id, order.at]));
               for (const order of result.orders) if (!order.reason) order.completionAt = ready.get(order.id) ?? null;
@@ -4428,7 +4698,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             if (!enabled() || loadConfigSafe() !== config) throw new Error('账号或排产配置已变化，请重新计算');
             if (!result.forecast.unavailable) {
               result.forecast.insertKey = randomUUID();
-              session.factoryInsertPlan = { anchors, forecast:result.forecast, config, enabled };
+              session.factoryInsertPlan = { anchors, forecast:result.forecast, config, timing:snapshot.timing, enabled };
             }
             return result;
           }).finally(() => { if (session.productionPlanRead === job) session.productionPlanRead = null; });
@@ -4445,7 +4715,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const enabled = () => quote && session.factoryInsertPlan === quote && quote.enabled()
           && quote.config === loadConfigSafe() && target.planKey === quote.forecast.insertKey;
         if (!enabled()) throw new Error('请重新生成当前账号的排产计划后插单');
-        const { client, player, generation } = session;
+        const { client, player } = session;
         const context = { config:quote.config, player, enabled, settings:session.preferences };
         const prepare = () => prepareFactoryInsertion(client, protocolFor(client), context, quote, target, submit);
         if (!submit) {
@@ -4459,15 +4729,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           session.factoryInsertPlan = null;
           session.productionPlanRead = null;
           session.worldRead = null;
-          context.enabled = () => session.client === client && client.connected && session.player === player
-            && session.generation === generation && !session.paused && !session.productionSyncRequired;
-          let warning;
-          try {
-            warning = await advanceFactoryInsertion(client, protocolFor(client), context, target.buildingId);
-          } catch (error) { warning = saved.label + '，等待核对游戏队列：' + error.message; }
-          const label = warning || saved.label;
-          emit(session, warning ? 'warn' : 'info', label, { worldUpdated:true });
-          return { ...saved, label, warning };
+          emit(session, 'info', saved.label, { worldUpdated:true });
+          return saved;
         }, '插入工厂排产');
         json(result);
         return;
@@ -4506,6 +4769,26 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         json(result);
         return;
       }
+      if (route === 'POST /api/world/factory-auto-produce') {
+        const payload = jsonBody();
+        needConfirm(payload);
+        const { session } = scoped_(parsed);
+        const { client, player, generation } = session;
+        const enabled = () => client?.connected && session.client === client && session.player === player
+          && session.generation === generation && !session.paused && !session.productionSyncRequired;
+        const work = async () => {
+          if (!enabled()) throw new Error('请先连接并同步当前账号，再操作自动生产');
+          return runFactoryAutoProduce(client, protocolFor(client), payload, {
+            player, enabled, config: loadConfigSafe(),
+          });
+        };
+        const result = payload.fast === true
+          ? await (session.fastAutoAction = (session.fastAutoAction ?? Promise.resolve()).then(work, work))
+          : await enqueuePriority(session, work).finally(() => { session.worldRead = null; });
+        if (payload.fast === true) session.worldRead = null;
+        json(result);
+        return;
+      }
       if (route === 'POST /api/world/order/submit' || route === 'POST /api/world/order/reroll') {
         const { session } = scoped_(parsed);
         const payload = jsonBody();
@@ -4515,7 +4798,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           throw new Error('订单信息不完整，请刷新居民订单');
         }
         const isReroll=route.endsWith('/reroll');
-        const key = route+':'+index + ':' + orderKey;
+        const acceptStockWarning = !isReroll && payload.acceptStockWarning === true;
+        const key = JSON.stringify([route, index, orderKey, acceptStockWarning]);
         let job = session.residentJobs.get(key);
         if (!job) {
           const client = session.client, generation = session.generation;
@@ -4523,7 +4807,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           job = enqueue(session, async () => {
             if (!enabled()) throw new Error('账号连接已变化，请刷新居民订单');
             const result = await (isReroll?rerollResidentOrder:submitResidentOrder)(client, protocolFor(client), { index, orderKey, enabled, ledger:usageFor(session),
-              config: loadConfigSafe(), player: session.player });
+              config: loadConfigSafe(), player: session.player, acceptStockWarning });
+            if (result.stockWarning) return { ok: false, ...result };
             emit(session, 'info', result.label, { worldUpdated: true });
             return { ok: true, ...result };
           }, (isReroll?'手动换单 #':'手动提交居民订单 #') + index).finally(() => session.residentJobs.delete(key));
@@ -4552,21 +4837,25 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           })) });
           return;
         }
-        const choice = choices.find(world => world.worldId === payload.worldId);
-        if (!choice) throw new Error('请选择该账号已有角色的登录区服');
-        const existing = matchingProfile(store, owner, choice.worldId);
-        if (existing && Number(existing.login.worldId)) {
-          saveStore(store);
-          json({ id: existing.id });
-          return;
+        const requested = payload.worldIds !== undefined ? payload.worldIds : [payload.worldId];
+        if (!Array.isArray(requested) || !requested.length || requested.length > choices.length
+          || (payload.worldIds !== undefined && payload.worldId !== undefined) || new Set(requested).size !== requested.length) {
+          throw new Error('请选择该账号已有角色的登录区服');
         }
-        const { account: saved } = upsertAccount(store, {
-          ...owner, login: { ...owner.login, worldId: choice.worldId }, loginFrameHex: null,
-        }, { label: choice.role.nickname, refreshCredentials: false });
-        saved.roleId = uidText(choice.role.id);
-        rememberSeen(saved, choice.role);
+        const ids = requested.map(worldId => {
+          const choice = choices.find(world => world.worldId === worldId);
+          if (!choice) throw new Error('请选择该账号已有角色的登录区服');
+          const existing = matchingProfile(store, owner, worldId);
+          if (existing && toNumber(existing.login.worldId)) return existing.id;
+          const { account: saved } = upsertAccount(store, {
+            ...owner, login: { ...owner.login, worldId }, loginFrameHex: null,
+          }, { label: choice.role.nickname, refreshCredentials: false });
+          saved.roleId = uidText(choice.role.id);
+          rememberSeen(saved, choice.role);
+          return saved.id;
+        });
         saveStore(store);
-        json({ id: saved.id });
+        json({ id: ids[0], ids });
         return;
       }
       // 进服自己开一条短连接，所以不会打扰控制台这边正在跑的会话。
@@ -4576,8 +4865,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const { account, session } = scoped_(parsed);
         if (!payload.worldId) throw new Error('要指定 worldId');
         if (session.paused) throw new Error('账号已暂停，请先恢复托管');
-        if (loginProfiles(loadStore(), account).length > 1 && Number(payload.worldId) !== Number(account.login.worldId)) {
-          throw new Error('该账号已按角色托管，请在目标角色卡片切换托管');
+        if (loginProfiles(loadStore(), account).length > 1 && Number(payload.worldId) !== toNumber(account.login.worldId)) {
+          throw new Error('该账号已按角色托管，请在目标角色卡片操作');
         }
         const client = new GameClient({ url: account.url, protocol: currentProtocol() });
         session.worldClient = client;
@@ -4672,12 +4961,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         let task = session.trials.get(payload.raidId);
         if (!task) { task = createTrialTask(payload.raidId); session.trials.set(payload.raidId, task); }
         const generation = session.generation;
-        const progression = settingsView(session).settings.progression;
-        if (session.loop.running && progression.enabled && progression.trials && progression.raidIds.includes(String(payload.raidId))) throw new Error('该试炼已随挂机推关，请先暂停挂机再手动开始');
+        const schedule = manualChallengeSchedule(session, session.loop.challengeRun?.trials[payload.raidId]);
         let lastReport = '';
         json(task.start(payload, async () => {
           const client = await ensureConnected(session, account);
-          return { client, player: session.player, config, schedule: work => enqueue(session, work),
+          return { client, player: session.player, config, schedule,
             executeBattle: sessionLineupExecutor(session, client, payload.lineupId ?? ''),
             enabled: () => !session.paused && session.generation === generation && session.client === client && client.connected };
         }, state => {
@@ -4861,7 +5149,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const settings = session.preferences;
         const usage = usageFor(session).snapshot();
         const extra = settings ? await surveyBaseAutomation(instance, protocolFor(instance), config, session.player, settings, survey, { ledger: usageFor(session), enabled: () => session.client === instance && instance.connected !== false }) : null;
-        const plan = planWorld(survey, { config, settings, usage, extraDemand: extra ? baseDemands(extra, config, settings) : [],
+        const plan = planWorld(survey, { config, settings, usage, trackRefills:true, extraDemand: extra ? baseDemands(extra, config, settings) : [],
           allowSpeedUp: allowAccelerators && (!settings || session.loop.tasks.speedUp), allowReroll: settings ? settings.resident.reroll : payload.reroll === true,
           ...(settings ? { enabled: kind => session.loop.tasks[worldTaskKey(kind)] === true, minOrderExp: settings.resident.minExp } : {}) });
         plan.actions = plan.actions.filter(step => allowAccelerators || !(step.costs ?? []).some(cost => cost.id === '加速器' && cost.num > 0));
@@ -4906,20 +5194,22 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const { session, account } = scoped_(parsed);
         if (session.paused) throw new Error('账号已暂停，请先恢复托管');
         selectedSavedLineup(settingsView(session).settings, { presetId: payload.lineupId ?? '' });
-        const progression = settingsView(session).settings.progression;
-        if (session.loop.running && progression.enabled && progression.mainline) throw new Error('主线已随挂机推关，请先暂停挂机再手动开始');
+        const schedule = manualChallengeSchedule(session, session.loop.challengeRun?.mainline);
         json(session.stages.start(payload, async () => {
           const client = await ensureConnected(session, account);
           const config = loadConfigSafe();
           let nextCheck = 0;
-          return { client, player: session.player, config, schedule: work => enqueue(session, work),
+          let checkedAfkHours;
+          return { client, player: session.player, config, schedule,
             executeBattle: sessionLineupExecutor(session, client, payload.lineupId ?? ''), async beforeBattle(signal) {
             const enabled = key => key === 'afk' && session.loop.tasks.afk && !session.loop.running && !signal.aborted;
-            if (!enabled('afk') || Date.now() < nextCheck) return;
+            const hours = session.preferences?.afk?.claimIntervalHours;
+            if (!enabled('afk') || (hours === checkedAfkHours && Date.now() < nextCheck)) return;
+            checkedAfkHours = hours;
             nextCheck = Date.now() + 60_000;
             await claimRewards(client, protocolFor(client), config, ({ label, ok, error }) =>
               emit(session, ok ? 'info' : 'error', ok ? label : label + '：' + error),
-              enabled, time => { nextCheck = time; });
+              enabled, time => { nextCheck = time; }, undefined, session.player, { getSettings: () => session.preferences });
           } };
         }, (error) => emit(session, 'error', `主线推关失败：${error.message}`)));
         return;
@@ -5074,7 +5364,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     emit(session, 'state', '账号已暂停，可以自行上号', { pauseChanged: true });
   }
 
-  async function changeHosting(session, account, paused, start, revision) {
+  async function changeHosting(session, account, paused, start, revision, exclusive = false) {
     if (session.connectionDrain) await session.connectionDrain;
     const checkTarget = () => {
       if (closing || sessions.get(session.id) !== session || !loadStore().accounts.some(row => row.id === account.id)) {
@@ -5090,7 +5380,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (!session.paused && loginRecoveryActive(session) && (!start || session.loop.running)) return;
     const siblings = loginProfiles(loadStore(), account).filter(row => row.id !== account.id);
     if (start && siblings.length && !session.loop.running) validateLoopStart(session);
-    for (const sibling of siblings) {
+    for (const sibling of exclusive ? siblings : []) {
       if (revision !== session.hostingPauseRevision) return;
       const old = sessionFor(sibling.id);
       if (!old.paused) await pauseHosting(old);
@@ -5563,6 +5853,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       for (const client of phonePreviewClients) client.stop();
       phonePreviewClients.clear();
       pendingPhoneLogins.clear();
+      clearCaptureRoleDraft();
       await resources?.stop();
       for (const stream of streams) stream.destroy();
       streams.clear();

@@ -57,9 +57,15 @@ function fixture() {
       $('modal').open = true;
     };
     let current = env.current, snapshot = env.snapshot;
+    const document = {hidden:false};
     ${script}
     env.reset = resetProductionPlan;
     env.enter = refreshProductionPlan;
+    env.pollChanges = () => {
+      stateActions.setView({page:'manual'});
+      nextProductionRefresh = 0;
+      return refreshChangedProductionPlan();
+    };
     env.time = productionPlanTime;
     env.duration = productionPlanDuration;
     env.render = renderProductionPlan;
@@ -106,6 +112,31 @@ await test('断开、暂停、无账号和主动断开状态均不发送读取',
     await env.click();
     assert.deepEqual(env.calls, []);
   }
+});
+
+await test('正在查看的排产表随库存版本更新，重复推送合并，编辑插单时延后刷新', async () => {
+  const env = fixture();
+  env.snapshot.productionRevision = 1;
+  await env.enter();
+  await env.pollChanges();
+  assert.equal(env.calls.length,1);
+  env.snapshot.productionRevision = 3;
+  env.node('modal').open = true;
+  await env.pollChanges();
+  assert.equal(env.calls.length,1);
+  env.node('modal').open = false;
+  const pending = deferred();
+  env.respond = () => pending.promise;
+  const refreshing = env.pollChanges();
+  env.snapshot.productionRevision++;
+  await env.pollChanges();
+  assert.equal(env.calls.length,2);
+  pending.resolve({productionRevision:3});
+  await refreshing;
+  env.respond = async () => ({productionRevision:4});
+  await env.pollChanges();
+  await env.pollChanges();
+  assert.equal(env.calls.length,3);
 });
 
 await test('等待期间按钮禁用，失败后恢复点击并显示错误状态', async () => {
@@ -207,7 +238,7 @@ await test('插单立即弹窗，读取期间可关闭，旧请求不会覆盖�
   env.respond = () => first.promise;
   const older = insert.onclick();
   assert(dialog.open && ok.disabled);
-  assert.match(body.textContent, /正在核对库存/);
+  assert.match(body.textContent, /正在读取配方/);
   dialog.open = false;
   env.respond = () => second.promise;
   const newer = insert.onclick();
@@ -228,7 +259,7 @@ await test('插单立即弹窗，读取期间可关闭，旧请求不会覆盖�
   first.reject(new Error('已关闭弹窗的请求失败'));
   await older;
   assert(!ok.disabled);
-  assert.doesNotMatch(body.textContent, /失败|正在核对库存/);
+  assert.doesNotMatch(body.textContent, /失败|正在读取配方/);
   env.respond = async () => { throw new Error('库存未同步'); };
   await insert.onclick();
   assert.match(body.textContent, /库存未同步/);
@@ -236,22 +267,35 @@ await test('插单立即弹窗，读取期间可关闭，旧请求不会覆盖�
   assert.deepEqual(env.calls, Array(3).fill('/api/world/production-insert-options'));
 });
 
-await test('插单成功和队列异常都刷新清单，顶栏不显示操作提示', async () => {
+await test('满仓插单后刷新可见剩余 340 件，撤回后清除记录', async () => {
   const env = fixture();
+  const factory = { id:'a', name:'水厂', runs:[] };
   const plan = { forecast: { startAt:1000, endAt:87400, insertKey:'plan', completions:[],
-    factories:[{ id:'a', name:'水厂', runs:[] }] } };
+    factories:[factory] } };
   env.render(plan);
   for (const warning of [undefined, '工厂队列已变化，插单已撤回']) {
     env.respond = async route => {
       if (route.endsWith('-options')) return { products:[{ id:'淡水', name:'淡水', max:null }], count:1 };
-      if (route.endsWith('-insert')) return { label:warning || '已插入淡水 ×2', warning };
+      if (route.endsWith('-insert')) {
+        factory.pendingInsertions = warning ? [] : [{id:'淡水',name:'淡水',quantity:340}];
+        factory.insertNote = warning ? undefined : '淡水已满仓，消耗后优先补产';
+        return { label:warning || '已插入淡水 ×340', warning };
+      }
       return plan;
     };
     const panel = env.node('production-day-result').querySelector('.plan-day-panel');
     panel.isConnected = true;
     await panel.querySelector('.production-batch-insert').onclick();
-    descendants(env.node('m-body')).find(node => node.tagName === 'input').value = '2';
+    descendants(env.node('m-body')).find(node => node.tagName === 'input').value = '340';
     await env.node('m-ok').onclick();
+    const day = env.node('production-day-result');
+    if (warning) {
+      assert.doesNotMatch(day.textContent, /已加入计划|淡水/);
+    } else {
+      assert.match(day.querySelector('.production-batches').children[0].textContent, /淡水×340开工时间待定已加入计划/);
+      assert.match(day.textContent, /淡水已满仓/);
+      assert.match(day.querySelector('.plan-day-totals').textContent, /运行 0秒.*空闲 24小时/);
+    }
     assert.equal(env.node('hint').textContent, '');
     assert.deepEqual(env.calls.slice(-2), ['/api/world/production-insert', '/api/world/production-plan']);
   }
@@ -272,7 +316,6 @@ await test('独立卡片只显示一家工厂，切换与刷新保留选中项�
   assert.equal(action.hidden, false);
   assert.deepEqual(picker.children.map(n => [n.value, n.textContent]), [['a', '金属厂-1'], ['b', '食品厂-1']]);
   assert.equal(picker.value, 'a');
-  assert.match(env.node('production-day-preview').textContent,/金属厂-1.*生产中 · 铜锭 ×1.*计划排队中 · 电线 ×1/);
   assert.match(main.textContent, /居民订单/);
   assert.match(box.textContent, /模拟游戏原生 · 北京时间 23:59 起.*预计备齐 0 \/ 1/);
   assert.match(box.querySelector('.plan-day-totals').textContent, /运行 1分.*空闲 23小时58分/);
@@ -283,7 +326,6 @@ await test('独立卡片只显示一家工厂，切换与刷新保留选中项�
   assert.equal(box.querySelector('.plan-day-track'), undefined);
   picker.selectedIndex = 1;
   picker.onchange();
-  assert.match(env.node('production-day-preview').textContent,/食品厂-1.*游戏原生接管/);
   assert.match(box.textContent, /待定 24小时.*游戏原生接管/);
   assert.doesNotMatch(box.textContent, /铜锭|空闲/);
   picker.selectedIndex = 0;
@@ -308,6 +350,118 @@ await test('独立卡片只显示一家工厂，切换与刷新保留选中项�
   env.render({});
   assert.equal(card.hidden, true);
   assert.equal(box.textContent, '');
+});
+
+await test('成品和逐级补料都在排产表内，保留厂内位置和整批数量', () => {
+  const env = fixture(), startAt = 1000;
+  const job = (id, quantity, extra = {}) => ({id,name:id,quantity,...extra});
+  const kit = job('急救包',1,{inserted:true,planIndex:0,beforeRun:0});
+  const cloth = job('布匹',5,{inserted:true,supplyFor:'急救包',planIndex:1,beforeRun:1});
+  const wheat = job('小麦',2,{inserted:true,supplyFor:'急救包',planIndex:0,beforeRun:0});
+  const mill = {id:'mill', name:'材料厂', runs:[
+    job('木板',1,{from:1000,to:1100,status:'running',existing:true}),
+    job('布匹',2,{from:1100,to:1200,status:'planned',inserted:true,supplyFor:'急救包'}),
+    job('粗纸',1,{from:1200,to:1300,status:'planned'}),
+  ], pendingInsertions:[cloth], unscheduled:[
+    job('待派木料',1,{planIndex:0,beforeRun:1}), {...cloth,quantity:3}, job('待派细绳',1,{planIndex:2,beforeRun:1}),
+  ]};
+  const day = {startAt,endAt:startAt+86400,completions:[],materials:{
+    急救包:{inputs:[{id:'布匹'},{id:'酒精'}]}, 酒精:{inputs:[{id:'小麦'}]},
+  }, factories:[{id:'drug',name:'成品厂',runs:[],pendingInsertions:[kit],unscheduled:[kit]}, mill],
+    farms:[{id:'plot',name:'农田',crop:true,runs:[],pendingInsertions:[wheat],unscheduled:[wheat]}]};
+  env.render({forecast:day});
+  const picker = env.node('production-day-factory'), panel = env.node('production-day-result');
+  const grid = () => panel.querySelector('.production-schedule-table');
+  const rows = () => panel.querySelector('.production-batches').children;
+  const names = rs => rs.map(r => r.querySelector('.production-batch-name').textContent);
+  assert.deepEqual(picker.children.map(n => n.textContent),['成品厂','材料厂','农田','全部设施']);
+  assert.equal(picker.value,'drug');
+  assert.deepEqual(names(rows()),['急救包×1','空闲']);
+  picker.selectedIndex = 1; picker.onchange();
+  env.render({forecast:day});
+  assert.equal(picker.value,'mill');
+  picker.selectedIndex = 2; picker.onchange();
+  assert.deepEqual(names(rows()),['小麦×2 茬']);
+  picker.selectedIndex = 3; picker.onchange();
+  env.render({forecast:day});
+  assert.equal(picker.value,'');
+  assert.equal(grid().tagName,'table');
+  assert.equal(grid().children[0].tagName,'thead');
+  assert(rows().every(r => r.tagName === 'tr'));
+  assert(!descendants(panel).some(n => ['ol','details'].includes(n.tagName)));
+  assert.deepEqual(names(rows().filter(r => r.textContent.includes('材料厂'))),
+    ['木板×1','待派木料×1','布匹×5','待派细绳×1','粗纸×1']);
+  assert.equal(rows().filter(r => r.textContent.includes('布匹')).length,1);
+  assert.match(rows().find(r => r.textContent.includes('布匹')).textContent,/开工时间待定.*为急救包补料/);
+  assert(rows().some(r => r.textContent.includes('小麦×2 茬')));
+  assert.equal(names(rows()).at(-1),'急救包×1');
+  rows().find(r => r.textContent.includes('材料厂')).querySelector('.production-sequence-facility').onclick();
+  assert.equal(picker.value,'mill');
+  assert.deepEqual(names(rows()).slice(0,5),['木板×1','待派木料×1','布匹×5','待派细绳×1','粗纸×1']);
+  picker.selectedIndex = 0; picker.onchange();
+  assert.deepEqual(names(rows()),['急救包×1','空闲']);
+  env.render({forecast:{...day,factories:[]}});
+  assert.equal(picker.value,'plot');
+  assert.deepEqual(names(rows()),['小麦×2 茬']);
+});
+
+await test('快照不全时按原始队列混排普通批次和插单，跨厂原料先于成品', () => {
+  const env = fixture();
+  const job = (id,extra = {}) => ({id,name:id,quantity:1,...extra});
+  const kit = job('急救包',{inserted:true}), cloth = job('布匹',{inserted:true,supplyFor:'急救包'});
+  env.render({forecast:{unavailable:'库存未同步',startAt:0,materials:{},completions:[],factories:[
+    {id:'drug',name:'成品厂',runs:[],pendingInsertions:[kit],unscheduled:[kit]},
+    {id:'mill',name:'材料厂',runs:[],untimedQueue:[job('木板')],pendingInsertions:[cloth],unscheduled:[job('甲'),cloth,job('乙')]},
+  ]}});
+  const panel = env.node('production-day-result');
+  assert.match(panel.textContent,/库存未同步/);
+  const picker = env.node('production-day-factory');
+  assert.equal(picker.value,'drug');
+  assert.deepEqual(panel.querySelector('.production-batches').children.map(r => r.querySelector('.production-batch-name').textContent),['急救包×1']);
+  picker.selectedIndex = 2; picker.onchange();
+  assert.deepEqual(panel.querySelector('.production-batches').children.map(r => r.querySelector('.production-batch-name').textContent),
+    ['木板×1','甲×1','布匹×1','急救包×1','乙×1']);
+});
+
+await test('多级补料都待料时，按依赖排在成品之前，同时保留成品之后的原任务', () => {
+  const env = fixture();
+  const pending = (id, extra) => ({id,name:id,quantity:1,planIndex:0,beforeRun:0,...extra});
+  const supply = {supplyFor:'成品',supplyTarget:'a'};
+  const later = {id:'其它订单',name:'其它订单',quantity:1,from:1100,to:1200,status:'planned'};
+  env.render({forecast:{startAt:1000,endAt:87400,completions:[],materials:{
+    成品:{inputs:[{id:'半成品'}]}, 半成品:{inputs:[{id:'基础材料'}]},
+  }, factories:[
+    {id:'a',name:'甲厂',runs:[later],pendingInsertions:[pending('成品')]},
+    {id:'b',name:'乙厂',runs:[],pendingInsertions:[pending('半成品',supply)]},
+    {id:'c',name:'丙厂',runs:[],pendingInsertions:[pending('基础材料',supply)]},
+  ]}});
+  const picker = env.node('production-day-factory');
+  picker.selectedIndex = 3; picker.onchange();
+  const rows = env.node('production-day-result').querySelector('.production-batches').children;
+  assert.deepEqual(rows.map(r => r.querySelector('.production-batch-name').textContent),['基础材料×1','半成品×1','成品×1','其它订单×1']);
+  assert(rows.slice(0,3).every(r => r.querySelector('.production-batch-time').textContent === '开工时间待定'));
+});
+
+await test('缺料成品和上游均整批入计划，只有部分可估时也只列一行', () => {
+  const env = fixture(), startAt = 1000;
+  const food = {id:'food',name:'成品厂',runs:[],pendingInsertions:[{id:'急救包',name:'急救包',quantity:1,planIndex:0}]};
+  const mill = {id:'mill',name:'材料厂-1',runs:[
+    {name:'木板',from:1000,to:1100,status:'running',quantity:1},
+    {name:'布匹',from:1100,to:1300,status:'planned',quantity:2,inserted:true,supplyFor:'急救包'},
+    {name:'布匹',from:1300,to:1400,status:'planned',quantity:1},
+  ],pendingInsertions:[{id:'布匹',name:'布匹',quantity:5,estimatedStart:1100,beforeRun:1,planIndex:0,supplyFor:'急救包'}]};
+  env.render({forecast:{startAt,endAt:startAt+86400,completions:[],insertKey:'plan',factories:[food,mill]}});
+  const list = () => env.node('production-day-result').querySelector('.production-batches').children;
+  assert.match(list()[0].textContent, /急救包×1开工时间待定已加入计划/);
+  assert(list()[0].querySelector('.production-batch-insert'));
+  const picker = env.node('production-day-factory');
+  picker.selectedIndex = 1;
+  picker.onchange();
+  const [running, planned, ordinary] = list();
+  assert.match(running.textContent, /木板×1.*生产中/);
+  assert.match(planned.textContent, /布匹×5.*开始.*为急救包补料 · 已加入计划/);
+  assert.doesNotMatch(ordinary.textContent, /补料/);
+  assert.equal(list().filter(row => row.textContent.includes('为急救包补料')).length,1);
 });
 
 await test('并行的一秒产物完整列出，长任务只列一次，翻页覆盖全部批次', () => {

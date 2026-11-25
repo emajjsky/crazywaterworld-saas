@@ -2,10 +2,21 @@ import { clock, dayOf, natural, positive, read, table, waiting, windowOpen } fro
 import { refreshOrderMaterialSpends } from './order-reservations.mjs';
 import { merchantTiming } from './merchant-planner.mjs';
 import { watchMerchant } from './merchant-monitor.mjs';
+import { merchantActionState, merchantFingerprint } from './merchant-action-state.mjs';
 
-export async function reconcileMerchantAction(client, ctx, [key, record], after, matches) {
+export async function reconcileMerchantAction(client, ctx, [key, record], state, allowed) {
   const { expected } = record.details;
-  if (!matches(expected, after, clock(client))) return waiting(ctx, '前次操作结果待确认，等待游戏状态更新');
+  const after = merchantFingerprint(state);
+  const result = merchantActionState(record.details, after, clock(client));
+  if (result === 'pending') return waiting(ctx, '前次操作结果待确认，等待游戏状态更新');
+  if (result === 'superseded') {
+    const fresh = await read(client, 'TradeInfo');
+    if (!allowed() || fresh?.period !== state.period || merchantActionState(record.details, merchantFingerprint(fresh), clock(client)) !== 'superseded')
+      return waiting(ctx, '商船状态仍在同步，稍后重新核对前次操作');
+    if (ctx.ledger.retireUnknownKey(key, record))
+      waiting(ctx, '商船状态已变化，前次操作保留为未知，下一轮按当前船货和港口重新规划');
+    return;
+  }
   if (expected.request === 'TradeSpeedRequest') await refreshOrderMaterialSpends(client, ctx.player);
   const details = { ...record.details, after, confirmedAt: clock(client) };
   ctx.ledger.resolveKey(key, true, details);
@@ -20,7 +31,7 @@ export async function reconcileMerchantAction(client, ctx, [key, record], after,
 }
 
 export function merchantStrategyPlan(plan, config, event, state, policy, time, ledger) {
-  if (policy.profitLimit > 0 && state.player?.profit >= policy.profitLimit)
+  if (!(plan.kind === 'sell' && plan.mode === 'OPENING_SALE') && policy.profitLimit > 0 && state.player?.profit >= policy.profitLimit)
     return { kind: 'wait', reason: '已达本期累计利润上限，领奖仍按独立开关执行' };
   const swap = plan.kind === 'sell' && plan.mode === 'SWAP';
   if (!swap && !['buy', 'move'].includes(plan.kind)) return plan;
@@ -35,13 +46,13 @@ export function merchantStrategyPlan(plan, config, event, state, policy, time, l
       const at = dayOf(time) * 86400 - 28800 + hour * 3600 + minute * 60;
       if (time < at && (!policy.fullCargoRoutes || plan.kind === 'move' || at >= plan.latestActionAt))
         return { kind: 'wait', reason: '等待首趟指定出发时间 ' + policy.firstDepartureTime, nextCheckAt: at };
-    } else if (plan.exploration || plan.waitForFirstDeparture) {
+    } else if (!plan.plannedOpening && (plan.exploration || plan.waitForFirstDeparture)) {
       const at = Math.max(event.startTime, timing.tradeStartTime) + policy.firstDepartureWaitMinutes * 60;
       if (time < at) return { kind: 'wait', reason: policy.fullCargoRoutes ? '首趟等待折后仍可盈利的满舱双向航线' :
         '首趟等待盈利商品或共享商情，稍后按参考价配货或换港寻价', nextCheckAt: at };
     }
   }
-  if ((plan.kind === 'move' || swap) && policy.speedUpMode === 'arrival' && today.some(record =>
+  if ((plan.kind === 'move' || swap) && !plan.plannedOpening && policy.speedUpMode === 'arrival' && today.some(record =>
     merchantTiming(config, event, record.details.expected.start).marketEpoch === timing.marketEpoch))
     return { kind: 'wait', reason: '本次刷新周期已经出航，等待下一次刷新', nextCheckAt: timing.nextRefreshAt };
   return plan;
@@ -60,7 +71,7 @@ async function inventory(client) {
 }
 export async function buyMerchantPointers(client, config, ctx, event, state, purchasePlan, validPlan) {
   const policy = settings(ctx).merchant ?? {}, ledger = ctx.ledger;
-  if (!ledger || policy.autoSpeedUp !== true || policy.autoBuyPointers !== true || !validPlan()) return false;
+  if (!ledger || policy.autoSpeedUp !== true || policy.autoBuyPointers !== true || policy.speedUpMode === 'eventFree' || !validPlan()) return false;
   const report = entry => ctx.report({ label: '海商王 · 补足商会指针', ...entry });
   const skip = reason => { report({ skipped: true, reason }); return true; };
   const stamp = JSON.stringify(policy), actor = JSON.stringify(ctx.player), today = dayOf(clock(client));

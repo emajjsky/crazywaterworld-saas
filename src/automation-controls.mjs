@@ -13,8 +13,8 @@ add('resources.allowDiamonds', '自动钻石消耗总开关', '总控制', { hel
 for (const [key,label] of [
  ['building.enabled','建筑总开关'],['building.collect','收取建筑产出'],['building.build','自动建造'],['building.upgrade','自动升级建筑'],['building.finish','自动完工'],['building.supply','缺料时为建筑备料'],['building.speedUp','建筑自动加速'],
  ['factory.enabled','工厂总开关'],['factory.gain','领取工厂产品'],['factory.produce','工厂自动生产'],['factory.cooperateNative','按需调整原生自动生产'],['factory.speedUp','工厂自动加速'],
- ['farm.enabled','农田总开关'],['resident.enabled','自动交居民订单'],['resident.reroll','刷新不符合条件的订单'],['resident.rewards','领取居民订单进度奖励'],['cargo.enabled','贸易港自动交货与收货'],['events.enabled','处理已支持的随机事件'],
- ['pet.enabled','海兽培育总开关'],['museum.runEnabled','博物馆探宝总开关'],['museum.upgrade','升级博物馆技能与展区'],['museum.revenue','自动领取人气币'],['museum.achievements','自动领取人气奖励'],['museum.display','自动上架藏品'],['museum.enabled','自动探宝'],['gold.enabled','每日钻石点金'],
+ ['farm.enabled','农田总开关'],['resident.enabled','自动交居民订单'],['resident.reroll','不达最低经验或金币时自动换单'],['resident.rewards','领取居民订单进度奖励'],['cargo.enabled','贸易港自动交货与收货'],['events.enabled','处理已支持的随机事件'],
+ ['pet.enabled','海兽培育总开关'],['museum.runEnabled','博物馆探宝总开关'],['museum.unlockCases','自动解锁展位'],['museum.upgrade','升级博物馆技能与展区'],['museum.revenue','自动领取人气币'],['museum.achievements','自动领取人气奖励'],['museum.display','自动上架藏品'],['museum.enabled','自动探宝'],['gold.enabled','每日钻石点金'],
 ]) {
  const base = key.split('.')[0], gates = key === 'gold.enabled' ? ['loop.dailies'] : ['loop.world'];
  if (['building','factory'].includes(base) && !key.endsWith('.enabled')) gates.push(base+'.enabled');
@@ -47,7 +47,7 @@ add('appointments.enabled','自动英雄委任','英雄',{configLabel:'自动委
 add('weeklyActivity.enabled','军备竞赛主题行动','活动',{
   configuredFields:['farm','pet','antique','order','forge','hero'].map(kind=>'weeklyActivity.'+kind+'Enabled'),
 });
-add('resourceFields.enabled','自动占领资源田','世界与挑战',{help:'按比例或配额占领本盟城市内的资源田，每次检查最多派一队。名额已满时，可放弃超过目标块数的田地来补足其他资源，也会把同类低级田换成可占的高级田。'});
+add('resourceFields.enabled','自动占领资源田','世界与挑战',{help:'按比例或配额占领本盟城市内的资源田，每次检查最多派一队。有空位时优先补足缺少的资源。换田只在同类资源之间进行，可把低级田换成可占的高级田。'});
 add('trials.paid','试炼钻石扫荡','世界与挑战',{gates:['resources.allowDiamonds']});
 add('trials.ads','试炼免广告扫荡','世界与挑战');
 for (const [key,label,group,gates] of [
@@ -97,7 +97,7 @@ const idleModules = {
 for(const control of controls){const module=idleModules[control.key];if(module)Object.assign(control,{idleGroup:module[0],configTarget:module[1],idleLabel:module[2]});}
 Object.assign(controls.find(c=>c.key==='schedule.shop'),{configLabel:'折扣商店总开关',
   help:'开启后，商品符合购买规则且实际钻石余额足够就会购买。普通购买和兜底购买均不受全局钻石开关、每日预算和钻石保留量限制，也不占用全局预算。挂机只使用免费刷新。'});
-Object.assign(controls.find(c=>c.key==='museum.runEnabled'),{help:'统一暂停或恢复博物馆升级、领奖、藏品上架和探宝，保留细项选择。自动探宝同时领取探险奖励和派遣探险。',configuredFields:['museum.upgrade','museum.revenue','museum.achievements','museum.display','museum.enabled']});
+Object.assign(controls.find(c=>c.key==='museum.runEnabled'),{help:'统一暂停或恢复展位解锁、博物馆升级、领奖、藏品上架和探宝，保留细项选择。自动探宝同时领取探险奖励和派遣探险。',configuredFields:['museum.unlockCases','museum.upgrade','museum.revenue','museum.achievements','museum.display','museum.enabled']});
 Object.assign(controls.find(c=>c.key==='museum.enabled'),{help:'自动领取已完成探险的奖励，并按配置继续派遣探险。'});
 Object.assign(controls.find(c=>c.key==='radar.runEnabled'),{configuredFields:['radar.enabled','radar.repairIdle']});
 export const idleAutomationControls=controls.filter(c=>c.idleGroup);

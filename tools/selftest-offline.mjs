@@ -8,6 +8,8 @@ const root = path.resolve(import.meta.dirname, '..');
 const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'cw-offline-'));
 const cases = [
   ['selftest-start-console.mjs'],
+  ['selftest-pet-leveling.mjs'],
+  ['selftest-afk-upgrade.mjs'],
   ['selftest-campaign-report-rewards.mjs'],
   ['selftest-daily-schedule.mjs'],
   ['selftest-world-boss-fleets.mjs'],
@@ -17,6 +19,8 @@ const cases = [
   ['selftest-chat.mjs'],
   ['selftest-shops.mjs'],
   ['selftest-shops-http.mjs'],
+  ['selftest-season-preview.mjs'],
+  ['selftest-season-merit.mjs'],
   ['selftest-account-backup-http.mjs'],
   ['selftest-account-backup-ui.mjs'],
   ['selftest-fleet-speed.mjs'],

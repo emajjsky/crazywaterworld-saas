@@ -1,18 +1,19 @@
 import { createWeeklyActivityContext } from './weekly-activity.mjs';
-import { createActionGuard, AutomationSkip } from './automation-policy.mjs';
+import { createActionGuard, AutomationSkip, worldPreferenceEnabled } from './automation-policy.mjs';
 import { surveyWorld, planWorld, runWorldRound } from './world.mjs';
-import { surveyBaseAutomation, planBaseAutomation, runBaseAutomation } from './base-automation.mjs';
+import { baseDemands, surveyBaseAutomation, planBaseAutomation, runBaseAutomation } from './base-automation.mjs';
 import { serviceGuildOrders } from './guild-orders.mjs';
 import { serviceCargo } from './cargo.mjs';
 import { runEquipmentForge } from './equipment-forge.mjs';
 import { runAntiqueUpgrade } from './antique-upgrade.mjs';
+import { recruitWithWeeklyTickets } from './antique-recruit.mjs';
 import { readHeroGrowthPlan, runHeroPlan, heroStepLabel } from './heroes.mjs';
 
 const requestWrites = new Set([
   'FinishGuildOrderRequest', 'FinishWorkerOrderRequest', 'FarmHarvestRequest', 'FarmPlantRequest',
   'FarmSpeedUpRequest', 'PickMadeEquipRequest', 'MakeEquipRequest', 'HeroStarUpRequest',
   'GetMaturePetRequest', 'PetBreedRequest', 'AntiqueStarUpRequest', 'AntiqueSuitLevelUpRequest', 'SetAutoFarmingRequest',
-  'FillCargoShipRequest', 'DrawShipRewardRequest', 'SpeedUpFactoryProduceRequest',
+  'FillCargoShipRequest', 'DrawShipRewardRequest', 'SpeedUpFactoryProduceRequest', 'AntiqueRecruitRequest',
 ]);
 const scopedClients = new WeakMap();
 
@@ -73,7 +74,7 @@ export function weeklyActivityActionSettings(context, config) {
   settings.pet.release = false;
   settings.forge.decompose = false;
   if (context.kind === 'pet') {
-    settings.pet.feed = false; settings.pet.advance = false;
+    settings.pet.feed = false; settings.pet.advance = false; settings.pet.levelUp = false;
     settings.museum.enabled = false; settings.museum.upgrade = false; settings.museum.runEnabled = false;
     settings.gold.enabled = false; settings.events.enabled = false; settings.gather.enabled = false;
   }
@@ -111,7 +112,14 @@ export async function runWeeklyActivity(client, protocol, config, player, {
       const allowed = kind => active() && (context.kind === 'farm' ? kind === 'farm' : ['finishOrder', 'speedUpProduce'].includes(kind));
       const survey = await surveyWorld(connection, protocol, { config, player, includeWeekOrder: true,
         includeCargo: settings.cargo.enabled, includeProductionTiming: false });
+      // The order activity can load ships while ordinary production is waiting for a native slot.
+      // Include those factory claims in the plan, but execute only the activity's allowed actions.
+      const production = getSettings();
+      const protectFactory = context.kind === 'order' && survey.cargoOrder.size > 0 && settings.cargo.enabled
+        && worldPreferenceEnabled(production, 'startProduce') && production.factory.demandFirst && production.factory.strategy !== 'nativeSimulation';
+      const extra = protectFactory && await surveyBaseAutomation(connection, protocol, config, player, production, survey, { ledger, enabled: active });
       const plan = planWorld(survey, { config, settings, usage: ledger.snapshot(), enabled: allowed,
+        reserveFactoryInputs: protectFactory, extraDemand: extra ? baseDemands(extra, config, production) : [],
         allowSpeedUp: context.kind === 'farm' ? settings.weeklyActivity.farmSpeedUp : settings.factory.speedUp || settings.factory.speedUpSources.length > 0 });
       await runWorldRound(connection, protocol, plan, { config, player, settings, getSettings: current,
         getUsage: () => ledger.snapshot(), allowMutate: true, enabled: allowed,
@@ -125,7 +133,7 @@ export async function runWeeklyActivity(client, protocol, config, player, {
           enabled: active, dailyLimit: settings.weeklyActivity.farmRecruitTimes, report: emit });
       }
       if (context.kind === 'order' && settings.cargo.enabled && active()) {
-        await serviceCargo(connection, config, { enabled: active, getSettings: current, ledger,
+        await serviceCargo(connection, config, { enabled: active, getSettings: current, ledger, cargoLoadLimits: plan.cargoLoadLimits,
           beforeAction: guard.before, afterAction: guard.after, cancelAction: guard.cancel,
           log: (title, details = {}) => emit({ title, ok: !details.skipped, ...details }) });
       }
@@ -145,11 +153,14 @@ export async function runWeeklyActivity(client, protocol, config, player, {
         if (result.notes?.length) note(result.notes.join('；'));
       }
     } else if (context.kind === 'antique') {
-      if (!settings.antique.starQualities.length && !settings.antique.suitQualities.length) note('请先在藏品配置选择升星或套装升级的品质；无需开启普通养成开关，周活动只执行消耗藏品碎片或藏品经验的养成');
-      else {
+      const useTickets = settings.weeklyActivity.antiqueRecruitTickets;
+      if (settings.antique.starQualities.length || settings.antique.suitQualities.length) {
         const result = await runAntiqueUpgrade(connection, protocol, config, player, { getSettings: current, ledger, enabled: active, onStep: emit });
         if (result.notes?.length) note(result.notes.join('；'));
-      }
+      } else if (!useTickets) note('请先在藏品配置选择升星、套装升级的品质，或开启藏品日用券招募');
+      if (useTickets && active()) await recruitWithWeeklyTickets(connection, protocol, config, {
+        player, limit: settings.weeklyActivity.antiqueTicketLimit, ledger, enabled: active, report: emit,
+      });
     } else if (context.kind === 'hero') {
       if (!settings.heroes.heroIds.length) note('请先在英雄配置选择英雄；无需开启普通养成或升星开关，周日活动仅执行已核实计分的升星');
       else {

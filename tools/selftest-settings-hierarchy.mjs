@@ -149,8 +149,10 @@ test('军备竞赛主项平铺且参数可展开收起，全天参与与积分�
   const group = f.editor.groups.get('weekly-activities');
   assert.equal(group.title, '军备竞赛');
   assert(!f.editor.groups.has('military-week'));
+  const recruitSettings = ['antiqueRecruitTickets', 'antiqueTicketLimit'];
+  for (const key of recruitSettings) assert.equal(f.widget('weeklyActivity.' + key).spec.groupId, 'antique-recruit');
   assert.deepEqual(new Set(group.fields.map(field => field.key)),
-    new Set([...Object.keys(defaultSettings().weeklyActivity).filter(key => !/(?:Start|End)$/.test(key)).map(key => 'weeklyActivity.' + key), 'schedule.armsRaceRewards']));
+    new Set([...Object.keys(defaultSettings().weeklyActivity).filter(key => !recruitSettings.includes(key) && !/(?:Start|End)$/.test(key)).map(key => 'weeklyActivity.' + key), 'schedule.armsRaceRewards']));
   assert.equal(group.description, undefined);
   assert(!group.fields.some(field => /(?:Start|End)$/.test(field.key) || field.kind === 'time'));
   assert.deepEqual(f.widget('weeklyActivity.petStop').spec.options, [['allDay','全天参与'],['score','达到积分值时']]);
@@ -223,7 +225,8 @@ test('英雄、藏品、装备各有唯一设置入口，原有分组书签指�
   for (const [id, keys] of Object.entries({
     'hero-recruit': ['schedule.freeRecruit', 'schedule.heroAdRecruit', 'schedule.heroRecruitRewards'],
     appointments: ['appointments.enabled', 'appointments.priorities'],
-    'antique-recruit': ['schedule.freeAntiqueRecruit', 'schedule.antiqueAdRecruit', 'schedule.antiqueRecruitRewards'],
+    'antique-recruit': ['schedule.freeAntiqueRecruit', 'schedule.antiqueAdRecruit', 'schedule.antiqueRecruitRewards',
+      'weeklyActivity.antiqueRecruitTickets', 'weeklyActivity.antiqueTicketLimit'],
   })) assert.deepEqual(new Set(f.editor.groups.get(id).fields.map(field => field.key)), new Set(keys));
   for (const key of ['schedule.equipmentCollect', 'schedule.equipmentCraft']) {
     assert(!f.editor.fields.has(key), '旧装备开关不应动态生成到其他分组：' + key);
@@ -372,7 +375,7 @@ test('海兽、博物馆和情报只展示统一配置，探宝单开关直接�
   assert.match(f.widget('museum.enabled').spec.help, /领取.*奖励.*派遣/);
   const museumFields = f.editor.groups.get('museum').fields;
   assert.deepEqual(museumFields.filter(field => !field.parent).map(field => field.key),
-    ['museum.runEnabled', 'museum.upgrade', 'museum.revenue', 'museum.achievements', 'museum.display', 'museum.enabled']);
+    ['museum.runEnabled', 'museum.unlockCases', 'museum.upgrade', 'museum.revenue', 'museum.achievements', 'museum.display', 'museum.enabled']);
   for (const [child, parent] of [['museum.factorMode', 'museum.enabled'], ['museum.factor', 'museum.enabled'], ['museum.fullRecommendedFactor', 'museum.enabled'], ['museum.partialRecommendedFactor', 'museum.enabled'], ['museum.maxDispatches', 'museum.enabled'], ['museum.materialFactor', 'museum.enabled'],
     ['museum.noRecommendedFallback', 'museum.enabled'], ['museum.noRecommendedFactor', 'museum.noRecommendedFallback'],
     ['museum.maps', 'museum.enabled'], ['museum.useGuide', 'museum.enabled'],
@@ -418,6 +421,18 @@ test('海兽、博物馆和情报只展示统一配置，探宝单开关直接�
   assert.equal(f.editor.draft.museum.fullRecommendedFactor, 2); assert.equal(f.editor.draft.museum.partialRecommendedFactor, 1);
   f.set('museum.noRecommendedFallback', true);
   assert(visible(f.widget('museum.noRecommendedFactor').node)); assert.equal(f.editor.draft.museum.noRecommendedFactor, 3);
+});
+
+test('联盟城战只显示一个在线领奖开关，可独立启停', () => {
+  const f = fixture({ navigation: true });
+  f.renderPage(); f.activate('world'); f.activateGroup('cityWar');
+  const matches = [...f.editor.groups.values()].flatMap(group => group.fields)
+    .filter(field => ['schedule.worldOnline', 'schedule.worldOnlineRewards'].includes(field.key));
+  assert.deepEqual(matches.map(field => field.label), ['领取城战在线奖励']);
+  assert(visible(f.widget('schedule.worldOnlineRewards').node));
+  f.set('schedule.worldOnlineRewards', true);
+  assert.equal(f.editor.draft.schedule.worldOnlineRewards, true);
+  assert.equal(f.editor.draft.cityWar.enabled, false);
 });
 
 test('舰队职责隶属参与舰队，逐队加速合并且维修与派遣省钻仍各自嵌套',()=>{

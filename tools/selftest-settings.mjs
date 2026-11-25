@@ -14,7 +14,7 @@ import { planHeroes } from '../src/heroes.mjs';
 import { DAILY_DRIVERS, runDailies } from '../src/dailies.mjs';
 import { serviceCargo } from '../src/cargo.mjs';
 import { runLoop } from '../src/loop.mjs';
-import { retiredAutomationTasks, removedScheduleKeys, taskSettings } from '../src/automation.mjs';
+import { retiredAutomationTasks, removedScheduleKeys, taskSettings, worldTaskKey } from '../src/automation.mjs';
 
 const parent = path.join(os.tmpdir(),'cw-parameter-test-runs');
 fs.mkdirSync(parent, { recursive: true });
@@ -570,9 +570,16 @@ try {
     const state = survey({ 产品甲: 2 }, [], [order(0, [{ id: '产品甲', num: 2 }]), order(1, [{ id: '产品甲', num: 2 }])]);
     assert.equal(planWorld(state, { config, settings }).actions.filter(a => a.kind === 'finishOrder').length, 1);
     settings.resident.skipProduction = true;
-    assert.equal(planWorld(state, { config, settings }).orderDecisions[1].status, 'filtered');
+    assert.equal(planWorld(state, { config, settings }).orderDecisions[1].status, 'reroll');
     settings.resident.skipProduction = false;
-    settings.resident.blockedMaterials = ['产品甲']; assert.equal(planWorld(state, { config, settings }).actions.length, 0);
+    settings.resident.blockedMaterials = ['产品甲'];
+    const flags = nativeTaskValues(settings, {});
+    assert.equal(flags.denyOrder, true);
+    const blocked = planWorld(state, { config, settings, enabled: kind => flags[worldTaskKey(kind)] });
+    assert.deepEqual(blocked.actions.map(step => step.materialRule), ['blockedMaterials', 'blockedMaterials']);
+    settings.resident.blockedMaterials = ['无关物品']; settings.resident.minExp = 800;
+    assert.equal(planWorld(state, { config, settings }).actions.length, 0, '启用材料规则不会连带开启低奖励换单');
+    settings.resident.minExp = 0; settings.resident.blockedMaterials = ['产品甲'];
     settings.resident.reroll = true; assert.equal(planWorld(state, { config, settings }).actions.filter(a => a.kind === 'denyOrder').length, 2);
     settings.resident.blockedMaterials = []; settings.resident.reroll = false; settings.resident.minExp = 800;
     assert.equal(planWorld(state, { config, settings }).actions.length, 0);
@@ -580,6 +587,13 @@ try {
     settings.resident.minGold = 0; settings.resident.dailyCap = 1;
     assert.equal(planWorld(state, { config, settings, usage: { counters: { residentOrders: 1 } } }).actions.length, 0);
     state.orderOfTheDay.orderNum = 1; assert.equal(planWorld(state, { config, settings }).actions.length, 0);
+    state.orderOfTheDay.orderNum = 0;
+    state.orders[0] = order(0, [{ id: '缺料', num: 1 }]);
+    settings.resident.skipProduction = settings.resident.reroll = true;
+    const lastSlot = planWorld(state, { config, settings });
+    assert.deepEqual(lastSlot.actions.map(a => [a.kind, a.body.index]), [['finishOrder', 1]],
+      '最后一个交付名额给材料齐全的订单，达到上限后保留前面的缺料单');
+    assert.match(lastSlot.orderDecisions[0].reason, /上限/);
   });
 
   await check('活动总开关关闭后停止不差钱与超凡英雄备料，重新开启沿用需求选择', () => {
@@ -914,15 +928,24 @@ try {
 
   await check('博物馆完成探索后继续领奖，领奖回执不完整时不报告成功', async () => {
     const settings = quiet(); settings.museum.enabled = true;
-    const snapshot = extra(survey(), { museum: { topPopularity: 0, claimedAchievements: [], exhibitions: [], exploreStages: [{ stageId: 1, expedition: { endTime: 9000, heroIds: [] } }] } });
+    const snapshot = extra(survey(), { museum: { topPopularity: 0, claimedAchievements: [], exhibitions: [], exploreStages: [{ stageId: 1, progress: 100, expedition: { startTime: 8000, endTime: 9000, heroIds: ['甲'] } }] } });
     const plan = planBaseAutomation(snapshot, config, settings);
-    const protocol = { MuseumCompleteExploreRequest: {}, MuseumCompleteExploreResponse: {}, MuseumRewardRequest: {}, MuseumRewardResponse: {} };
-    const calls = [];
-    const client = { connected: true, async request(name) { calls.push(name); if (name === 'MuseumCompleteExploreRequest') return { grade: 2, progressGain: 5 }; if (name === 'MuseumRewardRequest') return { reward: { asset: [] }, exploreStage: { stageId: 1, expedition: { endTime: 0 } } }; throw new Error(name); } };
-    const result = await runBaseAutomation(client, protocol, config, plan, { getSettings: () => settings });
-    assert.deepEqual(calls, ['MuseumCompleteExploreRequest', 'MuseumRewardRequest']); assert.equal(result[0].ok, true);
-    client.request = async name => name === 'MuseumCompleteExploreRequest' ? { grade: 2, progressGain: 5 } : {};
-    assert.equal((await runBaseAutomation(client, protocol, config, plan, { getSettings: () => settings }))[0].ok, false);
+    const protocol = Object.fromEntries(['MuseumInfo','MuseumCompleteExplore','MuseumReward'].flatMap(n => [[n+'Request', {}],[n+'Response', {}]]));
+    const good = { reward: { asset: [{ id: '人气币', num: 5 }] }, exploreStage: { stageId: 1, progress: 105 } };
+    for (const [i, reply] of [good, { ...good, reward: { asset: [] } }, { ...good, exploreStage: { stageId: 1, progress: 100 } }].entries()) {
+      const calls = [];
+      const client = { connected: true, async request(name) {
+        if (name === 'MuseumInfoRequest') return snapshot.museum;
+        calls.push(name);
+        return name === 'MuseumCompleteExploreRequest' ? { grade: 2, progressGain: 5 } : reply;
+      } };
+      const ledger = createUsageLedger('museum-'+i, { file: path.join(directory, 'claim.json') });
+      const options = { player: { playerId: 10, worldId: 20 }, ledger, getSettings: () => settings };
+      const result = await runBaseAutomation(client, protocol, config, plan, options);
+      assert.deepEqual(calls, ['MuseumCompleteExploreRequest', 'MuseumRewardRequest']); assert.equal(result[0].ok, i === 0);
+      await runBaseAutomation(client, protocol, config, plan, options);
+      assert.equal(calls.length, 2);
+    }
   });
 
   await check('消耗回执未确认时保留指南、钻石与点金次数，避免重试超额', async () => {

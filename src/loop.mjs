@@ -11,6 +11,7 @@ import { runResourceFields } from './resource-field-automation.mjs';
 import { runHeroRaidAutomation } from './hero-raid-automation.mjs';
 import { merchantMonitorSeconds, watchMerchant } from './merchant-monitor.mjs';
 import {runPirateSweeps} from './pirate-sweeps.mjs';
+import { pirateHuntEnabled } from './pirates.mjs';
 import { runLeagueChallenge } from './league-challenge.mjs';
 import { recoverLeagueOrder } from './league-order.mjs';
 import {claimGuildTitleReward} from './guild-title-rewards.mjs';
@@ -49,7 +50,9 @@ import { surveyDailies, runDailies } from './dailies.mjs';
 import { surveyWorld, planWorld, runWorldRound, displayBuilding } from './world.mjs';
 import { createFactorySchedule } from './factory-schedule.mjs';
 import { createLoopScheduler } from './loop-scheduler.mjs';
+import { checkSeasonMerit } from './season-merit.mjs';
 import { createActionGuard, nativePreferenceEnabled, needsCargoDemand, exactAutomationId } from './automation-policy.mjs';
+import { hasResidentMaterialRules } from './resident-materials.mjs';
 import { surveyBaseAutomation, planBaseAutomation, observeBaseAutomationPlan, runBaseAutomation, baseDemands } from './base-automation.mjs';
 import { hasBaseWork } from './automation-settings.mjs';
 import { runMuseumDisplay } from './museum-display.mjs';
@@ -74,6 +77,7 @@ import { claimExtraRewards, extraRewardKeys } from './extra-rewards.mjs';
 
 import { setTimeout as pause } from 'node:timers/promises';
 import { claimRewards } from './claim-rewards.mjs';
+import { upgradeAfk } from './afk-upgrade.mjs';
 import { claimWeekly, runLinkage, weekSchedule, readWeekOrder, runAutomaticWeekOrder } from './activities.mjs';
 import { automationTasks, dailyTaskKey, defaultCompassSpinCount, worldTaskKey } from './automation.mjs';
 import { automationControls } from './automation-controls.mjs';
@@ -106,6 +110,7 @@ export async function runLoop(client, protocol, {
   isTrialBusy = () => false, isPirateBusy = () => false,
   challengeRun = createChallengeRun(),
   getSettings = () => null, getHeroSettings = getSettings, getBlockedCollectionTypes, onFishBookComplete,
+  getAfkSettings = getSettings, getAfkClaimHours = () => getAfkSettings()?.afk?.claimIntervalHours,
   usageLedger = null, heroUsageLedger = usageLedger,
   getEveryMs = () => everyMs,
   schedule = work => work(),
@@ -183,6 +188,13 @@ export async function runLoop(client, protocol, {
     && isEnabled('merchantTrade'));
   const merchantActive = () => merchantSelected() && runtimeActive();
   const serverNowSeconds = () => Math.floor((Date.now() + (client.serverClockOffsetMs || 0)) / 1000);
+  let meritCheckAt = 0;
+  const meritNext = () => getSettings()?.seasonMerit?.enabled && !stop.aborted
+    ? meritCheckAt * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
+  const worldOnlineNext = () => {
+    if (!isEnabled?.('worldOnlineRewards')) return Infinity;
+    return (rewards.scheduledAt('worldOnlineRewards') ?? 0) * 1000 - (client.serverClockOffsetMs || 0);
+  };
   let merchantRunAfter = 0;
   const merchantNext = () => merchantSelected()
     ? Math.max(merchantRunAfter, merchantMonitor.nextCheckAt * 1000 - (client.serverClockOffsetMs || 0)) : Infinity;
@@ -268,6 +280,10 @@ export async function runLoop(client, protocol, {
         .some(member => member && !member.isNpc && (p.chasePlayerIds?.length || p.chaseNames.includes(member.name))))) treasureScan.invalidate();
     }
     if (name === 'SCWarDeclaration' || name === 'SCCityWarTime') { recallStarts.cityWar = null; cityWarScan.invalidate(); }
+    if (name === 'SCCityWarTime' || name === 'SCDailyTaskReset') {
+      rewards?.clearTask('worldOnlineRewards');
+      if (isEnabled?.('worldOnlineRewards')) scheduler.wake();
+    }
     const now = serverNowSeconds();
     const inWar = cityWarState?.startTime <= now && now < cityWarState?.endTime;
     if (inWar && name === 'SCity') cityWarScan.invalidate();
@@ -303,6 +319,7 @@ export async function runLoop(client, protocol, {
   const fleetScans = { treasure: treasureScan, cityWar: cityWarScan, radar: radarScan };
   const scanOptions = new Map(Object.keys(fleetScans).map(key => [key, JSON.stringify(getSettings()?.[key])]));
   const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; siliconVersion++;
+    meritCheckAt = 0;
     const settings = getSettings();
     dispatchSettingsPending = Boolean((cityWarState && !cityWarEnabled(settings)) || watchFleetMaintenance(client).held().length);
     for (const [key, scan] of Object.entries(fleetScans)) {
@@ -341,7 +358,7 @@ export async function runLoop(client, protocol, {
   scheduler.addCleanup(() => watchFleetMaintenance(client).hold([]));
   // Main-round checkpoints and the idle wait consult the same fleet deadlines.
   const mainScanNext = () => Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), radarScan.nextAt(), resourceFieldsNext());
-  scheduler.listen(client, 'pong', () => scheduler.wakeIfEarlier(Math.min(treasureScan.nextAt(), cityWarScan.nextAt())));
+  scheduler.listen(client, 'pong', () => scheduler.wakeIfEarlier(Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), worldOnlineNext())));
   const dispatchNext = () => dispatchSettingsPending ? 0 : Math.min(
     mainScanNext(), siliconNext(),
     fleetMaintenanceEnabled(getSettings()) ? maintenanceAt : Infinity,
@@ -393,9 +410,31 @@ export async function runLoop(client, protocol, {
       try {const value=await work();for(const key of active){if(rewards?.status(key)===before.get(key))rewards?.observe(key,'已检查，当前没有新增可执行动作');rewards?.expect(key,rewards.now()+Math.ceil(getEveryMs()/1000));}return value;}
       catch(error){for(const key of active)rewards?.observe(key,error.message,'error');throw error;}
     }
-    let afkDeadline;
-    const rememberDeadline = time => { afkDeadline = time; };
+    let afkDeadline = Date.now() + 60_000;
+    let scheduledAfkHours = settings?.afk?.claimIntervalHours;
+    const rememberDeadline = time => {
+      afkDeadline = time;
+      scheduledAfkHours = getSettings()?.afk?.claimIntervalHours;
+    };
+    const nextAfkCheck = () => {
+      if (!isEnabled || !enabled('afk')) return Infinity;
+      return scheduledAfkHours === getSettings()?.afk?.claimIntervalHours ? afkDeadline : 0;
+    };
     const logReward = (entry, category = '领奖') => stepLog('tasks')({ title: entry.label, ...entry, taskKey:entry.taskKey||entry.key, category });
+    async function checkMeritDue() {
+      if (meritNext() > Date.now()) return;
+      meritCheckAt = serverNowSeconds() + 15;
+      try {
+        const pref = getSettings().seasonMerit;
+        const result = await checkSeasonMerit(client, player, { ledger: usageLedger,
+          getPreference: () => getSettings()?.seasonMerit,
+          enabled: () => !stop.aborted && client.connected && runtimeActive() });
+        if (getSettings()?.seasonMerit === pref) meritCheckAt = result.nextAt;
+        const entry = { ...result, taskKey: 'seasonMerit', label: '赛季自动偷榜' };
+        summary.tasks.results.push(entry);
+        logReward(entry, '赛季');
+      } catch (error) { phaseFailure('tasks', '赛季自动偷榜', error, 'seasonMerit'); }
+    }
     const reportTrial = (key, raids, entry, raidId) => {
       if (entry.pending) entry = { ...entry, status: 'pending' };
       summary.dailies.results.push(entry);
@@ -406,8 +445,7 @@ export async function runLoop(client, protocol, {
     const allowDaily = (id, action) => !(getSettings() && action.request === 'ClickGoldRequest' && !action.body.free) && enabled(dailyTaskKey(id, action));
     const allowWorld = kind => enabled(worldTaskKey(kind));
     const active = key => !!isEnabled && selected(key) && runtimeActive();
-    const aliases = { worldOnlineRewards:['worldOnline'],
-      festivalActiveRewards:['festivalActive'], battleReportRewards:['campaignReports'],
+    const aliases = { festivalActiveRewards:['festivalActive'], battleReportRewards:['campaignReports'],
       weekSupplyFree:['weekChipFree','weekUniqueFree'],
       merchantRewards:['tradeTasks'], festivalFreeGift:['festivalGifts'],
       riverScore:['snowballFree'], riverHelp:['snowballFree'],
@@ -417,6 +455,19 @@ export async function runLoop(client, protocol, {
       && (enabled(key) || Boolean((getSettings() || key === 'battleReportRewards') && aliases[key]?.some(enabled)));
     const serviceActive = key => isActivityTaskAvailable(key, client) && nativePreferenceEnabled(getSettings(), key)
       && (active(key) || Boolean((getSettings() || key === 'battleReportRewards') && aliases[key]?.some(active)));
+    async function checkWorldOnline() {
+      if (worldOnlineNext() > Date.now()) return;
+      // 读取失败时也留出退避时间。确定的开场、档位或重试时间由领取流程覆盖。
+      rewards.defer('worldOnlineRewards', rewards.now() + 60);
+      try {
+        const entry = await claimWorldOnlineReward(client, config, player, {
+          ledger: usageLedger, enabled: () => serviceActive('worldOnlineRewards'), scheduler: rewards,
+        });
+        summary.tasks.results.push(entry);
+        if (!entry.skipped) summary.tasks.planned++;
+        logReward({ ...entry, taskKey: 'worldOnlineRewards' }, '联盟/城战');
+      } catch (error) { phaseFailure('tasks', '城战在线奖励', error, 'worldOnlineRewards'); }
+    }
     const takeoverReason = key => {
       if (key === 'heroGrowth') return '指定英雄养成';
       return null;
@@ -450,6 +501,34 @@ export async function runLoop(client, protocol, {
         : reasons.join('；') || '本轮没有需要调整的原生生产目标';
       stepLog('world')({ taskKey: 'nativeProduce', title: '原生自动生产目标', skipped: true, reason });
     }
+    async function checkCargo(cargoLoadLimits, actionGuard, current = () => true) {
+      const active = () => current() && enabled('cargo');
+      if (!isEnabled || !active()) return;
+      const unlockLevel = config?.tables?.CargoUnlockCfg?.data?.[0]?.playerLevel ?? 9;
+      try {
+        let waitReason;
+        if (player?.level >= unlockLevel) {
+          waitReason = '已检查贸易港，暂无可交付或领取的货物';
+          await serviceCargo(client, config, {
+            enabled: active, getSettings, ledger: usageLedger, cargoLoadLimits,
+            beforeAction: actionGuard.before, afterAction: actionGuard.after, cancelAction: actionGuard.cancel,
+            log(title, details) {
+              waitReason = details?.reason;
+              const entry = { taskKey: 'cargo', title, note: title, ok: !details?.skipped, ...details };
+              summary.world.planned++;
+              summary.world.results.push(entry);
+              stepLog('world')(entry);
+            },
+          });
+        } else {
+          waitReason = player?.level ? '贸易港需要角色达到 ' + unlockLevel + ' 级' : '角色等级尚未同步';
+        }
+        if (waitReason && active()) {
+          rewards.observe('cargo', waitReason);
+          rewards.expect('cargo', rewards.now() + Math.ceil(getEveryMs() / 1000));
+        }
+      } catch (error) { phaseFailure('world', '贸易港', error); }
+    }
     // 主轮内已持有账号队列，直接调用；轮间由 schedule 调用。推送回调不执行协议。
     async function checkFactoryDue({ checkUpgrade = false, checkpoint = false } = {}) {
       if (stop.aborted || client.connected === false || checkpoint && !factorySchedule.hasChecked()) return;
@@ -460,31 +539,40 @@ export async function runLoop(client, protocol, {
         const currentSettings = getSettings();
         const current = () => !stop.aborted && runtimeActive() && client.connected !== false && currentSettings === getSettings();
         const canFactory = key => current() && factoryDue && factorySchedule.active() && enabled(key);
-        const holdForOrders = canFactory('startProduce') || enabled('finishOrder') || checkUpgrade;
+        const simulateNative = currentSettings?.factory?.strategy === 'nativeSimulation';
+        const holdForOrders = (!simulateNative && canFactory('startProduce')) || enabled('finishOrder') || checkUpgrade;
+        const cargoDemand = (!simulateNative || holdForOrders) && needsCargoDemand(currentSettings);
+        const readCargo = (enabled('cargo') && holdForOrders) || cargoDemand;
         let version = factorySchedule.version();
+        const demandVersion = factorySchedule.demandVersion();
         const survey = await surveyWorld(client, protocol, { config, player,
           includeProductionTiming: canFactory('startProduce') && currentSettings?.factory?.produce !== false,
-          includeWeekOrder: holdForOrders || needsCargoDemand(currentSettings),
-          includeCargo: (enabled('cargo') && holdForOrders) || needsCargoDemand(currentSettings) });
+          includeWeekOrder: holdForOrders || cargoDemand,
+          includeCargo: readCargo });
         // 募兵、上船和订单可能已改变需求，不能沿用主轮的备料快照。
         let demand = [];
-        if (currentSettings && canFactory('startProduce')) {
+        if (currentSettings && canFactory('startProduce') && (!simulateNative || checkUpgrade)) {
           const extra = await surveyBaseAutomation(client, protocol, config, player, currentSettings, survey,
             { ledger: usageLedger, enabled: current });
           if (current()) demand = baseDemands(extra, config, currentSettings);
         }
         const orderRead = !survey.notes.some(note => note.startsWith('本轮未能读取商人订单'));
+        const checkMaterialOrders = factoryDue && hasResidentMaterialRules(currentSettings?.resident);
         const allow = kind => {
           if (!current()) return false;
+          if (kind === 'finishOrder' || kind === 'denyOrder') return checkMaterialOrders && enabled(kind);
           if (kind === 'gainFactory') return canFactory('collect');
           if (kind === 'finishUpgrade') return checkUpgrade && enabled('finishUpgrade');
           if (kind === 'upgrade') return checkUpgrade && enabled('upgrade') && orderRead;
-          return ['startProduce', 'nativeProduce'].includes(kind) && canFactory('startProduce') && orderRead;
+          return ['startProduce', 'nativeProduce'].includes(kind) && canFactory('startProduce') && (simulateNative || orderRead);
         };
-        const plan = planWorld(survey, { config, enabled: allow, settings: currentSettings, blockedCollectionTypes: getBlockedCollectionTypes?.(), usage: usage(), extraDemand: demand, factoryWaitHistory });
+        const plan = planWorld(survey, { config, enabled: allow, settings: currentSettings, blockedCollectionTypes: getBlockedCollectionTypes?.(), usage: usage(), extraDemand: demand, factoryWaitHistory, trackRefills:true });
+        // 工厂巡检只处理材料规则换单；奖励筛选留给常规订单检查。
+        plan.actions = plan.actions.filter(step => step.kind !== 'denyOrder' || step.materialRule);
         if (currentSettings?.factory?.cooperateNative && allow('startProduce')) observeNativePlan(survey, plan);
         const freshGuard = runtimeGuard(createActionGuard(client, getSettings, usageLedger, { player, enabled: current }));
         const result = await runWorldRound(client, protocol, plan, { ...harvestOptions, allowMutate, enabled: allow, onStep: stepLog('world'),
+          factoryPlanCurrent: step => demandVersion === factorySchedule.demandVersion() && (!step.queueReplan || version === factorySchedule.version()),
           beforeStep: freshGuard.before, afterStep: freshGuard.after, cancelStep: freshGuard.cancel });
         summary.world.planned += result.results.length;
         summary.world.results.push(...result.results);
@@ -494,9 +582,16 @@ export async function runLoop(client, protocol, {
           state = normalize(await client.request('OnWaterRequest', {}, 'OnWaterResponse')).building;
         }
         // 升级检查不能把尚未到期的工厂兜底时钟一再向后推迟。
-        if (current() && factoryDue) factorySchedule.checked(state, { version, slots: survey.factorySlots,
+        if (current() && factoryDue) factorySchedule.checked(state, { version, demandVersion, slots: survey.factorySlots,
+          replan: result.results.some(entry => entry.step.queueReplan && entry.ok),
           progressed: factoryProgress(result.results) });
         publishFactoryDeadline();
+        const cargoHarvest = result.results.some(({ ok, step, body }) => ok && step?.kind === 'gainFactory'
+          && (!readCargo || survey.orderCheckError || !Array.isArray(body?.products?.asset)
+            || body.products.asset.some(item => survey.cargoOrder.has(item.id))));
+        if (cargoHarvest) {
+          await checkCargo(plan.cargoLoadLimits, freshGuard, current);
+        }
       } catch (error) {
         if (stop.aborted) return;
         if (factoryDue) factorySchedule.failed();
@@ -552,6 +647,19 @@ export async function runLoop(client, protocol, {
       prepareDispatch: () => refreshCityWarReservations(client, protocol, config, player, getSettings),
       wait: (ms, _value, { signal } = {}) => sleep(ms, signal),
       signal: typeof stop.throwIfAborted === 'function' ? stop : undefined };
+    async function checkPirateSweeps() {
+      if (!isEnabled || !getSettings() || !enabled('pirate')) return;
+      try {
+        await runPirateSweeps(client, config, player, {
+          getSettings, ledger: usageLedger, enabled: () => enabled('pirate'), scheduler: rewards,
+          report(entry) {
+            summary.dailies.results.push(entry);
+            if (!entry.skipped) summary.dailies.planned++;
+            stepLog('dailies')({ ...entry, title: entry.label, taskKey: 'pirate' });
+          },
+        });
+      } catch (error) { phaseFailure('dailies', '海盗日常扫荡', error, 'pirate'); }
+    }
     async function checkDispatch() {
       if (!scheduler.active()) return;
       dispatchSettingsPending = false;
@@ -567,7 +675,7 @@ export async function runLoop(client, protocol, {
       // 城战时间窗先核实；其余任务按配置检查，空闲且无预留的舰队可共享。
       if(getSettings()?.cityWar.reserveDuringWar)await checkCityWar();
       for (const task of dispatchOrder(getSettings())) {
-        if (task === 'pirateHunt' && !pirateChecked) {
+        if (task === 'pirateHunt' && !pirateChecked && pirateHuntEnabled(getSettings())) {
           pirateChecked = true;
           await runChallengeRound(client, config, { ...challengeOptions, mode: 'pirate', report: serviceReport('world', '海盗首杀') });
         }
@@ -855,7 +963,7 @@ export async function runLoop(client, protocol, {
         try {
            const includeTask = id => id === 1007 || (id === 1010 && settings)
              ? false : !isEnabled || dailyKeys[id]?.some(enabled);
-          const survey = await surveyDailies(client, protocol, { config, player, includeTask, probeGift: !isEnabled, idle: !!isEnabled, allowRecruitTickets: false, settings, ledger: usageLedger });
+          const survey = await surveyDailies(client, protocol, { config, player, includeTask, probeGift: !isEnabled, idle: !!isEnabled, allowRecruitTickets: false, settings, afkClaimHours: getAfkClaimHours(), ledger: usageLedger });
           for (const entry of survey.tasks) for (const key of dailyKeys[entry.task.id]??[]) rewards?.observe(key, entry.reason || (Number.isFinite(entry.task.progress)&&Number.isFinite(entry.task.targetProgress)?entry.task.progress+'/'+entry.task.targetProgress+(entry.task.progress>=entry.task.targetProgress?' · 今日目标已完成':' · 等待执行'):'已读取任务状态'));
            const recruit = survey.tasks.find(entry => entry.task.id === 1002 && entry.status === 'waiting');
            if (recruit && (includeRepeatedWaits || recruit.reason !== lastRecruitWait)) stepLog('dailies')({ title: recruit.task.title, skipped: true, reason: recruit.reason, taskKey: 'freeRecruit' });
@@ -906,10 +1014,8 @@ export async function runLoop(client, protocol, {
         } catch (error) { phaseFailure('dailies', '折扣商店', error, 'shop'); }
       }
       yield;
-      if(isEnabled&&settings&&enabled('pirate')){
-        try{await runPirateSweeps(client,config,player,{getSettings,ledger:usageLedger,enabled:()=>enabled('pirate'),scheduler:rewards,report:entry=>{summary.dailies.results.push(entry);if(!entry.skipped)summary.dailies.planned++;stepLog('dailies')({...entry,title:entry.label,taskKey:'pirate'});}});}
-        catch(error){const entry={title:'海盗日常扫荡',taskKey:'pirate',ok:false,error:error.message};summary.dailies.results.push(entry);stepLog('dailies')(entry);}
-      }
+      const sweepAfterDispatch = !pirateChecked && pirateHuntEnabled(getSettings());
+      if (!sweepAfterDispatch) await checkPirateSweeps();
       if (settings?.schedule?.leagueChallenge && enabled('leagueChallenge')) {
         const taskKey = 'leagueChallenge';
         try {
@@ -927,10 +1033,30 @@ export async function runLoop(client, protocol, {
       }
       if (isEnabled && groupEnabled('领奖')) {
         const results = await observed(['tasks','dailyRewards','chests','gift','mail','afk'],()=>claimRewards(client, protocol, config, logReward, enabled, rememberDeadline, rewards, player, { settings, getSettings }));
-        summary.tasks = { planned: results.length, results };
+        summary.tasks.planned += results.length;
+        summary.tasks.results.push(...results);
         try { await claimAfkAdNow(); } catch (error) { phaseFailure('tasks', '闯关挂机广告收益', error); }
       }
       yield;
+      const afkEpoch = client.connectionEpoch;
+      const upgradeEnabled = () => client.connectionEpoch === afkEpoch && client.connected !== false
+        && enabled('afkUpgrade') && getAfkSettings()?.schedule?.afkUpgrade === true;
+      while (upgradeEnabled()) {
+        let entry;
+        try {
+          entry = await upgradeAfk(client, protocol, config, player, { ledger: usageLedger ?? heroUsageLedger, guard, enabled: upgradeEnabled });
+          summary.tasks.results.push(entry);
+          if (!entry.skipped) summary.tasks.planned++;
+          logReward({ ...entry, label: entry.label ?? '自动升级挂机等级', taskKey: 'afkUpgrade' }, '挂机升级');
+          // 升级回包可能更新本段计时，重新核对已开启的领取任务。
+          if (entry.ok || (entry.status === 'pending' && !entry.skipped)) rememberDeadline(0);
+        } catch (error) {
+          phaseFailure('tasks', '自动升级挂机等级', error, 'afkUpgrade');
+          break;
+        }
+        yield;
+        if (entry.status !== 'confirmed') break;
+      }
       if (isEnabled && enabled('adShop')) {
         await observed(['adShop'],()=>claimAdShop(client, config, { ...adChannel, player, getSettings, enabled: () => enabled('adShop'),
           schedule: rewards, report(entry) {
@@ -967,14 +1093,6 @@ export async function runLoop(client, protocol, {
           report: (entry, id, mode) => reportTrial(mode === 'paid' ? 'trialPaidSweep' : 'trialAdSweep', raids, entry, id) });
       }
       yield;
-      if (isEnabled && serviceEnabled('worldOnlineRewards')) {
-        try {
-          const entry = await claimWorldOnlineReward(client, config, player, { ledger: usageLedger, enabled: () => serviceActive('worldOnlineRewards'), scheduler: rewards });
-          summary.tasks.results.push(entry);
-          if (!entry.skipped) summary.tasks.planned++;
-          logReward({...entry,taskKey:'worldOnlineRewards'}, '联盟/城战');
-        } catch (error) { phaseFailure('tasks', '城战在线奖励', error, 'worldOnlineRewards'); }
-      }
       if (isEnabled) {
         const extraReport=entry=>{summary.tasks.results.push(entry);if(!entry.skipped)summary.tasks.planned++;logReward(entry,'免费领奖');};
         for(const [key,service] of [['vipDaily',claimVipDaily],['guildTitleReward',claimGuildTitleReward],['limitedFreeGifts',claimLimitedFree],['weekHeroStar',claimWeekHeroStar],['pirateRankRewards',(c,f,o)=>claimOpenRank(c,f,o,3)],['warRankRewards',(c,f,o)=>claimOpenRank(c,f,o,4)],['festivalActiveRewards',claimFestivalActive],['battleReportRewards',claimReportRewards],['leagueCollect',claimLeagueCollect],['leaguePassRewards',claimLeaguePass],['weekSupplyFree',claimWeekSupply],['worldBossRewards',claimWorldBossDamage],['comicDrama',claimComicDrama],['tournamentDailyGift',claimTournamentDaily]]) {
@@ -1036,7 +1154,7 @@ export async function runLoop(client, protocol, {
       if (isEnabled) {
         // 保存的旧开关仍可用；有详细配置时，重叠协议统一走新账本，防止跨入口重发。
         const report = serviceReport('tasks', '兼容领奖');
-        const mapped = new Set(['worldOnline','tradeTasks','worldBossDamage','vipDaily','campaignReports','weekChipFree','weekUniqueFree','festivalActive','snowballFree']);
+        const mapped = new Set(['tradeTasks','worldBossDamage','vipDaily','campaignReports','weekChipFree','weekUniqueFree','festivalActive','snowballFree']);
         const rewardActive = key => legacyActive(key) &&
           !['guildTitleReward','heroRecruitRewards'].includes(key) &&
           !(getSettings() && (mapped.has(key) || ['festivalSign','compassSpin','weekHeroStar','weekOrderSubmit'].includes(key)));
@@ -1176,20 +1294,25 @@ export async function runLoop(client, protocol, {
           } catch (error) { phaseFailure('world', '广告加速', error); }
         }
         const usesOrders = allowWorld('finishOrder') || allowWorld('denyOrder');
+        const simulateNative = settings?.factory?.strategy === 'nativeSimulation';
+        const factoryOrders = !simulateNative && allowWorld('startProduce');
+        const readsOrders = usesOrders || factoryOrders || allowWorld('farm') || allowWorld('upgrade');
+        const cargoDemand = needsCargoDemand(settings) && (!simulateNative || readsOrders
+          || allowWorld('speedUpProduce') && settings.factory.speedUpSources.includes('cargo'));
         const factoryReadVersion = factorySchedule.version();
+        const demandVersion = factorySchedule.demandVersion();
         const survey = await surveyWorld(client, protocol, { config, player,
           includeProductionTiming: allowWorld('startProduce') && settings?.factory?.produce !== false,
-          includeCargo: needsCargoDemand(settings) || (!!isEnabled && enabled('cargo') && (allowWorld('startProduce') || usesOrders)),
-          includeWeekOrder: needsCargoDemand(settings) || (allowWorld('speedUpProduce') && settings?.factory.speedUpSources.includes('merchant'))
-            || usesOrders || allowWorld('startProduce') || allowWorld('farm') || allowWorld('upgrade') });
-        if (settings && ((allowWorld('startProduce') && (settings.factory.demandFirst || settings.alliance?.enabled &&
+          includeCargo: cargoDemand || (!!isEnabled && enabled('cargo') && (factoryOrders || usesOrders)),
+          includeWeekOrder: readsOrders || cargoDemand || (allowWorld('speedUpProduce') && settings?.factory.speedUpSources.includes('merchant')) });
+        if (settings && ((allowWorld('startProduce') && (!simulateNative || readsOrders) && (settings.factory.demandFirst || settings.alliance?.enabled &&
           settings.alliance.recruit && settings.alliance.recruitProduction || settings.guildShip?.enabled && settings.guildShip.produceMissing)) || settings.factory.speedUpSources.length > 0)) {
           const extra = await surveyBaseAutomation(client, protocol, config, player, settings, survey, { ledger: usageLedger, enabled: () => !stop.aborted && runtimeActive() && client.connected !== false });
           extraDemand = baseDemands(extra, config, settings);
         }
-        if (factorySchedule.active())
-          factorySchedule.checked(survey.factories, { version: factoryReadVersion, slots: survey.factorySlots, progressed: true });
-        const plan = planWorld(survey, { config, enabled: allowWorld, factoryWaitHistory,
+        if (factorySchedule.active() || factorySchedule.due())
+          factorySchedule.checked(survey.factories, { version: factoryReadVersion, demandVersion, slots: survey.factorySlots, progressed: true });
+        const plan = planWorld(survey, { config, enabled: allowWorld, factoryWaitHistory, trackRefills:true,
           settings, blockedCollectionTypes: getBlockedCollectionTypes?.(), usage: usage(), extraDemand,
           allowSpeedUp: isEnabled ? enabled('speedUp') : allowSpeedUp,
           allowReroll: isEnabled ? enabled('denyOrder') : allowReroll,
@@ -1244,6 +1367,7 @@ export async function runLoop(client, protocol, {
         if (plan.actions.length) {
           const result = await runWorldRound(client, protocol, plan, { ...harvestOptions,
             allowMutate, enabled: allowWorld, rejected: rejected.world, onStep: stepLog('world'),
+            factoryPlanCurrent: step => demandVersion === factorySchedule.demandVersion() && (!step.queueReplan || factoryReadVersion === factorySchedule.version()),
           });
           summary.world.planned += result.followupCount;
           summary.world.results.push(...result.results);
@@ -1252,7 +1376,8 @@ export async function runLoop(client, protocol, {
           try {
             const factoryVersion = factorySchedule.version();
             const after = normalize(await client.request('OnWaterRequest', {}));
-            if (factorySchedule.active()) factorySchedule.checked(after.building, { version: factoryVersion,
+            if (factorySchedule.active()) factorySchedule.checked(after.building, { version: factoryVersion, demandVersion,
+              replan: summary.world.results.some(entry => entry.step?.queueReplan && entry.ok),
               slots: survey.factorySlots, progressed: factoryProgress(summary.world.results) });
             if (enabled('upgrade')) {
               summary.world.upgrades = [];
@@ -1300,32 +1425,7 @@ export async function runLoop(client, protocol, {
             publishFactoryDeadline();
           } catch (error) { factorySchedule.failed(); publishFactoryDeadline(); phaseFailure('world', '核对海面建筑状态', error); }
         }
-        if (isEnabled && enabled('cargo')) {
-          const unlockLevel = config?.tables?.CargoUnlockCfg?.data?.[0]?.playerLevel ?? 9;
-          try {
-            let waitReason;
-            if (player?.level >= unlockLevel) {
-              waitReason = '已检查贸易港，暂无可交付或领取的货物';
-              await serviceCargo(client, config, {
-                enabled: () => enabled('cargo'), getSettings, ledger: usageLedger,
-                beforeAction: guard.before, afterAction: guard.after, cancelAction: guard.cancel,
-                log(title, details) {
-                  waitReason = details?.reason;
-                  const entry = { taskKey: 'cargo', title, note: title, ok: !details?.skipped, ...details };
-                  summary.world.planned++;
-                  summary.world.results.push(entry);
-                  stepLog('world')(entry);
-                },
-              });
-            } else {
-              waitReason = player?.level ? '贸易港需要角色达到 ' + unlockLevel + ' 级' : '角色等级尚未同步';
-            }
-            if (waitReason && enabled('cargo')) {
-              rewards.observe('cargo', waitReason);
-              rewards.expect('cargo', rewards.now() + Math.ceil(getEveryMs() / 1000));
-            }
-          } catch (error) { phaseFailure('world', '贸易港', error); }
-        }
+        await checkCargo(plan.cargoLoadLimits, guard);
       }
       yield;
       const latest = getSettings();
@@ -1353,7 +1453,7 @@ export async function runLoop(client, protocol, {
             const states = entries.map(entry => entry.status === 'pending' ? 'pending' : entry.ok === false && !entry.skipped ? 'error' : entry.skipped ? 'waiting' : 'ok');
             const state = ['pending', 'error', 'waiting', 'ok'].find(value => states.includes(value)) ?? 'waiting';
             rewards?.observe('museum.display', text, state);
-            const base = ['enabled', 'upgrade', 'revenue', 'achievements'].some(key => getSettings()?.museum[key]) ? rewards?.status('museum.runEnabled') : null;
+            const base = ['enabled', 'upgrade', 'revenue', 'achievements', 'unlockCases'].some(key => getSettings()?.museum[key]) ? rewards?.status('museum.runEnabled') : null;
             const combined = ['pending', 'error', 'waiting', 'ok'].find(value => value === state || value === base?.state);
             rewards?.observe('museum.runEnabled', [base?.text, text].filter(Boolean).join('；'), combined);
           }
@@ -1383,9 +1483,15 @@ export async function runLoop(client, protocol, {
       await checkExtended();
       yield;
       await checkDispatch();
+      if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: mainScanNext, runPending: checkDispatch,
+      nextAt: () => Math.min(mainScanNext(), worldOnlineNext(), meritNext()),
+      runPending: async () => {
+        await checkMeritDue();
+        if (mainScanNext() <= Date.now()) await checkDispatch();
+        await checkWorldOnline();
+      },
       afterStep: () => checkFactoryDue({ checkpoint: true }),
     });
     mainRoundFinished = true;
@@ -1404,10 +1510,9 @@ export async function runLoop(client, protocol, {
           const weeklyAt = nextWeeklyActivityBoundary(client, getWeeklySettings(), roundStartedMs);
           const activityAt = activityVersion !== roundActivityVersion ? 0
             : nextActivityBoundary(client, activityConfigured, roundStartedMs);
-          const afkAt = isEnabled && enabled('afk') ? (afkDeadline ?? Date.now() + 60_000) : Infinity;
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), extendedNext(), merchantNext(), appointmentNext(),
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), meritNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
-            antiqueEnabled(getSettings()) ? antiqueAt : Infinity, afkAt);
+            antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
           if (!scheduler.active() || Date.now() >= waitStartedAt + getEveryMs()) break;
           if (activityVersion !== roundActivityVersion || activityAt <= Date.now() || weeklyAt <= Date.now()) {
@@ -1416,6 +1521,8 @@ export async function runLoop(client, protocol, {
           }
           // 推送或保存设置可能早于原定时间唤醒；必须重读当前到期时间与开关。
           await scheduler.runDue('dispatch', dispatchNext, checkDispatch);
+          await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
+          await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();
           if (factorySchedule.due() || checkUpgrade) {
             await scheduler.runDue('factory', () => Math.min(factorySchedule.nextAt(),
@@ -1426,15 +1533,11 @@ export async function runLoop(client, protocol, {
           await scheduler.runDue('extended', extendedNext, checkExtended);
           await scheduler.runDue('appointments', appointmentNext, checkAppointments);
           await scheduler.runDue('antique', () => antiqueEnabled(getSettings()) ? antiqueAt : Infinity, checkAntique);
-          if (afkAt <= Date.now() && enabled('afk')) {
-            afkDeadline = undefined;
-            await scheduler.runDue('afk', () => enabled('afk') ? afkAt : Infinity, async () => {
-              if (!enabled('afk')) return;
-              await claimRewards(client, protocol, config, logReward, key => key === 'afk' && enabled(key), rememberDeadline, rewards, player, { settings: getSettings() });
-              try { await claimAfkAdNow(); } catch (error) { phaseFailure('tasks', '闯关挂机广告收益', error); }
-            });
-            if (!afkDeadline || afkDeadline <= Date.now()) afkDeadline = Date.now() + 60_000;
-          }
+          await scheduler.runDue('afk', nextAfkCheck, async () => {
+            rememberDeadline(Date.now() + 60_000);
+            await claimRewards(client, protocol, config, logReward, key => key === 'afk' && enabled(key), rememberDeadline, rewards, player, { getSettings });
+            try { await claimAfkAdNow(); } catch (error) { phaseFailure('tasks', '闯关挂机广告收益', error); }
+          });
         }
       }
       catch (error) { if (!stop.aborted) throw error; }

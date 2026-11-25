@@ -188,6 +188,7 @@ function fixture(initial = sampleAccounts()) {
     const refreshProgression = () => {};
     const refreshSavedLineups = async () => {};
     const refreshManualWorld = () => {};
+    const refreshChangedProductionPlan = () => {};
     const refreshActivities = () => {};
     const refreshStages = () => {};
     const refreshLoop = () => {loopAccount=current;renderHostingControl();};

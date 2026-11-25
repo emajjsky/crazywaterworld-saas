@@ -59,6 +59,19 @@ try {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f); s.silicon.fleets[1].enabled = true; f.unknown = true;
     await run(f, s, ledger); assert.deepEqual(f.client.writes.map(row => row.body.index), [0, 1]); assert.equal(pendingPetrol(ledger), 1000);
   });
+  await test('1号舰队已在其他矿位采矿时，2号舰队可选原目标并避开实际占位', async () => {
+    const f = siliconFixture(), settings = siliconSettings(), ledger = usage(f);
+    await run(f, settings, ledger);
+    assert.equal(f.client.writes[0].body.gridId, 5000); assert.equal(f.client.writes[0].body.index, 0);
+    f.occupy('1远征船', 3000, 125);
+    const second = settings.silicon.fleets[1]; second.enabled = true;
+    for (const [tier, gridId, index] of [['ORANGE', 5000, 0], ['BLUE', 3000, 1]]) {
+      second.tiers = [tier];
+      const actions = (await plan(f, settings, ledger)).actions;
+      assert.deepEqual(actions.map(action => action.body), [{ gridId, index, fleetId: '2远征船' }]);
+    }
+    assert.equal(f.client.writes.length, 1);
+  });
   await test('发送前关闭或切换设置取消；明确拒绝取消预算', async () => {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f); let count = 0;
     f.beforeRead = name => { if (name === 'ChipMineListRequest' && ++count === 2) s.silicon.enabled = false; };
@@ -367,6 +380,19 @@ try {
     assert.equal(f.client.writes.length, 0); assert.equal(f.state.blacklist.length, 0);
     await run(f, s, ledger); assert.deepEqual(f.client.writes.map(row => [row.name, row.body.index]), [['ChipMineSendFleetRequest', 1]]);
     assert.equal(ledger.snapshot().counters.siliconAttacks1, 1); assert.equal(ledger.snapshot().counters.siliconPetrol, 500);
+  });
+  await test('有合规 ID 目标时优先按 ID 追杀，ID 目标受保护时回退到手填昵称', async () => {
+    const f = siliconFixture(), s = siliconSettings(), ledger = usage(f), id = '9007199254740995';
+    const policy = hunt(s, ['补充目标']);
+    Object.assign(policy, { huntPlayerIds: [id], opponentOrder: 'powerAsc' });
+    f.state.profiles[id] = { worldId: f.player.worldId, nickname: '已绑定目标', guildIdx: 8 };
+    f.enemy(0, '补充目标', 100);
+    f.enemy(1, '已绑定目标', 800);
+    assert.equal((await plan(f, s, ledger)).actions[0].opponent.matchedPlayerId, id);
+    policy.safePlayers = ['已绑定目标'];
+    assert.equal((await plan(f, s, ledger)).actions[0].opponent.nickname, '补充目标');
+    policy.safePlayers.push('补充目标');
+    assert.equal((await plan(f, s, ledger)).actions[0].opponent, null);
   });
   await test('追杀不会攻击名字仅部分相同或名单外玩家，无目标时可占空位', async () => {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f); hunt(s, ['名单目标']);
