@@ -189,6 +189,7 @@ function fixture(initial = sampleAccounts()) {
     const refreshSavedLineups = async () => {};
     const syncGameLineupPage = () => {};
     const refreshManualWorld = () => {};
+    const refreshChangedManualWorld = () => {};
     const refreshActivities = () => {};
     const refreshStages = () => {};
     const refreshLoop = () => {loopAccount=current;renderHostingControl();};
