@@ -1,6 +1,7 @@
 import { displayMaterial } from './config.mjs';
 import { readOrderReservedStock, beginOrderMaterialSpend, cancelOrderMaterialSpend, confirmOrderMaterialOperation, refreshOrderMaterialSpends } from './order-reservations.mjs';
 import { toNumber } from './client.mjs';
+import { rowsForSeason } from './season-config.mjs';
 
 const key = 'guildOrders';
 const label = '联盟募兵';
@@ -51,7 +52,10 @@ function assets(value, name) {
   return map;
 }
 
-function orderLimit(config, season, level) {
+export function guildOrderQuota(config, player) {
+  const world = amount(player?.worldId, '账号区服', true);
+  const season = Math.floor(world / 1e6) % 1000;
+  if (!season) throw new Error('无法确认当前赛季');
   // The offline client's SeasonUtil.seasonCfgList falls back to the highest
   // season that does not exceed the current one when the config pack has no
   // rows for the current season yet (e.g. new S8+ servers on an old pack);
@@ -61,16 +65,19 @@ function orderLimit(config, season, level) {
   const invalid = () => new Error('缺少或存在异常的联盟募兵次数配置');
   if (!Array.isArray(all) || !all.length
     || all.some(row => !Number.isSafeInteger(row?.season) || row.season < 1)) throw invalid();
-  const configSeason = all.reduce((best, row) => row.season <= season ? Math.max(best, row.season) : best, 0);
-  const available = all.filter(row => row.season === configSeason);
+  const available = rowsForSeason(all, season);
   // A missing season may fall back; a malformed tier must not silently fall
   // back to a different quota (possibly an unlimited one).
   if (available.some(row => !Number.isSafeInteger(row.playerLevel) || row.playerLevel < 1
     || !Number.isSafeInteger(row.maxNum) || row.maxNum < -1)
     || new Set(available.map(row => row.playerLevel)).size !== available.length) throw invalid();
-  const best = available.sort((a, b) => b.playerLevel - a.playerLevel).find(row => row.playerLevel <= level);
+  const best = available.sort((a, b) => b.playerLevel - a.playerLevel).find(row => row.playerLevel <= player.level);
   if (!best) throw invalid();
-  return best.maxNum;
+  return { season, maxNum: best.maxNum };
+}
+
+export function guildOrderCounterChanged(name, body) {
+  return name === 'SCCounterUpdate' && body?.info?.type === counterType;
 }
 
 function countOf(reply) {
@@ -82,6 +89,19 @@ function countOf(reply) {
   return found.length ? amount(found[0].num, '今日联盟募兵次数') : 0;
 }
 
+function configuredLimitReason(doneToday, dailyLimit, recorded) {
+  return dailyLimit > 0 && Math.max(doneToday ?? 0, recorded) >= dailyLimit
+    ? '已达到设置的今日募兵上限 ' + dailyLimit + ' 次' : '';
+}
+
+export function guildOrderProgress(reply, maxNum, dailyLimit = 0, recorded = 0) {
+  const doneToday = countOf(reply);
+  const limitReason = maxNum !== -1 && doneToday >= maxNum
+    ? '已达到游戏每日募兵上限 ' + maxNum + ' 次'
+    : configuredLimitReason(doneToday, dailyLimit, recorded);
+  return { doneToday, limitReason };
+}
+
 async function request(client, protocol, name, enabled) {
   if (!enabled()) throw new Error('账号已暂停或连接已更换');
   const response = name.replace(/Request$/, 'Response');
@@ -89,7 +109,7 @@ async function request(client, protocol, name, enabled) {
   return client.request(name, {}, response);
 }
 
-export async function readGuildOrderView(client, protocol, config, { player, settings = {}, enabled = () => true } = {}) {
+export async function readGuildOrderView(client, protocol, config, { player, settings = {}, enabled = () => true, dailyLimit = 0 } = {}) {
   const view = { state: 'blocked', reason: '', canFinish: false, requirements: [], cities: [], cityId: null,
     doneToday: null, maxNum: null, season: null, nextRefreshTime: null };
   if (!enabled()) return { ...view, reason: '已暂停' };
@@ -99,10 +119,7 @@ export async function readGuildOrderView(client, protocol, config, { player, set
   const guildId = idText(player.guildId);
   if (guildId === '0') return { ...view, reason: '当前账号未加入联盟' };
   if (!guildId || BigInt(guildId) <= 0n || !idText(player.playerId) || BigInt(idText(player.playerId)) <= 0n) return { ...view, reason: '无法确认账号或联盟身份' };
-  const world = amount(player.worldId, '账号区服', true);
-  const season = Math.floor(world / 1e6) % 1000;
-  if (!season) throw new Error('无法确认当前赛季');
-  const maxNum = orderLimit(config, season, player.level);
+  const { season, maxNum } = guildOrderQuota(config, player);
   const stamp = identity(player);
   const guild = (await request(client, protocol, 'GuildInfoRequest', enabled))?.guild;
   if (idText(guild?.guildId) !== guildId || stamp !== identity(player)) throw new Error('账号或联盟身份已变化');
@@ -117,14 +134,14 @@ export async function readGuildOrderView(client, protocol, config, { player, set
   if ([...requirements.keys()].some(id => !known.has(id))) throw new Error('联盟募兵包含未识别的材料配置');
   const cities = list(cityReply?.cities, '联盟城市').map(city => ({ cityId: amount(city?.cityId, '联盟城市编号', true), recommended: city.recommended === true }));
   if (new Set(cities.map(city => city.cityId)).size !== cities.length) throw new Error('联盟城市记录重复');
-  const doneToday = countOf(counterReply);
+  const { doneToday, limitReason } = guildOrderProgress(counterReply, maxNum, dailyLimit);
   const city = cities.find(city => city.recommended) ?? cities[0];
   Object.assign(view, { season, maxNum, doneToday, cityId: city?.cityId ?? null, cities, nextRefreshTime,
     identity: stamp, accountKey: accountKey(player), day: dayOf(now(client)),
     orderKey: JSON.stringify([nextRefreshTime, [...requirements].sort(([a], [b]) => a.localeCompare(b))]) });
   if (stamp !== identity(player) || !enabled()) throw new Error('账号或联盟状态已变化');
   if (nextRefreshTime <= now(client)) return { ...view, reason: '联盟募兵正在刷新，稍后重新检查' };
-  if (maxNum !== -1 && doneToday >= maxNum) return { ...view, reason: '今日联盟募兵已完成 ' + doneToday + ' 次，达到本赛季上限 ' + maxNum };
+  if (limitReason) return { ...view, reason: limitReason };
   if (!requirements.size) return { ...view, reason: '当前没有可提交的联盟募兵物资需求' };
   if (!city) return { ...view, reason: '联盟当前没有可募兵的城市' };
   const { stock, reservations } = await readOrderReservedStock(client, protocol, config, { player, settings, enabled, itemIds:[...requirements.keys()] });
@@ -148,12 +165,15 @@ export async function serviceGuildOrders(client, protocol, config, { player, get
   const delay = seconds => scheduler?.defer(key, scheduler.now() + seconds);
   if (!enabled()) return skip('已暂停');
   if (!Number.isSafeInteger(dailyLimit) || dailyLimit < 0) return skip('联盟募兵每日上限无效');
-  if (scheduler && !scheduler.due(key)) return skip('等待下次检查');
+  if (scheduler && (!scheduler.due(key) || scheduler.scheduledAt?.('guildOrders:quota') > scheduler.now())) return skip('等待下次检查');
   if (busy.has(client)) return skip('正在核对联盟募兵');
   busy.add(client);
   try {
+    const midnight = scheduler?.nextDay?.();
+    const configuredLimit = getSettings()?.alliance?.recruitDailyLimit;
+    const limitCurrent = () => enabled() && getSettings()?.alliance?.recruitDailyLimit === configuredLimit;
     await refreshOrderMaterialSpends(client,player,{enabled});
-    const initial = await readGuildOrderView(client, protocol, config, { player, settings: getSettings(), enabled });
+    const initial = await readGuildOrderView(client, protocol, config, { player, settings: getSettings(), enabled, dailyLimit });
     if (ledger && initial.accountKey) {
       for (const [savedKey, record] of Object.entries(ledger.keyRecords())) {
         const data = record.details;
@@ -166,7 +186,15 @@ export async function serviceGuildOrders(client, protocol, config, { player, get
         }
       }
     }
-    if (dailyLimit > 0 && Math.max(initial.doneToday ?? 0, ledger?.snapshot().counters.guildRecruit ?? 0) >= dailyLimit) { delay(300); return skip('已达到设置的今日募兵上限 ' + dailyLimit + ' 次'); }
+    const gameLimitReached = Number.isSafeInteger(initial.maxNum) && initial.maxNum >= 0 && initial.doneToday >= initial.maxNum;
+    if (Number.isSafeInteger(initial.doneToday) && (gameLimitReached || dailyLimit > 0 && initial.doneToday >= dailyLimit)) {
+      if (limitCurrent() && midnight) scheduler.defer('guildOrders:quota', midnight);
+      return skip(gameLimitReached ? '已达到游戏每日募兵上限 ' + initial.maxNum + ' 次' : configuredLimitReason(initial.doneToday, dailyLimit, 0));
+    }
+    if (dailyLimit > 0) {
+      const reason = configuredLimitReason(initial.doneToday, dailyLimit, ledger?.snapshot().counters.guildRecruit ?? 0);
+      if (reason) { delay(300); return skip(reason); }
+    }
     if (!initial.canFinish) { delay(180); return skip(initial.reason); }
     const saved = pending.get(initial.accountKey);
     if (saved) {
@@ -179,7 +207,7 @@ export async function serviceGuildOrders(client, protocol, config, { player, get
       return skip('上次联盟募兵结果尚未确认，暂不重复提交；请在游戏中核对');
     }
     // Re-read all competing requirements and inventory, not only the order.
-    const current = await readGuildOrderView(client, protocol, config, { player, settings: getSettings(), enabled });
+    const current = await readGuildOrderView(client, protocol, config, { player, settings: getSettings(), enabled, dailyLimit });
     if (!current.canFinish) { delay(180); return skip(current.reason); }
     if (initial.identity !== current.identity || initial.orderKey !== current.orderKey || initial.doneToday !== current.doneToday
       || initial.cityId !== current.cityId || initial.day !== current.day) return skip('订单、次数或联盟城市已变化，下一轮重新核对');
@@ -228,7 +256,10 @@ export async function serviceGuildOrders(client, protocol, config, { player, get
     ledger?.confirm(ticket);
     confirmOrderMaterialOperation(debit);
     await refreshOrderMaterialSpends(client,player,{enabled});
-    delay(60);
+    if (midnight && limitCurrent() && (dailyLimit > 0 && current.doneToday + 1 >= dailyLimit ||
+        current.maxNum >= 0 && current.doneToday + 1 >= current.maxNum)) {
+      scheduler.defer('guildOrders:quota', midnight);
+    } else delay(60);
     return finish({ ok: true, label: label + ' · 已完成 1 次，获得' + rewards.map(item => displayMaterial(config, item.id) + ' ×' + toNumber(item.num)).join('、') });
   } catch (error) {
     delay(180);
