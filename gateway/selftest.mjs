@@ -329,6 +329,18 @@ try {
     assert.equal(data.user.allocations.length, 1);
     const me = await (await fetch(`${userBase}/platform/api/me`, { headers: userJar.header() })).json();
     assert.equal(me.quotaValid, true);
+    const initialFrame = await fetch(`${userBase}/`, {
+      headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() },
+      redirect: 'manual',
+    });
+    if (initialFrame.status === 503) {
+      const page = await initialFrame.text();
+      assert.match(initialFrame.headers.get('cache-control') ?? '', /no-store/);
+      assert.match(page, /fetch\('\/api\/accounts'/);
+      assert.match(page, /gw_retry/);
+    } else {
+      assert.equal(initialFrame.status, 200, '首次 iframe 请求应返回启动提示或已就绪的控制台');
+    }
     const proxied = await waitWorker(userJar);
     assert.deepEqual(proxied.accounts, []);
   });

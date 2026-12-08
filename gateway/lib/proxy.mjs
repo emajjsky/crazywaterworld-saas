@@ -10,7 +10,29 @@ const BLOCKED_PATTERNS = [
   /^\/api\/accounts\/douyin-login\//,
 ];
 
-const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>启动中</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#444}p{font-size:14px}</style></head><body><p>控制台启动中，请稍候…</p></body></html>`;
+const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>控制台启动中</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#444}main{text-align:center;padding:24px}p{font-size:14px}small{color:#8a919f}</style></head><body><main><p>控制台正在启动，请稍候…</p><small>页面会在服务就绪后自动进入</small></main><script>
+(() => {
+  const retry = async () => {
+    try {
+      const response = await fetch('/api/accounts', { cache: 'no-store' });
+      if (response.ok) {
+        location.replace('/?gw_retry=' + Date.now());
+        return;
+      }
+      if (response.status === 401) {
+        location.replace('/platform/login');
+        return;
+      }
+      if (response.status === 403) {
+        location.replace('/platform/expired');
+        return;
+      }
+    } catch {}
+    window.setTimeout(retry, 1000);
+  };
+  window.setTimeout(retry, 500);
+})();
+</script></body></html>`;
 
 const HIDE_CHANNELS_CSS = '<style id="gw-channel-hide">'
   + 'button[data-login-channel="wechat"],button[data-login-channel="douyin"],'
@@ -113,7 +135,13 @@ export function createGatewayProxy({ manager, store }) {
     }
     if (entry.state !== 'running') {
       if (String(req.headers.accept || '').includes('text/html')) {
-        res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'retry-after': '2' });
+        res.writeHead(503, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store, no-cache, must-revalidate',
+          pragma: 'no-cache',
+          expires: '0',
+          'retry-after': '1',
+        });
         res.end(STARTING_PAGE);
       } else {
         res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'retry-after': '2' });
