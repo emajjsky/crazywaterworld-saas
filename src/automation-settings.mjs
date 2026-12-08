@@ -25,7 +25,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 74;
+export const SETTINGS_SCHEMA_VERSION = 75;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -100,12 +100,12 @@ export const DEFAULT_SETTINGS = {
   resourceFields: { enabled: false, refillAfterLoss: false, allocationMode: 'ratio', ratios: { ...defaultResourceFieldAmounts }, quotas: { ...defaultResourceFieldAmounts },
     fleetIds: [], minDurabilityPercent: 80, reserveFleetCount: 1, minLevel: 1, checkEverySeconds: 60 },
   fleetSpeed: { fleets: [1,2,3].map(id => fleetSpeedDefaults(id + '远征船')) },
-  worldBoss: { enabled: false, fleetIds: [], fleetPresets: [], minDurabilityPercent: 80 },
+  worldBoss: { enabled: false, windows: [], fleetIds: [], fleetPresets: [], minDurabilityPercent: 80 },
   radar: { runEnabled:false, enabled:false, repairIdle:false, fleetIds:[], types:['pirate','collect','refugee','spy','fixed'], allowMaterials:false, minDurabilityPercent:80, checkEverySeconds:30 },
-  pirate: { enabled: false },
+  pirate: { enabled: false, windows: [] },
   pirateSweep: { types: ['1'], times1: -1, times2: 1, times3: 1 },
   pirateHunt: { enabled: false, maxFailures: 3, fleetIds: [], minDurabilityPercent: 80, checkEverySeconds: 15 },
-  treasure: { enabled: false, windows: [], autoJoin: false, qualities: Object.keys(treasureQualityLabels), follow: false, followMode: 'trigger', fleetIds: [], followNames: [], followPlayerIds: [], avoidPlayerIds: [],
+  treasure: { enabled: false, windows: [], largeShips: ['1', '2'], autoJoin: false, qualities: Object.keys(treasureQualityLabels), follow: false, followMode: 'trigger', fleetIds: [], followNames: [], followPlayerIds: [], avoidPlayerIds: [],
     rewardItems: [], ...treasureRewardFilterDefaults, ...treasureChaseDefaults, avoidNames: [], allowHostile: false, minDurabilityPercent: 80,
     maxProgress: 90, personalProgressLimit: 20, dailyDispatchLimit: 0, checkEverySeconds: 15, participationMode: 'untilFull', repeatAttack: false,
     autoRepair: false, recallSilicon: false, recallLeadMinutes: 5,
@@ -156,6 +156,7 @@ const constraints = {
   'resourceFields.fleetIds': strings(10), 'resourceFields.minDurabilityPercent': int(100, 1),
   'resourceFields.reserveFleetCount': int(3), 'resourceFields.minLevel': int(100, 1), 'resourceFields.checkEverySeconds': int(3600, 30),
   'worldBoss.fleetIds': strings(10), 'worldBoss.minDurabilityPercent': int(100),
+  'worldBoss.windows': strings(24), 'pirate.windows': strings(24),
   'worldBoss.fleetPresets': { kind: 'fleetLineups' },
   'events.otherOption': int(2,1), 'radar.fleetIds': strings(10), 'radar.types': {...strings(5),values:['pirate','collect','refugee','spy','fixed']},
   'radar.minDurabilityPercent':int(100), 'radar.checkEverySeconds':int(300,10),
@@ -196,7 +197,8 @@ const constraints = {
   'pirateHunt.minDurabilityPercent': int(100), 'pirateHunt.checkEverySeconds': int(60, 5),
   'treasure.fleetIds': strings(10), 'treasure.followNames': strings(30), 'treasure.followPlayerIds': strings(30),
   'treasure.chasePlayerIds': strings(30), 'treasure.chaseNames': strings(30), 'treasure.chaseTargetSeconds': int(3600), 'treasure.chaseDailyDiamondLimit': int(100000000),
-  'treasure.windows': strings(10), 'treasure.chaseWindows': strings(10),
+  'treasure.windows': strings(48), 'treasure.chaseWindows': strings(10),
+  'treasure.largeShips': { ...strings(2), values: ['1', '2'] },
   'treasure.qualities': { ...strings(3), values: Object.keys(treasureQualityLabels) },
   'treasure.rewardItems': strings(100), 'treasure.avoidNames': strings(30),
   'treasure.rewardMatchMode': rewardMatchMode, 'treasure.rewardMinHits': int(100, 1),
@@ -398,6 +400,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   input = migrateVersion61Settings(input);
   input = migrateVersion62Settings(input);
   input = migrateVersion70Settings(input);
+  input = migrateVersion74Settings(input);
   input = migrateMerchantPreset(input, DEFAULT_SETTINGS.merchant);
   if (plain(input?.merchant) && !Object.hasOwn(input.merchant, 'periodPointerLimit')) {
     input = { ...input, merchant: { ...input.merchant, periodPointerLimit: DEFAULT_SETTINGS.merchant.periodPointerLimit } };
@@ -539,9 +542,13 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   for(const key of ['worldBoss','follow','silicon','resourceFields'])if(!output.fleetDispatch.priority.includes(key))output.fleetDispatch.priority.push(key);
   if (output.resourceFields.enabled && !output.resourceFields.fleetIds.length) errors['resourceFields.fleetIds'] = '请选择自动占领资源田的舰队';
   if (output.resourceFields.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['resourceFields.fleetIds'] = '请选择有效的远征舰队';
-  for (const [field, windows] of [['silicon.windows', output.silicon.windows], ['treasure.windows', output.treasure.windows], ['treasure.chaseWindows', output.treasure.chaseWindows]]) {
-    if (windows.some(value => !dailyWindowPattern.test(value))) errors[field] = '时段格式为 HH:mm-HH:mm，每行一个，支持跨午夜';
+  for (const group of ['alliance', 'pirate', 'worldBoss', 'silicon', 'treasure']) {
+    const windows = output[group].windows;
+    if (windows.some(value => !dailyWindowPattern.test(value)) && !(windows.length === 1 && windows[0] === 'none')) {
+      errors[group + '.windows'] = '请选择有效的北京时间时段';
+    }
   }
+  if (output.treasure.chaseWindows.some(value => !dailyWindowPattern.test(value))) errors['treasure.chaseWindows'] = '时段格式为 HH:mm-HH:mm，每行一个，支持跨午夜';
   if (output.pirateHunt.fleetIds.some(value=>! /^[1-9]\d*远征船$/.test(value))) errors['pirateHunt.fleetIds']='请选择有效的海盗首杀舰队';
   if (![1,5,10,50].includes(output.eventActions.compassDrawCount)) errors['eventActions.compassDrawCount']='请选择1、5、10或50次';
   if (output.farm.autoPlant && output.farm.customPlant) errors['farm.customPlant'] = '自动种植和自定义种植只能开启一种';
@@ -823,6 +830,7 @@ settingsMigrations.set(72, settings => plain(settings?.homeland) && !Object.hasO
   ? { ...settings, homeland: { ...settings.homeland, mergeOrders: false } } : settings);
 settingsMigrations.set(73, settings => plain(settings?.homeland) && !Object.hasOwn(settings.homeland, 'warehouseBuffer')
   ? { ...settings, homeland: { ...settings.homeland, warehouseBuffer: false } } : settings);
+settingsMigrations.set(74, migrateVersion74Settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {
@@ -1269,6 +1277,18 @@ function migrateVersion60Settings(settings) {
 function migrateVersion61Settings(settings) {
   if (!plain(settings?.schedule) || Object.hasOwn(settings.schedule, 'afkUpgrade')) return settings;
   return { ...settings, schedule: { ...settings.schedule, afkUpgrade: false } };
+}
+
+function migrateVersion74Settings(settings) {
+  for (const group of ['alliance', 'pirate', 'worldBoss']) {
+    if (plain(settings?.[group]) && !Object.hasOwn(settings[group], 'windows')) {
+      settings = { ...settings, [group]: { ...settings[group], windows: [] } };
+    }
+  }
+  if (plain(settings?.treasure) && !Object.hasOwn(settings.treasure, 'largeShips')) {
+    settings = { ...settings, treasure: { ...settings.treasure, largeShips: ['1', '2'] } };
+  }
+  return settings;
 }
 
 function migrateVersion70Settings(settings) {

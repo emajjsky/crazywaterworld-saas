@@ -32,6 +32,17 @@ await test('没有首杀记录或最高等级目标时等待，不降级或派�
 await test('未知回执持久防重，计数确认后从下一次继续',async()=>{const f=setup();f.state.fail='unknown';await runPirateSweeps(f.client,f.config,f.player,f.options);await runPirateSweeps(f.client,f.config,f.player,f.options);assert.equal(f.calls.filter(c=>c.n==='PirateSweepRequest').length,1);assert.equal(f.ledger.pendingCounters().pirateSweeps,1);f.state.fail=null;f.state.used=1;await runPirateSweeps(f.client,f.config,f.player,f.options);assert.equal(f.state.used,3);assert.equal(f.ledger.pendingCounters().pirateSweeps??0,0);});
 await test('明确拒绝释放次数但不跨轮立即重试',async()=>{const f=setup();f.state.fail='reject';await runPirateSweeps(f.client,f.config,f.player,f.options);await runPirateSweeps(f.client,f.config,f.player,f.options);assert.equal(f.calls.filter(c=>c.n==='PirateSweepRequest').length,1);assert.equal(f.ledger.pendingCounters().pirateSweeps??0,0);});
 await test('关闭开关不执行，预览不写次数记录',async()=>{const f=setup();await runPirateSweeps(f.client,f.config,f.player,{...f.options,enabled:()=>false});assert.equal(f.calls.length,0);await readPirateSweeps(f.client,f.config,f.player,f.settings);assert.deepEqual(f.ledger.keyRecords(),{});assert.equal(f.state.used,0);});
+await test('北京时间跨午夜时段在结束整点停止自动扫荡', async () => {
+ const f = setup();
+ f.settings.pirate.windows = ['23:00-00:00'];
+ const midnight = Date.UTC(2026, 11, 8, 16);
+ f.client.serverClockOffsetMs = midnight - Date.now();
+ await runPirateSweeps(f.client, f.config, f.player, f.options);
+ assert.equal(f.calls.length, 0);
+ f.client.serverClockOffsetMs -= 60000;
+ await runPirateSweeps(f.client, f.config, f.player, f.options);
+ assert.equal(f.state.used, 3);
+});
 await test('海盗扫荡只按海盗开关和扫荡选择执行',async()=>{
  for(const [master,sweep,dailies,expected] of [[true,true,false,3],[false,true,true,0],[true,false,true,0]]){
   const f=setup();

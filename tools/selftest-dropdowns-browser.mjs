@@ -87,6 +87,41 @@ try {
   assert.equal(await page.locator(root + ' > summary').evaluate(node => node === document.activeElement), true);
   console.log('通过：搜索、勾选、自动保存、向上展开、滚动跟随及 Escape 返回焦点');
 
+  await page.locator('[data-config-tab=world]').click();
+  for (const [group, key, count] of [
+    ['treasure', 'treasure', 14], ['silicon', 'silicon', 24], ['alliance', 'alliance', 24],
+    ['pirate-hunt', 'pirate', 24], ['worldBoss', 'worldBoss', 24],
+  ]) {
+    await page.locator(`[data-config-group="${group}"]`).click();
+    const picker = page.locator(`#config-field-${key}-windows`);
+    await picker.locator('summary').click();
+    const options = picker.getByRole('checkbox');
+    await options.first().waitFor();
+    assert.equal(await options.count(), count, key);
+    if (key === 'treasure') {
+      assert.equal(await picker.getByRole('checkbox', { name: '21:00-22:00' }).count(), 1);
+      await picker.getByRole('button', { name: '全天参与时间' }).click();
+    } else {
+      await picker.getByRole('button', { name: '清空选择' }).click();
+      await picker.getByRole('checkbox', { name: '01:00-02:00' }).check();
+      await picker.getByRole('checkbox', { name: '23:00-00:00' }).check();
+    }
+    await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
+    const saved = loadAutomationSettings('dropdown-test').settings[key].windows;
+    if (key === 'treasure') assert.deepEqual([saved.length, saved[0], saved.at(-1)], [14, '08:00-09:00', '21:00-22:00']);
+    else assert.deepEqual(saved, ['01:00-02:00', '23:00-00:00']);
+    await page.keyboard.press('Escape');
+  }
+  await page.locator('[data-config-group=treasure]').click();
+  const ships = page.locator('#config-field-treasure-largeShips');
+  await ships.locator('summary').click();
+  await ships.getByRole('checkbox', { name: '万吨 1' }).uncheck();
+  await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
+  assert.deepEqual(loadAutomationSettings('dropdown-test').settings.treasure.largeShips, ['2']);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-config-tab=base]').click();
+  console.log('通过：五组时段的复选、全天、跨午夜和万吨单选均自动保存');
+
   for (const viewport of [{ width: 360, height: 800 }, { width: 900, height: 440 }]) {
     await page.setViewportSize(viewport);
     await page.locator(root + ' > summary').scrollIntoViewIfNeeded();

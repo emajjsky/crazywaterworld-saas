@@ -4,6 +4,7 @@ import {loadProtocol} from './proto.mjs';
 import { seasonRows } from './season-config.mjs';
 import { recordsInWorld } from './fleet-settlement.mjs';
 import { pirateConfirmationStart, pirateConfirmationTimedOut, pirateHuntEnabled } from './pirates.mjs';
+import { inDailyWindows } from './daily-time-windows.mjs';
 const rows=(c,n)=>c?.tables?.[n]?.data??[];
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const now=c=>Math.floor((Date.now()+(c.serverClockOffsetMs||0))/1000);
@@ -109,7 +110,8 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  if (waiting) return {...state, pending:true, reason:waiting.reason};
  return {...state,reason:eligible.map(row=>row.reason).join('，')||'今日所选海盗的扫荡次数已完成'};
 }
-export async function runPirateSweeps(client,config,player,{getSettings,ledger,enabled,report,scheduler}){
+export async function runPirateSweeps(client,config,player,{getSettings,ledger,enabled:allowed,report,scheduler}){
+ const enabled=()=>allowed()&&inDailyWindows(getSettings()?.pirate?.windows,now(client));
  if(!enabled()||active.has(client))return;
  active.add(client);
  const title='海盗日常扫荡',emit=e=>report({...e,label:e.label??title,taskKey:'pirate'});

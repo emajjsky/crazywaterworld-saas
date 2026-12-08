@@ -20,6 +20,15 @@ const configCollapsed = new Set();
 const configDisclosureSeen = new Set();
 const configCollapsedSections = new Set();
 const configField = (key, label, kind = 'switch', options = {}) => ({ key, label, kind, ...options });
+const configHours = (key, label, help, firstHour = 0, endHour = 24) => configField(key, label, 'multi', {
+  hours: true, selectAll: true, selectAllLabel: '全天',
+  options: Array.from({ length: endHour - firstHour }, (_, index) => {
+    const hour = firstHour + index;
+    const value = String(hour).padStart(2, '0') + ':00-' + String((hour + 1) % 24).padStart(2, '0') + ':00';
+    return [value, value];
+  }),
+  help: '按北京时间生效，可勾选多个整点时段。' + help,
+});
 const museumFactorOptions = [[1, '1倍'], [2, '2倍'], [3, '3倍']];
 const treasureMatchOptions = [['all', '全部命中'], ['any', '任一命中'], ['multiple', '命中多个']];
 const treasureMinHitsHelp = '按同一艘货轮命中的勾选项计数，每项最多计一次。勾选项少于门槛时，没有货轮能通过；留空表示不筛选奖励。';
@@ -157,6 +166,7 @@ const configGroups = [
   {id:'weekly-activities',title:'军备竞赛',category:'daily',fields:weeklyActivityFields},
   {id:'alliance',title:'联盟 · 募兵与互助',category:'world',fields:[
     configField('alliance.enabled','联盟自动化总开关','switch',{help:'开启后接管联盟募兵、互助和福利任务；关闭保留本组细项并停止全部自动互助。旧版独立互助开关已停用，不会在关闭本组后恢复执行。'}),
+    configHours('alliance.windows', '挂机时段', '所选时段内执行本组自动任务，联盟工事捐赠按自己的设置执行。'),
     configField('alliance.recruit','自动在联盟城市募兵'),
     configField('alliance.recruitDailyLimit','每日募兵上限','number',{ parent: 'alliance.recruit',help:'0 表示不额外限制，仍遵守游戏按赛季和等级配置的每日次数。'}),
     configField('alliance.recruitProduction','募兵缺料自动备料','switch',{ parent: 'alliance.recruit',help:'独立于按需优先生产；仍需开启工厂生产。次数用完或上次募兵结果未知时停止下一次备料。'}),
@@ -209,7 +219,7 @@ const configGroups = [
   {id:'silicon',title:'硅矿',category:'world',fields:[
     configField('silicon.enabled','硅矿自动化总开关','switch',{help:'按真实赛季与功能解锁条件运行。奖励由服务器自动结算；一般每10分钟检查，追击或追杀每2分钟，相关推送提前唤醒。'}),
     configField('silicon.dailyRewardLimit','每日奖励结算次数上限','number',{help:'0 表示不额外限制；同时遵守服务端周期上限。达限停止派遣并在游戏允许撤回时撤回；首次缺少当日基线时按当前周期累计次数保守计数。'}),
-    configField('silicon.windows','占矿时段','names',{placeholder:'08:00-12:00\n18:00-23:00',help:'北京时间，每行 HH:mm-HH:mm；允许跨午夜，空表示全天。'}),
+    configHours('silicon.windows', '占矿时段', '时段结束后暂停派遣占矿。'),
     configField('silicon.pursuitMinutes','三日奖励周期重置后追击窗口','number',{unit:'分钟',help:'按服务器三日奖励周期起点计算。只追击黑名单中已在本账号确认击败的对手，不换空矿或新对手；低等矿与只占空位时不追击。'}),
     ...[0,1,2].flatMap(i=>{
       const key='silicon.fleets.'+i+'.',label='舰队'+(i+1)+' · ',when=d=>d.silicon.fleets[i].enabled;
@@ -423,7 +433,11 @@ const configGroups = [
   ] },
   { id: 'treasure', title: '万吨巨轮', category: 'world', fields: [
     configField('treasure.enabled', '巨轮自动化总开关', 'switch', { help: '开始挂机后生效，独立于基地自动化。按所选舰队、参与模式和实际汽油库存出征；耐久不足可先普通维修。不会召回、补油或修改编队。' }),
-    configField('treasure.windows', '参与时间', 'names', { placeholder: '08:00-12:00\n22:00-02:00', help: '按北京时间每天生效，每行一个 HH:mm-HH:mm 时段，可跨午夜。留空或起止相同表示全天。自动参加、跟随、兜底和追杀都在时段内出征。时段结束后停止巨轮维修和去程加速，回城加速沿用回城设置。' }),
+    configHours('treasure.windows', '参与时间', '「全天」选中 08:00 至 22:00 的全部时段。时段结束后暂停派遣、维修和去程加速。', 8, 22),
+    configField('treasure.largeShips', '万吨货轮目标', 'multi', {
+      options: [['1', '万吨 1'], ['2', '万吨 2']], selectAll: true, empty: '未选择，跳过万吨货轮',
+      help: '同批万吨货轮按地图格编号从小到大排序。可选择任意一艘，或同时选择两艘。',
+    }),
     configField('treasure.qualities', '常规参与货轮类型', 'multi', { catalog: 'treasureQualities', selectAll: true, empty: '未选择，暂停常规派遣和跟随', help: '勾选常规自动参加和跟随时可以抢的货轮类型，可多选。中小货轮兜底按下方设置，独立选择货轮。' }),
     configField('treasure.autoJoin', '常规自动参加', 'switch', { when:d=>!d.treasure.follow, help:'仅在未开启指定跟随时生效。开启跟随后，首次出征必须匹配名单，不使用常规自动参加兜底；已确认的跟随按反复攻占设置接续。' }),
     configField('treasure.participationMode', '参与模式', 'radio', { options: [['untilFull', '打满就停'], ['always', '每次参与']], help: '打满就停：达到游戏今日领奖上限后不再派遣或维修。每次参与：领奖已满仍可参加，但不增加奖励次数，其他限制仍有效。' }),
@@ -494,6 +508,7 @@ const configGroups = [
   ] },
   { id: 'pirate-hunt', title: '海盗', category: 'world', fields: [
     configField('pirate.enabled','开启挂机'),
+    configHours('pirate.windows', '挂机时段', '所选时段内自动首杀和免费扫荡。'),
     configField('schedule.pirate','每日免费扫荡','switch',{help:'同时开启自动挑战时，先检查首杀。已派出舰队的种类等战果确认后再扫荡。没有可派舰队时，按已首杀的最高等级扫荡。'}),
     configField('pirateSweep.types','免费扫荡目标','multi',{options:[['1','海盗先锋'],['2','海盗精锐'],['3','海盗头目']],selectAll:true,empty:'未选择扫荡目标',help:'三类共享每日免费次数。固定次数按先锋、精锐、头目的顺序分配，每类扫荡已首杀的最高等级。'}),
     ...['海盗先锋','海盗精锐','海盗头目'].map((name,index)=>configField('pirateSweep.times'+(index+1),name+'每日扫荡次数','number',{
@@ -593,6 +608,7 @@ const configGroups = [
   ] },
   { id:'worldBoss',title:'世界Boss',category:'world',fields:[
     configField('worldBoss.enabled','每日首战自动派遣'),
+    configHours('worldBoss.windows', '挂机时段', '所选时段内自动派遣首战和领取伤害达标奖励。'),
     configField('schedule.worldBossRewards','自动领取伤害达标奖励','switch',{help:'随挂机领取已达到伤害档位的奖励。独立于每日首战自动派遣，关闭首战派遣后仍可领奖；开启领奖不会派出舰队。'}),
     configField('worldBoss.fleetIds','首战参与舰队','multi',{catalog:'expeditionFleets',selectAll:true,empty:'未选择，自动选一支空闲舰队',help:'勾选多支时一起派出符合条件的舰队，未选择时自动选一队。遵守统一任务顺序和在途保护。各队默认使用当前阵容，也可指定已保存的阵容。只切换英雄与阵型，各队英雄不能重复，返航后恢复原阵容。'}),
     configField('worldBoss.fleetPresets','各舰队出战阵容','fleetLineups',{parent:'worldBoss.fleetIds',wide:true}),
@@ -1273,7 +1289,7 @@ function configRenderField(spec) {
   } else if (spec.kind === 'players') {
     control = configPlayerPicker(spec, id); box.append(control);
   } else if (spec.kind === 'multi') {
-    control = spec.catalog === 'stationedPets' ? configStationedPetPicker(spec, id) : configMultiselect(spec, id);
+    control = spec.hours ? configHourPicker(spec, id) : spec.catalog === 'stationedPets' ? configStationedPetPicker(spec, id) : configMultiselect(spec, id);
     box.append(control);
   } else if (spec.kind === 'cityWarRoles') {
     control = configCityWarRoles(spec, id); box.append(control);
@@ -2386,6 +2402,41 @@ function configStationedPetPicker(spec, id) {
   return picker;
 }
 
+function configHourPicker(spec, id) {
+  const hours = spec.options.map(([value]) => value);
+  const fullDay = hours.length === 24;
+  const read = () => {
+    const windows = configGet(spec.key);
+    if (windows[0] === 'none') return [];
+    if (!windows.length) return fullDay ? hours : [];
+    const selected = new Set();
+    for (const value of windows) {
+      const [start, end] = value.split('-');
+      const startHour = Number(start.slice(0, 2)), endHour = Number(end.slice(0, 2));
+      const duration = (endHour - startHour + 24) % 24 || 24;
+      const contained = spec.options.filter(([hour]) => (Number(hour.slice(0, 2)) - startHour + 24) % 24 < duration);
+      if (start.endsWith(':00') && end.endsWith(':00') && contained.length === duration) {
+        for (const [hour] of contained) selected.add(hour);
+      } else selected.add(value);
+    }
+    return [...selected].sort();
+  };
+  return configMultiselect({ ...spec, empty: '未选择，暂停自动执行' }, id, {
+    read,
+    write: values => {
+      const allHours = fullDay && values.length === 24 && hours.every(hour => values.includes(hour));
+      configSet(spec.key, allHours ? [] : values.length ? values.slice().sort() : ['none']);
+    },
+    selectAllValues: () => hours,
+    canReset: () => !configGet(spec.key).length,
+    summaryText: values => {
+      if (!configGet(spec.key).length) return fullDay ? '全天' : '全天（原设置）';
+      if (values.length === hours.length && hours.every(hour => values.includes(hour))) return '全天';
+    },
+    missingLabel: value => value + '（原设置）',
+  });
+}
+
 function configMultiselect(spec, id, options = {}) {
   const read = options.read ?? (() => configGet(spec.key));
   const write = options.write ?? (value => configSet(spec.key, value));
@@ -2411,13 +2462,18 @@ function configMultiselect(spec, id, options = {}) {
     const names = values.map(value => options.find(item => item.value === value)?.label || value + '（已失效）');
     const empty = spec.key === 'heroes.heroIds' && configGet('heroes.needsSelection')
       ? '旧配置曾允许培养全部英雄，请重新选择' : spec.empty || '请选择';
-    summary.textContent = names.length ? names.slice(0, 2).join('、') + (names.length > 2 ? ' 等 ' + names.length + ' 项' : '') : empty;
+    summary.textContent = options.summaryText?.(values) ?? (names.length ? names.slice(0, 2).join('、') + (names.length > 2 ? ' 等 ' + names.length + ' 项' : '') : empty);
   }
   function paintFooter(available, matchCount, selected) {
     const selectedCount = available.filter(item => selected.has(item.value)).length;
     count.textContent = '已选 ' + selectedCount + ' 项 · 匹配 ' + matchCount + ' 项';
-    reset.disabled = disabled || selected.size === 0;
-    if (selectAll) selectAll.disabled = disabled || selectedCount === available.length;
+    reset.disabled = disabled || (selected.size === 0 && !options.canReset?.());
+    if (selectAll) {
+      const allValues = options.selectAllValues?.() ?? available.map(item => item.value);
+      selectAll.disabled = disabled || (options.selectAllValues
+        ? selected.size === allValues.length && allValues.every(value => selected.has(value))
+        : selectedCount === available.length);
+    }
   }
   function paintList() {
     const oldScroll = list.scrollTop; clear(list);
@@ -2436,6 +2492,7 @@ function configMultiselect(spec, id, options = {}) {
           paintSummary(); paintList(); return;
         }
         write(input.checked ? [...values, item.value] : values.filter(value => value !== item.value));
+        if (spec.hours && !spec.options.some(([value]) => value === item.value)) { paintSummary(); paintList(); return; }
         if (spec.key === 'heroes.heroIds' && item.hidden && !input.checked) { paintSummary(); paintList(); return; }
         paintSummary(); paintFooter(available, matches.length, new Set(read()));
       };
@@ -2464,9 +2521,9 @@ function configMultiselect(spec, id, options = {}) {
     }
   }
   const reset = configButton('清空选择', () => applySelection([], reset));
-  const selectAll = spec.selectAll ? configButton('全选', () => applySelection(all().map(item => item.value), selectAll)) : null;
+  const selectAll = spec.selectAll ? configButton(spec.selectAllLabel ?? '全选', () => applySelection(options.selectAllValues?.() ?? all().map(item => item.value), selectAll)) : null;
   if (selectAll) {
-    selectAll.setAttribute('aria-label', '全选' + spec.label);
+    selectAll.setAttribute('aria-label', (spec.selectAllLabel ?? '全选') + spec.label);
     actions.append(selectAll);
   }
   actions.append(reset); foot.append(count, actions);

@@ -38,7 +38,29 @@ function exactQuantity(value) {
 
 export const treasureAutomationEnabled = settings => !!settings?.treasure?.enabled && (settings.treasure.autoJoin || settings.treasure.follow || settings.treasure.chase);
 const participationWait = (preferences, time) => inDailyWindows(preferences?.windows, time) ? '' :
-  '当前不在巨轮参与时段（北京时间 ' + preferences.windows.join('、') + '）';
+  preferences.windows[0] === 'none' ? '未选择巨轮参与时段' : '当前不在巨轮参与时段（北京时间 ' + preferences.windows.join('、') + '）';
+
+const largeShipBatches = new WeakMap();
+function largeShipSlots(client, worldId, targets, orangeColor, nextRefreshTime, now) {
+  const current = largeShipBatches.get(client);
+  const canRemember = integer(nextRefreshTime, now + 1);
+  if (canRemember && current?.worldId === worldId && current.nextRefreshTime === nextRefreshTime) return current.slots;
+  const ships = targets.filter(target => target.color === orangeColor);
+  if (ships.length !== 2 || ships.some(ship => !integer(ship.uid, 1) || !integer(ship.gridIdx, 1)) ||
+      ships[0].uid === ships[1].uid || ships[0].gridIdx === ships[1].gridIdx) return new Map();
+  ships.sort((a, b) => a.gridIdx - b.gridIdx);
+  const slots = new Map(ships.map((ship, index) => [ship.uid, String(index + 1)]));
+  if (canRemember) largeShipBatches.set(client, { worldId, nextRefreshTime, slots });
+  return slots;
+}
+
+function largeShipRestriction(quality, slot, preferences) {
+  const selected = preferences?.largeShips;
+  if (quality !== 'ORANGE' || selected == null || selected.length === 2) return '';
+  if (!selected.length) return '未选择万吨货轮';
+  if (!slot) return '无法确认本批万吨货轮的编号';
+  return selected.includes(slot) ? '' : '未选择万吨 ' + slot;
+}
 export const treasureDispatchKey = (worldId, uid, buildingId) => `treasure:${worldId}:${uid}:${fleetNumber(buildingId)}`;
 export const treasureFollowKey = (worldId, uid, buildingId) => `treasureFollow:${worldId}:${uid}:${fleetNumber(buildingId)}`;
 export const treasureRepairKey = (worldId, buildingId) => `treasureRepair:${worldId}:${fleetNumber(buildingId)}`;
@@ -195,7 +217,9 @@ export async function readTreasureLoot(client, protocol, config, player, { targe
   const fallback = fallbackState(snapshot, preferences);
   const qualities = new Set(normalQualities(preferences));
   if (fallback.active) for (const quality of preferences.fallbackQualities ?? []) qualities.add(quality);
-  const types = treasureTypes(protocol, config).filter(type => chaseActive || qualities.has(type.quality));
+  const knownTypes = treasureTypes(protocol, config);
+  const types = knownTypes.filter(type => chaseActive || qualities.has(type.quality));
+  const slots = largeShipSlots(client, snapshot.worldId, list.treasure, knownTypes.find(type => type.quality === 'ORANGE')?.color, snapshot.nextRefreshTime, now);
   if (qualities.size && !types.length) {
     snapshot.reason = '当前协议或配置无法确认所选货轮类型'; return snapshot;
   }
@@ -205,7 +229,9 @@ export async function readTreasureLoot(client, protocol, config, player, { targe
   for (const target of list.treasure) {
     const type = types.find(type => type.color === target.color);
     if (!type || (targetUid !== null && target.uid !== targetUid)) continue;
-    const item = { uid: target.uid, color: target.color, quality: type.quality, name: type.name, ownerGuildIdx: target.ownerGuildIdx, progress: target.progress,
+    const largeShip = slots.get(target.uid);
+    const item = { uid: target.uid, color: target.color, quality: type.quality, largeShip,
+      name: type.name, ownerGuildIdx: target.ownerGuildIdx, progress: target.progress,
       ownerFleetNum: target.ownerFleetNum,gridIdx:target.gridIdx,
       reward: Array.isArray(target.reward?.asset) ? target.reward.asset.map(asset => ({ id: asset?.id, num: exactQuantity(asset?.num) })) : null,
       defenders: [], rank: [], fighters: [], personalProgress: null, reason: '' };
@@ -368,10 +394,11 @@ export function planTreasureLoot(snapshot, config, settings, { usage = { counter
   if (fallback.reason) plan.notes.push(fallback.reason);
   const candidates = [], speedTargets = new Set(), chaseTargets = new Map();
   for (const target of snapshot.targets) {
-    let reason = windowWait || target.reason;
+    const excludedShip = largeShipRestriction(target.quality, target.largeShip, p);
+    let reason = windowWait || excludedShip || target.reason;
     if (!reason && !['BLUE', 'PURPLE', 'ORANGE'].includes(target.quality)) reason = '货轮类型未确认，等待重新核对';
     const follow = listedParticipants(target, p, snapshot)[0];
-    const opponents = chaseActive && (target.chaseReady || !reason) ? listedParticipants(target, p, snapshot, true) : [];
+    const opponents = chaseActive && !excludedShip && (target.chaseReady || !reason) ? listedParticipants(target, p, snapshot, true) : [];
     const chase = opponents[0];
     if (!reason && !integer(p.personalProgressLimit, 0, 100)) reason = '个人进度上限未确认，暂不派遣或备战维修';
     if (!reason && p.personalProgressLimit === 0) reason = '个人进度上限为0，停止新派遣和备战维修';
@@ -399,9 +426,10 @@ export function planTreasureLoot(snapshot, config, settings, { usage = { counter
     const fallbackAllowed = fallbackPriority >= 0;
     if (normalSpeedAllowed || fallbackAllowed) speedTargets.add(target.uid);
     const reward = (target.reward ?? []).slice(0, 3).map(asset => displayMaterial(config, asset.id)).join('、');
-    const label = `${target.name || '货轮'}（${reward || '奖励未确认'}，进度 ${target.progress ?? '?'}%）`;
+    const name = target.largeShip ? `${target.name} · 万吨 ${target.largeShip}` : target.name || '货轮';
+    const label = `${name}（${reward || '奖励未确认'}，进度 ${target.progress ?? '?'}%）`;
     reason = chase || fallbackAllowed ? '' : normalReason;
-    if (p.chase && !p.autoJoin && !p.follow && !chase) reason = chaseWait || target.reason || '等待追杀名单中的对手';
+    if (p.chase && !p.autoJoin && !p.follow && !chase) reason = chaseWait || excludedShip || target.reason || '等待追杀名单中的对手';
     if (reason && fallbackEligible) reason += '；' + treasureRewardMissReason('兜底', fallbackMode, fallbackMinHits);
     plan.targets.push({ label, reason, chaseName: chase?.name ?? null, followName: follow?.name ?? null,followPhase:follow?.phase??null, personalProgress: target.personalProgress, personalProgressLimit: p.personalProgressLimit });
     if (reason && reason !== chaseWait) plan.notes.push(label + '：' + reason);
@@ -804,9 +832,12 @@ export async function serviceTreasureLoot(client, config, { player, protocol, ge
     if (!Array.isArray(treasures)) throw new Error('未能读取宝藏列表');
     const types = treasureTypes(protocol, config);
     const preferences = getSettings()?.treasure;
-    const allowsTarget = (row, prefs) => types.some(type => type.color === row.color && normalQualities(prefs).includes(type.quality)) &&
+    const slots = list => largeShipSlots(client, exactQuantity(player.worldId), list, types.find(type => type.quality === 'ORANGE')?.color, stats.nextRefreshTime, serverNow(client));
+    const allowsTarget = (row, prefs, numbering) => types.some(type => type.color === row.color && normalQualities(prefs).includes(type.quality) &&
+      !largeShipRestriction(type.quality, numbering.get(row.uid), prefs)) &&
       matchesTreasureRewards(config, prefs?.rewardItems, row.reward?.asset, prefs?.rewardMatchMode, prefs?.rewardMinHits);
-    const target = pickTreasure(treasures.filter(row => allowsTarget(row, preferences)), guildId % 1000, session.refused, now);
+    const numbering = slots(treasures);
+    const target = pickTreasure(treasures.filter(row => allowsTarget(row, preferences, numbering)), guildId % 1000, session.refused, now);
     if (!target) { later(300); return skip(waitingForTreasure(preferences) + '（仅考虑无主或本盟目标）'); }
     const fleet = pickTreasureFleet(fleets, client);
     if (!fleet) { later(300); return skip('没有空闲且耐久不低于 80% 的舰队'); }
@@ -815,7 +846,7 @@ export async function serviceTreasureLoot(client, config, { player, protocol, ge
     const freshTargets = (await client.request('TreasureLootListRequest', {}, 'TreasureLootListResponse'))?.treasure;
     if (!Array.isArray(freshTargets)) throw new Error('出征前未能确认货轮列表');
     const matches = freshTargets.filter(row => row.uid === target.uid);
-    if (matches.length !== 1 || !allowsTarget(matches[0], getSettings()?.treasure) ||
+    if (matches.length !== 1 || !allowsTarget(matches[0], getSettings()?.treasure, slots(freshTargets)) ||
         !pickTreasure(matches, guildId % 1000, session.refused, now)) {
       later(300); return skip('出征前货轮类型、归属或筛选条件已变化，保持等待');
     }

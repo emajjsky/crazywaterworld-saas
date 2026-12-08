@@ -68,6 +68,16 @@ function newSeasonRecruitFixture({ doneToday = 0, dailyLimit = 0, stock = 20 } =
 }
 
 try {
+  await test('时段关闭后停止联盟自动化与募兵备料读取，开放后继续募兵', async () => {
+    const f = newSeasonRecruitFixture();
+    Object.assign(f.settings.alliance, { recruit: true, recruitProduction: true, windows: ['none'] });
+    await f.run();
+    assert.deepEqual(await f.demand(), []);
+    assert.deepEqual(f.state.reads, []);
+    f.settings.alliance.windows = [];
+    await f.run();
+    assert.equal(f.recruits().length, 1);
+  });
   await test('总开关关闭无游戏读取，分项关闭仍领取已有援助', async () => {
     const f = fixture(); f.settings.alliance.enabled = false; await f.run(); assert.equal(f.state.reads.length, 0);
     f.settings.alliance.enabled = true;

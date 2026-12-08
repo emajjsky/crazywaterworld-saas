@@ -843,6 +843,8 @@ try {
       Object.assign(expected.pet, { levelUp: false, levelUids: [] });
       expected.treasure.chasePlayerIds = [];
       expected.alliance.memberIds = [];
+      for (const group of ['alliance', 'pirate', 'worldBoss']) expected[group].windows = [];
+      expected.treasure.largeShips = ['1', '2'];
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
       const entry = { settingsVersion: document.version, revision: 7, settings: document.settings };
@@ -950,7 +952,7 @@ try {
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 74);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 75);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;
@@ -964,6 +966,24 @@ try {
     assert.equal(exported.version, SETTINGS_SCHEMA_VERSION);
     assert.deepEqual(importAutomationSettings(exported), migrated);
     assert.deepEqual(importAutomationSettings(exportAutomationSettings(importAutomationSettings(exported))), migrated);
+  });
+  test('第74版保留原有时间范围，新时段与万吨选项可导出再导入', () => {
+    const settings = defaultSettings();
+    delete settings.treasure.largeShips;
+    for (const group of ['alliance', 'pirate', 'worldBoss']) delete settings[group].windows;
+    settings.treasure.windows = ['08:30-22:00'];
+    settings.silicon.windows = ['23:15-01:30'];
+    const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 74, settings });
+    for (const group of ['alliance', 'pirate', 'worldBoss']) assert.deepEqual(migrated[group].windows, []);
+    assert.deepEqual(migrated.silicon.windows, settings.silicon.windows);
+    assert.deepEqual(migrated.treasure.windows, settings.treasure.windows);
+    assert.deepEqual(migrated.treasure.largeShips, ['1', '2']);
+    migrated.treasure.largeShips = ['2'];
+    migrated.pirate.windows = ['23:00-00:00', '01:00-02:00'];
+    migrated.worldBoss.windows = ['none'];
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(migrated)), migrated);
+    migrated.worldBoss.windows.push('08:00-09:00');
+    assert.throws(() => validateSettings(migrated), error => Boolean(error.fields['worldBoss.windows']));
   });
   test('旧挂机收益设置沿用满额领取，按小时配置可保存并校验', () => {
     const old = defaultSettings();

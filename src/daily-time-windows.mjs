@@ -1,4 +1,4 @@
-// 每日时段使用服务器时间换算到北京时间。开始分钟包含在内，结束分钟除外。
+// 每日时段使用服务器时间换算到北京时间。包含起点、排除终点。历史空数组表示全天，['none'] 表示暂停。
 export const dailyWindowPattern = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/;
 const secondOfDay = time => (time + 8 * 3600) % 86400;
 
@@ -21,7 +21,7 @@ export function inDailyWindows(windows, time) {
 }
 
 // 让短于常规检查间隔的时段也能在开始时唤醒调度。
-export function nextDailyWindowStart(windows, time) {
+export function nextDailyWindowStart(windows, time, includeEnds = false) {
   if (!windows?.length) return null;
   const second = secondOfDay(time);
   let next = Infinity;
@@ -29,8 +29,10 @@ export function nextDailyWindowStart(windows, time) {
     const range = bounds(window);
     if (!range) continue;
     if (range.start === range.end) return null;
-    const today = time - second + range.start;
-    next = Math.min(next, today > time ? today : today + 86400);
+    for (const boundary of includeEnds ? [range.start, range.end] : [range.start]) {
+      const today = time - second + boundary;
+      next = Math.min(next, today > time ? today : today + 86400);
+    }
   }
   return Number.isFinite(next) ? next : null;
 }

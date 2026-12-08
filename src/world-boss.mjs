@@ -3,6 +3,7 @@ import { claimOnce } from './extra-free-rewards.mjs';
 import { fleetRecordReason, dispatchReservationReason, reserveDispatch, reconcileBossFleets } from './fleet-availability.mjs';
 import { pendingPetrol } from './dispatch-preview.mjs';
 import { exactAutomationId } from './automation-policy.mjs';
+import { inDailyWindows } from './daily-time-windows.mjs';
 import { seasonRows } from './season-config.mjs';
 import { prepareWorldBossLineups, markWorldBossLineupsDispatched, markWorldBossLineupsCancelled, recoverWorldBossLineups } from './world-boss-lineups.mjs';
 
@@ -48,7 +49,8 @@ export async function readWorldBoss(client,config,player,settings,ledger,{cityRe
  if(!snapshot.reason&&!snapshot.fleets.some(f=>!f.reason))snapshot.reason='没有空闲且符合条件的舰队';
  return snapshot;
 }
-export async function runWorldBoss(client,config,player,{getSettings,ledger,enabled,report}){
+export async function runWorldBoss(client,config,player,{getSettings,ledger,enabled:allowed,report}){
+ const enabled=()=>allowed()&&inDailyWindows(getSettings()?.worldBoss?.windows,now(client));
  const label='世界Boss每日首战';
  if(!enabled()||!getSettings().worldBoss.enabled)return;
  const settings=getSettings(),state=await readWorldBoss(client,config,player,settings,ledger);
@@ -96,7 +98,9 @@ export async function runWorldBoss(client,config,player,{getSettings,ledger,enab
   finally{reserveDispatch(client,'worldBoss',[]);}
  }
 }
-export async function claimWorldBossDamage(client,config,{player,enabled,ledger,report}){
+export async function claimWorldBossDamage(client,config,{player,getSettings,enabled:allowed,ledger,report}){
+ const enabled=()=>allowed()&&inDailyWindows(getSettings?.()?.worldBoss?.windows,now(client));
+ if(!enabled())return;
  const label='世界Boss伤害达标奖励',state=(await read(client,'WorldBossInfo')).info;
  if(!state||!integer(state.bossId)||state.bossId===0){report({label,skipped:true,reason:'当前没有开放的世界Boss'});return;}
  if(!integer(state.bestDamage)||!integer(state.gotRewardLevel))throw Error('世界Boss伤害及已领档位未确认');

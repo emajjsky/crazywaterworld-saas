@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { exactAutomationId, automationWireId } from './automation-policy.mjs';
 import { beijingDay } from './automation-settings.mjs';
+import { inDailyWindows } from './daily-time-windows.mjs';
 import { displayMaterial } from './config.mjs';
 import { failGuildGiftAttempt, readMutualAid } from './guild-mutual.mjs';
 import { guildAidGiftLimitKey } from './usage-ledger.mjs';
@@ -50,15 +51,16 @@ export function allianceRecruitDemand(view, settings, usage = {}) {
 
 export async function readAllianceRecruitDemand(client, protocol, config, player, settings, { enabled = () => true, ledger, scheduler } = {}) {
   const p = settings?.alliance;
-  if (!p?.enabled || !p.recruit || !p.recruitProduction || !enabled()) return [];
+  const active = () => enabled() && inDailyWindows(p?.windows, nowOf(client));
+  if (!p?.enabled || !p.recruit || !p.recruitProduction || !active()) return [];
   if (scheduler && !scheduler.due('guildOrders:quota')) return [];
   let view;
-  try { view = await readGuildOrderView(client, protocol, config, { player, settings, enabled, dailyLimit: p.recruitDailyLimit }); }
+  try { view = await readGuildOrderView(client, protocol, config, { player, settings, enabled: active, dailyLimit: p.recruitDailyLimit }); }
   catch (error) { if (error.code === 'ORDER_MATERIAL_SPEND_PENDING') return []; throw error; }
   const roleKey = exactAutomationId(player.worldId) + ':' + exactAutomationId(player.playerId);
   if (ledger && Object.values(ledger.keyRecords()).some(record => record.details?.kind === 'allianceRecruit' && (record.details.accountKey === view.accountKey || record.details.roleKey === roleKey) &&
     (!record.confirmed || record.details.day === view.day && record.details.doneToday >= view.doneToday))) return [];
-  return allianceRecruitDemand({ ...view, checkedAt: nowOf(client) }, settings, ledger?.snapshot());
+  return active() ? allianceRecruitDemand({ ...view, checkedAt: nowOf(client) }, settings, ledger?.snapshot()) : [];
 }
 
 async function aidState(client, protocol, config, player, settings, enabled, { ledger, forGift = false } = {}) {
@@ -226,9 +228,11 @@ async function runMutual(client, protocol, config, player, { getSettings, ledger
 
 export async function runAllianceAutomation(client, protocol, config, player, { getSettings, ledger, scheduler, enabled = () => true, report = () => {} } = {}) {
   if (!getSettings?.()?.alliance?.enabled || !enabled() || busy.has(client)) return [];
+  const inWindow = () => inDailyWindows(getSettings()?.alliance?.windows, nowOf(client));
+  if (!inWindow()) return [];
   if (!ledger) throw Error('联盟自动化需要持久账本');
   const original = stamp(player), policy = JSON.stringify(getSettings().alliance), records = [];
-  const active = () => enabled() && client.connected !== false && stamp(player) === original && getSettings().alliance.enabled && JSON.stringify(getSettings().alliance) === policy;
+  const active = () => enabled() && inWindow() && client.connected !== false && stamp(player) === original && getSettings().alliance.enabled && JSON.stringify(getSettings().alliance) === policy;
   const emit = entry => { records.push(entry); report(entry); };
   const run = async (label, work, key = 'alliance') => { try { if (active()) await work(); } catch (error) { emit({ key, label, error: error.message, skipped: error.code === 'ORDER_MATERIAL_SPEND_PENDING' }); } };
   busy.add(client);

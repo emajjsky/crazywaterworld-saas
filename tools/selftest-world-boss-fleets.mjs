@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createUsageLedger, defaultSettings } from '../src/automation-settings.mjs';
-import { readWorldBoss, runWorldBoss } from '../src/world-boss.mjs';
+import { claimWorldBossDamage, readWorldBoss, runWorldBoss } from '../src/world-boss.mjs';
 import { dispatchReservationReason, fleetRecordReason, reconcileBossFleets } from '../src/fleet-availability.mjs';
 import { settleFleetSnapshot } from '../src/fleet-settlement.mjs';
 
@@ -55,7 +55,8 @@ function fixture({ selected = ids, fuel = 2000, mode = 'ok' } = {}) {
     client.reads.push(name);
     assert.equal(response, name.replace('Request', 'Response'));
     if (name === 'WorldBossInfoRequest') return { info: { bossId: 2, gridIdx: 100, bestDamage: 0, gotRewardLevel: 0 } };
-    if (name === 'CounterInfoRequest') return { counters: [{ type: 'DAILY_WORLD_BOSS_TIMES', num: state.count, updateTime: now() }] };
+    if (name === 'CounterInfoRequest') return { counters: [{ type: 'DAILY_WORLD_BOSS_TIMES', num: state.count,
+      updateTime: Math.floor((Date.now() + client.serverClockOffsetMs) / 1000) }] };
     if (name === 'MyFleetsRequest') {
       state.onFleetRead?.(++state.fleetReads);
       return { fleets: structuredClone(state.fleets) };
@@ -73,6 +74,21 @@ function fixture({ selected = ids, fuel = 2000, mode = 'ok' } = {}) {
 }
 
 try {
+  await test('首战与达标领奖在关闭时段不读取，首战复核跨出时段不派遣', async () => {
+    const f = fixture();
+    const close = Date.UTC(2026, 11, 8, 1);
+    f.settings.worldBoss.windows = ['08:00-09:00'];
+    f.client.serverClockOffsetMs = close - Date.now();
+    await f.run();
+    await claimWorldBossDamage(f.client, f.config, { ...f.options, player });
+    assert.deepEqual(f.client.reads, []);
+    f.client.serverClockOffsetMs -= 60000;
+    f.state.onFleetRead = count => { if (count === 2) f.client.serverClockOffsetMs += 60000; };
+    await f.run();
+    assert(f.client.reads.includes('MyFleetsRequest'));
+    assert.deepEqual(f.client.writes, []);
+    assert.deepEqual(f.ledger.keyRecords(), {});
+  });
   await test('勾选三队一次出战，按三队记账且每队有独立在途保护', async () => {
     const f = fixture();
     const preview = await readWorldBoss(f.client, f.config, player, f.settings, f.ledger);

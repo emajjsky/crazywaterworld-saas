@@ -162,7 +162,7 @@ export async function runLoop(client, protocol, {
   const antiqueWait = new Map();
   let residentWait = new Map();
   let lastTreasureNotes = '';
-  let siliconAt = 0, siliconPreference = null, extendedAt = 0, extendedPreference = null;
+  let siliconAt = 0, siliconCheckedAt = 0, siliconPreference = null, extendedAt = 0, extendedPreference = null;
   let resourceFieldsAt = 0, resourceFieldsPreference = null;
   const resourceFieldsNext = () => {
     const preference = getSettings()?.resourceFields;
@@ -172,7 +172,7 @@ export async function runLoop(client, protocol, {
   const siliconNext = () => {
     const preference = getSettings()?.silicon;
     if (!preference?.enabled) return Infinity;
-    return siliconPreference === preference ? siliconAt : 0;
+    return siliconPreference === preference ? Math.min(siliconAt, dailyWindowAt(preference.windows, siliconCheckedAt, true)) : 0;
   };
   const extendedNext = () => {
     const settings = getSettings();
@@ -196,6 +196,12 @@ export async function runLoop(client, protocol, {
     && isEnabled('merchantTrade'));
   const merchantActive = () => merchantSelected() && runtimeActive();
   const serverNowSeconds = () => Math.floor((Date.now() + (client.serverClockOffsetMs || 0)) / 1000);
+  const inWindow = group => inDailyWindows(getSettings()?.[group]?.windows, serverNowSeconds());
+  function dailyWindowAt(windows, after, includeEnds = false) {
+    const offset = client.serverClockOffsetMs || 0;
+    const next = nextDailyWindowStart(windows, Math.floor((after + offset) / 1000), includeEnds);
+    return next == null ? Infinity : next * 1000 - offset;
+  }
   let meritCheckAt = 0;
   const meritNext = () => getSettings()?.seasonMerit?.enabled && !stop.aborted
     ? meritCheckAt * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
@@ -335,7 +341,7 @@ export async function runLoop(client, protocol, {
   function syncDailyPreferences(settings) {
     if (!rewards || !settings) return;
     rewards.syncPreference('gold.enabled', settings.gold);
-    rewards.syncPreference('pirate', settings.pirateSweep);
+    rewards.syncPreference('pirate', [settings.pirateSweep, settings.pirate?.windows]);
     rewards.syncPreference('trialPaidSweep', [settings.trials?.paid, settings.trials?.paidPerRaidLimit,
       settings.trials?.dailyDiamondBudget, settings.resources?.diamondDailyLimit]);
     rewards.syncPreference('trialAdSweep', settings.trials?.ads);
@@ -689,7 +695,7 @@ export async function runLoop(client, protocol, {
       wait: (ms, _value, { signal } = {}) => sleep(ms, signal),
       signal: typeof stop.throwIfAborted === 'function' ? stop : undefined };
     async function checkPirateSweeps() {
-      if (!isEnabled || !getSettings() || !enabled('pirate')) return;
+      if (!isEnabled || !getSettings() || !enabled('pirate') || !inWindow('pirate')) return;
       try {
         await runPirateSweeps(client, config, player, {
           getSettings, ledger: usageLedger, enabled: () => enabled('pirate'), scheduler: rewards,
@@ -716,7 +722,7 @@ export async function runLoop(client, protocol, {
       // 城战时间窗先核实；其余任务按配置检查，空闲且无预留的舰队可共享。
       if(getSettings()?.cityWar.reserveDuringWar)await checkCityWar();
       for (const task of dispatchOrder(getSettings())) {
-        if (task === 'pirateHunt' && !pirateChecked && pirateHuntEnabled(getSettings())) {
+        if (task === 'pirateHunt' && !pirateChecked && pirateHuntEnabled(getSettings()) && inWindow('pirate')) {
           pirateChecked = true;
           await runChallengeRound(client, config, { ...challengeOptions, mode: 'pirate', report: serviceReport('world', '海盗首杀') });
         }
@@ -746,6 +752,7 @@ export async function runLoop(client, protocol, {
         if (task === (getSettings()?.treasure?.follow ? 'follow' : 'treasure') && recallEnabled('treasure')) await checkTreasure();
       }
       siliconPreference = getSettings()?.silicon; const version = siliconVersion;
+      siliconCheckedAt = Date.now();
       try { await runSiliconMining(client, protocol, config, player, { getSettings, ledger: usageLedger, guard, heldForEvent,
         enabled: () => !stop.aborted && runtimeActive() && client.connected !== false && getSettings()?.silicon?.enabled,
         report: entry => serviceReport('world', '硅矿')({ ...entry, taskKey: 'silicon.enabled' }) }); }
@@ -831,7 +838,7 @@ export async function runLoop(client, protocol, {
       finally{maintenanceAt=version!==maintenanceVersion?0:Date.now()+fleetMaintenanceInterval(getSettings());}
     }
     async function checkBoss(){
-      if(stop.aborted||!getSettings()?.worldBoss.enabled||!rewards?.due('worldBoss'))return;
+      if(stop.aborted||!getSettings()?.worldBoss.enabled||!inWindow('worldBoss')||!rewards?.due('worldBoss'))return;
       const reset = rewards.nextDay();
       let completed = false;
       try{
@@ -1075,7 +1082,7 @@ export async function runLoop(client, protocol, {
         } catch (error) { phaseFailure('dailies', '折扣商店', error, 'shop'); }
       }
       yield;
-      const sweepAfterDispatch = !pirateChecked && pirateHuntEnabled(getSettings());
+      const sweepAfterDispatch = !pirateChecked && pirateHuntEnabled(getSettings()) && inWindow('pirate');
       if (!sweepAfterDispatch) await checkPirateSweeps();
       if (settings?.schedule?.leagueChallenge && enabled('leagueChallenge')) {
         const taskKey = 'leagueChallenge';
@@ -1160,6 +1167,7 @@ export async function runLoop(client, protocol, {
           yield;
           if (!settings && key === 'weekHeroStar') continue;
           if (!settings && !usageLedger && key === 'vipDaily') continue;
+          if (key === 'worldBossRewards' && !inWindow('worldBoss')) continue;
           if (!serviceEnabled(key) || !rewards.due(key)) continue;
           // 战报两个开关共享一次检查。
           const checkCampaignReports = key === 'battleReportRewards' && active('campaignReports');
@@ -1600,11 +1608,18 @@ export async function runLoop(client, protocol, {
             weeklyDeadline ? weeklyDeadline * 1000 - (client.serverClockOffsetMs || 0) : Infinity);
           const activityAt = activityVersion !== roundActivityVersion ? 0
             : nextActivityBoundary(client, activityConfigured, roundStartedMs);
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), meritNext(),
+          const latest = getSettings();
+          const worldActivityAt = Math.min(
+            latest?.alliance?.enabled ? dailyWindowAt(latest.alliance.windows, roundStartedMs) : Infinity,
+            latest?.pirate?.enabled ? dailyWindowAt(latest.pirate.windows, roundStartedMs) : Infinity,
+            latest?.worldBoss?.enabled || latest?.schedule?.worldBossRewards ? dailyWindowAt(latest.worldBoss?.windows, roundStartedMs) : Infinity,
+          );
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), meritNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
             antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
           if (!scheduler.active() || Date.now() >= waitStartedAt + getEveryMs()) break;
+          if (worldActivityAt <= Date.now()) { extendedAt = 0; break; }
           if (activityVersion !== roundActivityVersion || activityAt <= Date.now() || weeklyAt <= Date.now()) {
             for (const key of activityTimeTasks) rewards?.clearTask(key);
             break;

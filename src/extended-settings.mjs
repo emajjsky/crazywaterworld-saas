@@ -8,7 +8,7 @@ export const siliconFleetDefaults = id => ({ id, enabled: false, tiers: ['ORANGE
   marchSpeedUp: false, marchTargetSeconds: 60, marchDailyDiamonds: 0,
   returnSpeedUp: false, returnTargetSeconds: 60, returnDailyDiamonds: 0, minDurabilityPercent: 1 });
 export const EXTENDED_DEFAULTS = {
-  alliance: { enabled: false, recruit: false, recruitDailyLimit: 0, recruitProduction: false,
+  alliance: { enabled: false, windows: [], recruit: false, recruitDailyLimit: 0, recruitProduction: false,
     mutual: false, mutualMode: 'custom', autoHelp: false, autoAsk: false, allowedMaterials: [], blockedMaterials: [],
     requestMaterials: [], memberIds: [], memberKeywords: [], stockReserve: 0, helpDailyLimit: 20, askDailyLimit: 20,
     collectGifts: false, autoTech: false, techIds: [], techDailyLimit: 20 },
@@ -26,7 +26,7 @@ const list = (max = 100) => ({ kind: 'list', max });
 const choice = (...values) => ({ kind: 'choice', values });
 export const EXTENDED_CONSTRAINTS = {
   'heroRaid.retryTimes': int(100),
-  'alliance.recruitDailyLimit': int(1000), 'alliance.mutualMode': choice('custom', 'exchange'),
+  'alliance.windows': list(24), 'alliance.recruitDailyLimit': int(1000), 'alliance.mutualMode': choice('custom', 'exchange'),
   'alliance.allowedMaterials': list(), 'alliance.blockedMaterials': list(), 'alliance.requestMaterials': list(),
   'alliance.memberIds': list(100), 'alliance.memberKeywords': list(30), 'alliance.stockReserve': int(), 'alliance.helpDailyLimit': int(1000), 'alliance.askDailyLimit': int(1000),
   'alliance.techIds': list(), 'alliance.techDailyLimit': int(1000),
@@ -37,7 +37,7 @@ export const EXTENDED_CONSTRAINTS = {
   'guildShip.mode': choice('redFirst', 'mediumLarge', 'full', 'small', 'mediumSmall'),
   'guildShip.redStartTime': { kind: 'time' },
   'guildFort.materials': list(), 'guildFort.blockedMaterials': list(), 'guildFort.reserve': int(), 'guildFort.dailyLimit': int(),
-  'silicon.dailyRewardLimit': int(10000), 'silicon.windows': list(10),
+  'silicon.dailyRewardLimit': int(10000), 'silicon.windows': list(48),
   'silicon.pursuitMinutes': int(15),
   'silicon.fleets': { kind: 'siliconFleets' },
 };

@@ -67,6 +67,29 @@ try {
     bad.treasure.checkEverySeconds = 0; assert.throws(() => validateSettings(bad), /5–300/);
   });
 
+  await check('同批万吨按地图格编号排序，单选出征复核与目标消失后编号一致', async () => {
+    for (const [slot, uid] of [['1', 71], ['2', 72]]) {
+      const f = treasureFixture(), settings = treasureSettings();
+      f.state.ranks[71][0].progress = 0;
+      f.state.targets.reverse();
+      Object.assign(settings.treasure, { largeShips: [slot], fleetIds: ['1远征船'] });
+      const plan = await preview(f, settings);
+      assert.deepEqual(plan.actions.map(action => action.targetUid), [uid]);
+      assert.deepEqual((await run(f, settings)).results.map(entry => entry.step.targetUid), [uid]);
+      assert(f.client.writes.some(row => row.body.uid === uid));
+    }
+    const f = treasureFixture(), settings = treasureSettings();
+    f.state.ranks[71][0].progress = 0;
+    settings.treasure.largeShips = ['2'];
+    await preview(f, settings);
+    f.state.targets.shift();
+    assert.equal((await preview(f, settings)).actions[0].targetUid, 72);
+    f.state.stats.nextRefreshTime += 3600;
+    assert.equal((await preview(f, settings)).actions.length, 0);
+    settings.treasure.largeShips = [];
+    assert.equal((await preview(f, settings)).actions.length, 0);
+  });
+
   await check('单独开启追杀可在满奖、满出征和正耐久低于阈值时连续出击，仍服从舰队预留', async () => {
     const f = treasureFixture(), s = treasureSettings(), usage = ledger();
     Object.assign(s.treasure, { chase: true, chaseNames: ['同行者甲'], autoJoin: false, follow: false, qualities: [],

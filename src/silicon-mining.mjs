@@ -502,11 +502,13 @@ async function sendAndCheck(client, protocol, player, options, snapshot, step, c
     const policy = getSettings()?.silicon?.fleets?.find(fleet => fleet.id === step.buildingId);
     const manual = options.manualShortcut === true && ['siliconDispatch', 'siliconRetreat'].includes(step.kind);
     const eventRecall = step.kind === 'siliconRetreat' && !!step.recallSource && options.recallCurrent?.(step.buildingId);
+    const canGather = manual || inDailyWindows(settings.silicon.windows, now(client));
     return enabled() && client.connected !== false && identity(player) === who && getSettings() === settings && day(now(client)) === today && (manual || eventRecall || settings.silicon.enabled && policy?.enabled && !step.recallSource)
-      && (step.kind !== 'siliconDispatch' || manual || !options.heldForEvent?.(step.buildingId))
-      && (step.kind !== 'siliconRepair' || policy.autoRepair && !options.heldForEvent?.(step.buildingId))
+      && (step.kind !== 'siliconDispatch' || canGather && (manual || !options.heldForEvent?.(step.buildingId)))
+      && (step.kind !== 'siliconRepair' || canGather && policy.autoRepair && !options.heldForEvent?.(step.buildingId))
+      && (!step.huntTarget || canGather)
       && (step.kind !== 'siliconSpeed' || policy[step.mode + 'SpeedUp'] && settings.resources.allowDiamonds &&
-        step.beforeEnd - now(client) > policy[step.mode + 'TargetSeconds']);
+        (step.mode === 'return' || canGather) && step.beforeEnd - now(client) > policy[step.mode + 'TargetSeconds']);
   };
   if (!allowed()) { ledger.cancel(ticket); return false; }
   try {
