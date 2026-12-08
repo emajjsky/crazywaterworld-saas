@@ -7,17 +7,14 @@ import { stripExportDocument, buildSettingsImport, renameTransferLabels, TRANSFE
 
 const BLOCKED_PATTERNS = [
   /^\/api\/capture(\/|$)/,
-  /^\/api\/accounts\/alipay-login\//,
   /^\/api\/accounts\/douyin-login\//,
-  /^\/api\/accounts\/wechat-login\//,
 ];
 
 const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="2"><title>启动中</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#444}p{font-size:14px}</style></head><body><p>控制台启动中，请稍候…</p></body></html>`;
 
 const HIDE_CHANNELS_CSS = '<style id="gw-channel-hide">'
-  + 'button[data-login-channel="alipay"],button[data-login-channel="wechat"],'
-  + 'button[data-login-channel="wechat-qr"],button[data-login-channel="douyin"],'
-  + '#account-add-channels details,#account-export-only{display:none!important}'
+  + 'button[data-login-channel="wechat"],button[data-login-channel="douyin"],'
+  + '#account-export-only{display:none!important}'
   + '</style>';
 
 function injectCss(html) {
@@ -33,7 +30,7 @@ const CAPTURE_IDLE_STATE = {
   accountId: null, capturedAt: null, startedAt: null, log: [],
   ca: { cn: null, crt: null, fingerprint: null, thumbprint: null },
   recovery: { pending: false, recoverable: false, active: false },
-  qr: { kind: 'none', note: '此部署不支持微信采集，请使用手机号密码或验证码登录。' },
+  qr: { kind: 'none', note: '云端无法读取本机微信客户端，请使用微信扫码登录。' },
 };
 
 export function createGatewayProxy({ manager, store }) {
@@ -51,6 +48,7 @@ export function createGatewayProxy({ manager, store }) {
         }
         const headers = { ...proxyRes.headers, 'content-length': Buffer.byteLength(body) };
         delete headers['content-encoding'];
+        delete headers['transfer-encoding'];
         res.writeHead(proxyRes.statusCode, headers);
         res.end(body);
       });
@@ -64,6 +62,7 @@ export function createGatewayProxy({ manager, store }) {
         const body = type.includes('text/html') ? renameTransferLabels(injectCss(raw)) : renameTransferLabels(raw);
         const headers = { ...proxyRes.headers, 'content-length': Buffer.byteLength(body) };
         delete headers['content-encoding'];
+        delete headers['transfer-encoding'];
         res.writeHead(proxyRes.statusCode, headers);
         res.end(body);
       });
@@ -93,18 +92,14 @@ export function createGatewayProxy({ manager, store }) {
     }
   }
 
-  function checkLimits(req, uid, pathname) {
+  function checkChannel(pathname) {
+    if (pathname === '/api/accounts/credential') {
+      return { status: 403, body: { error: 'credential_disabled', message: '云端控制台不提供登录凭据导出' } };
+    }
     for (const pattern of BLOCKED_PATTERNS) {
       if (pattern.test(pathname)) {
-        return { status: 403, body: { error: 'channel_disabled', message: '该登录渠道已停用，请使用手机号密码或验证码登录' } };
+        return { status: 403, body: { error: 'channel_disabled', message: '该登录渠道需要本机桌面客户端，云端暂不支持，请选择 APP、微信扫码或支付宝登录' } };
       }
-    }
-    if (req.method === 'POST' && pathname === '/api/accounts/phone-login/save' && accountCount(uid) >= 1) {
-      return { status: 403, body: { error: 'account_limit', message: '每个平台用户只能绑定一个游戏账号，请先删除现有账号' } };
-    }
-    // 上游多区服角色会新增账号条目，同样受 1 用户 1 账号硬限制。
-    if (req.method === 'POST' && pathname === '/api/worlds/save-role') {
-      return { status: 403, body: { error: 'account_limit', message: '每个平台用户只能绑定一个游戏账号，不支持保存多区服角色' } };
     }
     return null;
   }
@@ -177,7 +172,7 @@ export function createGatewayProxy({ manager, store }) {
       forward(req, res, entry, rewritten);
       return;
     }
-    const blocked = checkLimits(req, user.id, pathname);
+    const blocked = checkChannel(pathname);
     if (blocked) {
       res.writeHead(blocked.status, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(blocked.body));

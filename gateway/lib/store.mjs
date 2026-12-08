@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { grantDays } from './quota.mjs';
 
-export const MAX_USERS = 20;
+const inviteDigest = code => crypto.createHash('sha256').update(code).digest('hex');
 
 export function createStore(platformDir) {
   fs.mkdirSync(platformDir, { recursive: true });
@@ -25,6 +26,7 @@ export function createStore(platformDir) {
   }
 
   const users = readJson(usersPath, { version: 1, users: [] });
+  users.invites ??= [];
   const sessions = readJson(sessionsPath, { version: 1, sessions: {} });
 
   function saveUsers() {
@@ -34,6 +36,22 @@ export function createStore(platformDir) {
     writeJson(sessionsPath, sessions);
   }
 
+  function saveRegistration(nextUsers, nextInvites = users.invites) {
+    writeJson(usersPath, { ...users, users: nextUsers, invites: nextInvites });
+    users.users = nextUsers;
+    users.invites = nextInvites;
+  }
+
+  function checkUsername(username) {
+    if (users.users.some(user => user.username === username)) {
+      throw Object.assign(new Error('用户名已存在'), { code: 'DUPLICATE_NAME' });
+    }
+  }
+
+  function inviteSummary({ digest, ...invite }) {
+    return invite;
+  }
+
   return {
     usersPath,
     allUsers: () => users.users,
@@ -41,14 +59,36 @@ export function createStore(platformDir) {
     findUser: (id) => users.users.find((u) => u.id === id) ?? null,
     findByName: (username) => users.users.find((u) => u.username === username) ?? null,
     addUser(user) {
-      if (users.users.some((u) => u.username === user.username)) {
-        throw Object.assign(new Error('用户名已存在'), { code: 'DUPLICATE_NAME' });
+      checkUsername(user.username);
+      saveRegistration([...users.users, user]);
+      return user;
+    },
+    listInvites: () => users.invites.map(inviteSummary),
+    createInvite(fields) {
+      const code = crypto.randomBytes(18).toString('base64url');
+      const invite = { ...fields, id: crypto.randomUUID(), code, digest: inviteDigest(code), uses: 0, enabled: true };
+      saveRegistration(users.users, [invite, ...users.invites]);
+      return { ...inviteSummary(invite), code };
+    },
+    updateInvite(id, patch) {
+      const invite = users.invites.find(row => row.id === id);
+      if (!invite) return null;
+      const next = { ...invite, ...patch };
+      saveRegistration(users.users, users.invites.map(row => row === invite ? next : row));
+      return inviteSummary(next);
+    },
+    registerUser(user, code, now = Date.now()) {
+      const invite = users.invites.find(row => row.digest === inviteDigest(code));
+      if (!invite?.enabled || invite.uses >= invite.maxUses || (invite.expiresAt != null && invite.expiresAt <= now)) {
+        throw Object.assign(new Error('邀请码无效、已过期或次数已用完'), { code: 'INVALID_INVITE' });
       }
-      if (user.role === 'user' && users.users.filter((u) => u.role === 'user').length >= MAX_USERS) {
-        throw Object.assign(new Error(`平台用户已达上限 ${MAX_USERS}`), { code: 'USER_LIMIT' });
+      checkUsername(user.username);
+      if (invite.days > 0) {
+        const expiresOn = grantDays(user, invite.days, now);
+        user.allocations = [{ at: now, days: invite.days, expiresOnAfter: expiresOn, by: invite.createdBy, inviteId: invite.id }];
       }
-      users.users.push(user);
-      saveUsers();
+      saveRegistration([...users.users, { ...user, inviteId: invite.id }],
+        users.invites.map(row => row === invite ? { ...row, uses: row.uses + 1 } : row));
       return user;
     },
     updateUser(id, patch) {
@@ -69,7 +109,7 @@ export function createStore(platformDir) {
       saveSessions();
       return true;
     },
-    newId: () => crypto.randomUUID().slice(0, 8),
+    newId: () => crypto.randomUUID(),
     getSession: (token) => sessions.sessions[token] ?? null,
     putSession(token, session) {
       sessions.sessions[token] = session;

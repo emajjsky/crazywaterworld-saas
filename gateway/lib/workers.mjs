@@ -58,6 +58,7 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
     const env = {
       ...process.env,
       ...passthroughEnv,
+      CW_GATEWAY_WORKER: '1',
       CW_DATA_DIR: dir,
       CW_PORT: String(port),
       CW_HOST: '127.0.0.1',

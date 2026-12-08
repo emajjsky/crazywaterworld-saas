@@ -2655,7 +2655,8 @@ function renderAccountCard(card, account) {
 
 function renderAccounts() {
   $('export-accounts').disabled = !accounts.length;
-  $('account-count').textContent = accounts.length + ' 个账号';
+  const bindingLimit = Number(document.documentElement?.dataset?.accountBindingLimit);
+  $('account-count').textContent = bindingLimit ? '已绑定 ' + accounts.length + ' / ' + bindingLimit + ' 个角色' : accounts.length + ' 个账号';
   const box = $('accounts');
   if ($('account-worlds-dialog').open && !accounts.some(row => row.id === worldManager?.id)) $('account-worlds-dialog').close();
   if (!accounts.length) {

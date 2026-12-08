@@ -64,6 +64,12 @@ body {
 .btn.danger { background: var(--danger); width: auto; }
 .btn.small { padding: 5px 10px; font-size: 12px; width: auto; }
 .error-msg { color: var(--danger); font-size: 12px; min-height: 18px; margin: 10px 0 0; text-align: center; }
+.auth-link { text-align: center; margin: 10px 0 0; }
+.auth-link a { color: var(--primary-dark); }
+.invite-code input { flex: 1; min-width: 200px; }
+.invite-code[hidden] { display: none; }
+.invite-table { overflow-x: auto; }
+.invite-table th:nth-child(4), .invite-table td:nth-child(4) { display: table-cell; }
 .shell { display: flex; flex-direction: column; height: 100vh; }
 .topbar {
   display: flex;
@@ -90,19 +96,40 @@ table.list th { background: #fafbfc; color: var(--muted); font-weight: 500; font
 .tag.ok { background: #e8f7ee; color: #1a7f37; }
 .tag.bad { background: #fdecec; color: #c0392b; }
 .tag.off { background: #f0f1f3; color: #8a919f; }
-.admin-wrap { max-width: 1100px; margin: 0 auto; padding: 20px 16px 60px; }
-.admin-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.admin-head h1 { font-size: 17px; margin: 0; font-weight: 600; }
+.admin-wrap { max-width: 1280px; margin: 0 auto; padding: 28px 24px 64px; }
+.admin-head { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; flex-wrap: wrap; }
+.admin-head h1 { font-size: 22px; margin: 0; font-weight: 700; letter-spacing: -.02em; }
 .admin-head .spacer { flex: 1; }
-.stat-row { display: flex; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-.stat { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 18px; min-width: 120px; }
-.stat .num { font-size: 22px; font-weight: 600; }
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 12px; margin-bottom: 18px; }
+.stat { background: linear-gradient(145deg,#fff,#fbfcff); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; min-width: 0; box-shadow: 0 2px 8px #1f232908; }
+.stat .num { font-size: 25px; font-weight: 700; letter-spacing: -.03em; }
 .stat .lbl { font-size: 12px; color: var(--muted); }
-.panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
-.panel h2 { font-size: 14px; margin: 0 0 12px; font-weight: 600; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px; margin-bottom: 18px; box-shadow: 0 2px 8px #1f232908; }
+.panel h2 { font-size: 17px; margin: 0; font-weight: 700; }
+.panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.panel-help { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .filters input, .filters select { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+.invite-form { display: grid; grid-template-columns: minmax(130px,.65fr) minmax(130px,.65fr) minmax(220px,1fr) auto; align-items: end; gap: 14px; margin: 0 0 16px; }
+.invite-form label { display: grid; gap: 7px; color: #596273; font-size: 12px; font-weight: 600; }
+.invite-form input { width: 100%; min-height: 40px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 14px; }
+.invite-form input:focus,.invite-code input:focus { border-color: var(--primary); outline: 3px solid #3370ff1c; }
+.invite-form-actions { display: flex; gap: 8px; }
+.invite-form-actions .btn { min-height: 40px; padding: 9px 15px; }
+.invite-code { align-items: center; padding: 12px; border: 1px solid #dbe5ff; border-radius: 10px; background: #f7f9ff; }
+.invite-code label { white-space: nowrap; font-weight: 600; }
+.invite-code input { min-height: 38px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; font: 500 14px ui-monospace,monospace; letter-spacing: .02em; }
+.invite-code-cell { display: flex; align-items: center; gap: 8px; min-width: 250px; }
+.invite-code-cell code { color: #24314d; font: 600 12px ui-monospace,monospace; overflow-wrap: anywhere; }
+.invite-table table { min-width: 940px; }
+.invite-table td { vertical-align: middle; }
+.invite-table .tag { white-space: nowrap; }
+.account-count { display: inline-flex; margin: 0 0 7px; padding: 3px 9px; border-radius: 999px; background: #f0f2f5; color: #737b89; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.account-count.has-accounts { background: #eaf2ff; color: #245bdb; }
+.game-account-list { display: grid; gap: 5px; }
+.panel table.list tbody tr:hover { background: #f8faff; }
+.panel table.list tbody tr:last-child td { border-bottom: 0; }
 .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
 .modal { background: #fff; border-radius: var(--radius); padding: 20px; max-width: 720px; width: 100%; max-height: 80vh; overflow: auto; }
 .modal h3 { margin: 0 0 12px; font-size: 15px; }
@@ -115,4 +142,11 @@ table.list th { background: #fafbfc; color: var(--muted); font-weight: 500; font
 @media (max-width: 640px) {
   table.list th:nth-child(4), table.list td:nth-child(4) { display: none; }
   .topbar { padding: 6px 10px; gap: 8px; }
+  .admin-wrap { padding: 18px 12px 40px; }
+  .panel { padding: 15px; }
+  .invite-form { grid-template-columns: 1fr 1fr; }
+  .invite-expiry { grid-column: 1 / -1; }
+  .invite-form-actions { grid-column: 1 / -1; }
+  .invite-form-actions .btn { flex: 1; }
+  .invite-code { align-items: stretch; }
 }

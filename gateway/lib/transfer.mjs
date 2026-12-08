@@ -50,14 +50,12 @@ export function buildSettingsImport(userDataDir, payload) {
   }
   const accounts = Array.isArray(store?.accounts) ? store.accounts : [];
   if (!accounts.length) fail(403, 'account_required', '请先绑定游戏账号，再导入配置');
+  const target = accounts.find(account => account.id === store.activeId) ?? accounts[0];
   return {
     document: {
       format: 'crazywaterworld-accounts', version: 1, includeSettings: true,
-      activeId: store.activeId ?? accounts[0].id,
-      accounts: accounts.map((account) => ({
-        ...Object.fromEntries(PORTABLE_KEYS.map((key) => [key, account[key] ?? null])),
-        settings,
-      })),
+      activeId: target.id,
+      accounts: [{ ...Object.fromEntries(PORTABLE_KEYS.map(key => [key, target[key] ?? null])), settings }],
     },
     token: payload.token,
     confirm: payload.confirm,

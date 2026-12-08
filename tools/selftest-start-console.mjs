@@ -106,14 +106,27 @@ try {
     }
   });
 
-  await test('其他平台的可选原生包缺失不会触发每次重装', () => {
-    const f = fixture(), file = path.join(f.root, 'package-lock.json'), lock = read(file);
-    lock.packages['node_modules/fixture-other-platform'] = {
+  await test('安装记录列出未解包的可选依赖时，只要求当前平台的原生包实际存在', () => {
+    const f = fixture();
+    f.install();
+    const lockFile = path.join(f.root, 'package-lock.json');
+    const hiddenFile = path.join(f.root, 'node_modules/.package-lock.json');
+    const lock = read(lockFile), hidden = read(hiddenFile);
+    const foreign = {
       version: '1.0.0', optional: true, os: [process.platform === 'win32' ? 'darwin' : 'win32'], cpu: [process.arch],
       resolved: 'https://fixture.invalid/optional.tgz', integrity: 'sha512-optional',
     };
-    write(file, lock); f.install();
+    const addUnpackedEntry = (key, entry) => {
+      lock.packages[key] = entry;
+      hidden.packages[key] = entry;
+      write(lockFile, lock);
+      write(hiddenFile, hidden);
+    };
+    addUnpackedEntry('node_modules/fixture-other-platform', foreign);
+    addUnpackedEntry('node_modules/fixture-other-platform/node_modules/fixture-helper', { version: '1.0.0', optional: true });
     assert.equal(dependencyStatus(f.root).ready, true);
+    addUnpackedEntry('node_modules/fixture-current-platform', { ...foreign, os: [process.platform] });
+    assert.equal(dependencyStatus(f.root).ready, false);
   });
 
   await test('首次运行依次检查 npm、安装、复验、构建，路径与环境作为独立参数传递', async () => {

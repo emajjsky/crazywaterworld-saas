@@ -7,7 +7,8 @@ const USER_SESSION_MAX_AGE = 24 * 3600;
 
 export function createUserApi({ store, proxy, uiDir }) {
   const limiter = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
-  setInterval(() => limiter.sweep(), 60000).unref();
+  const registerLimiter = createRateLimiter({ max: 15, windowMs: 15 * 60000 });
+  setInterval(() => { limiter.sweep(); registerLimiter.sweep(); }, 60000).unref();
 
   function clientKey(req) {
     return req.socket.remoteAddress ?? 'unknown';
@@ -24,6 +25,11 @@ export function createUserApi({ store, proxy, uiDir }) {
   }
 
   async function handle(req, res, pathname) {
+    if (req.method === 'GET' && pathname === '/platform/register') {
+      const auth = authenticate(store, req, 'user');
+      if (auth) return redirect(res, isQuotaValid(auth.user) ? '/platform/shell' : '/platform/expired');
+      return serveStatic(res, uiDir, 'register.html');
+    }
     if (req.method === 'GET' && pathname === '/platform/login') {
       const auth = authenticate(store, req, 'user');
       if (auth) return redirect(res, isQuotaValid(auth.user) ? '/platform/shell' : '/platform/expired');
@@ -60,6 +66,40 @@ export function createUserApi({ store, proxy, uiDir }) {
       const token = createSession(store, user.id, 'user');
       res.setHeader('set-cookie', setCookieHeader(sessionCookieName('user'), token, USER_SESSION_MAX_AGE));
       return sendJson(res, 200, { ok: true, user: publicUser(user) });
+    }
+
+    if (req.method === 'POST' && pathname === '/platform/api/register') {
+      if (!registerLimiter.check(clientKey(req))) {
+        return sendJson(res, 429, { error: 'too_many_attempts', message: '注册尝试过于频繁，请稍后再试' });
+      }
+      const body = await readJsonBody(req, 4096).catch(() => null);
+      const username = typeof body?.username === 'string' ? body.username.trim() : '';
+      const password = body?.password;
+      const code = typeof body?.code === 'string' ? body.code.trim() : '';
+      if (!/^[a-zA-Z0-9_-]{2,32}$/.test(username)) {
+        return sendJson(res, 400, { error: 'bad_username', message: '用户名需为 2-32 位字母、数字、下划线或横线' });
+      }
+      if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+        return sendJson(res, 400, { error: 'bad_password', message: '密码需为 8-128 位' });
+      }
+      if (!/^[a-zA-Z0-9_-]{24}$/.test(code)) {
+        return sendJson(res, 400, { error: 'INVALID_INVITE', message: '请填写有效的邀请码' });
+      }
+      let user;
+      try {
+        user = store.registerUser({
+          id: store.newId(), username, passwordHash: hashPassword(password), role: 'user',
+          enabled: true, expiresOn: null, allocations: [], createdAt: Date.now(),
+        }, code);
+      } catch (error) {
+        if (error.code === 'DUPLICATE_NAME' || error.code === 'INVALID_INVITE') {
+          return sendJson(res, 400, { error: error.code, message: error.message });
+        }
+        throw error;
+      }
+      const token = createSession(store, user.id, 'user');
+      res.setHeader('set-cookie', setCookieHeader(sessionCookieName('user'), token, USER_SESSION_MAX_AGE));
+      return sendJson(res, 201, { ok: true, user: publicUser(user) });
     }
 
     const auth = authenticate(store, req, 'user');

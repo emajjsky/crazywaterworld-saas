@@ -17,6 +17,8 @@ const userPort = Number(process.env.GW_USER_PORT ?? 8080);
 const adminPort = Number(process.env.GW_ADMIN_PORT ?? 9080);
 const internalPort = Number(process.env.GW_INTERNAL_PORT ?? 18999);
 const workerPortBase = Number(process.env.GW_WORKER_PORT_BASE ?? 18000);
+const userHost = process.env.GW_USER_HOST ?? '0.0.0.0';
+const adminHost = process.env.GW_ADMIN_HOST ?? '0.0.0.0';
 const uiDir = path.join(import.meta.dirname, 'ui');
 const startedAt = Date.now();
 
@@ -108,17 +110,17 @@ async function main() {
   logs.cleanup();
 
   for (const user of store.gameUsers()) {
-    if (isQuotaValid(user)) manager.ensureRunning(user);
+    if (isQuotaValid(user) && proxy.accountCount(user.id) > 0) manager.ensureRunning(user);
   }
 
   internalServer.listen(internalPort, '127.0.0.1');
-  userServer.listen(userPort, '0.0.0.0', () => {
-    console.log(`[gateway] 用户端 http://0.0.0.0:${userPort}（登录 /platform/login）`);
+  userServer.listen(userPort, userHost, () => {
+    console.log(`[gateway] 用户端 http://${userHost}:${userPort}（登录 /platform/login）`);
   });
-  adminServer.listen(adminPort, '0.0.0.0', () => {
-    console.log(`[gateway] 管理端 http://0.0.0.0:${adminPort}（/platform/admin）`);
+  adminServer.listen(adminPort, adminHost, () => {
+    console.log(`[gateway] 管理端 http://${adminHost}:${adminPort}（/platform/admin）`);
   });
-  console.log(`[gateway] 数据目录 ${dataDir}，worker 端口基址 ${workerPortBase}，用户上限 20`);
+  console.log(`[gateway] 数据目录 ${dataDir}，worker 端口基址 ${workerPortBase}`);
   if (store.allUsers().filter((u) => u.role === 'admin').length === 0) {
     console.log('[gateway] 尚未初始化管理员：node gateway/init-admin.mjs <用户名> <密码>');
   }

@@ -145,7 +145,7 @@ import { captureManualProductionMaterialState, refreshOrderMaterialSpends } from
 import { createStageTask } from './stages.mjs';
 import { createChallengeRun } from './challenge-automation.mjs';
 import { runAction } from './actions.mjs';
-import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR } from './accounts.mjs';
+import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR, ACCOUNT_BINDING_LIMIT } from './accounts.mjs';
 import { ACCOUNT_BACKUP_MAX_BYTES, exportAccountBackup, previewAccountImport, importAccountBackup } from './account-backup.mjs';
 import { startCapture, stopCapture, captureState, inspectCaptureRecovery, recoverCapture, DEFAULT_PROXY_PORT } from './capture.mjs';
 import { createPhoneLogin, loadDeviceProfile, saveDeviceProfile, DEVICE_PROFILE_PATH } from './phone-login.mjs';
@@ -196,7 +196,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   host = normalizeConsoleHost(host);
   const consoleVersion = createConsoleVersion(PAGE);
   const settingsHistory = createSettingsHistory(DATA_DIR);
-  const pageRaw = Buffer.from(renderVersionedPage(PAGE, consoleVersion));
+  const page = ACCOUNT_BINDING_LIMIT === null ? PAGE
+    : PAGE.replace('<html ', `<html data-account-binding-limit="${ACCOUNT_BINDING_LIMIT}" `);
+  const pageRaw = Buffer.from(renderVersionedPage(page, consoleVersion));
   const pageAsset = { raw: pageRaw, gzip: zlib.gzipSync(pageRaw, { level: 9 }),
     etag: '"' + createHash('sha1').update(pageRaw).digest('hex').slice(0, 16) + '"' };
   // 保留测试/嵌入调用方注入延迟的能力；正常运行时由当前账号的登录设置决定。
@@ -604,12 +606,20 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       .filter(session => session && !session.paused).sort((a, b) => a.id.localeCompare(b.id));
     const interrupted = new Set();
     async function save() {
+      if (ACCOUNT_BINDING_LIMIT !== null) {
+        const preview = loadStore();
+        selections.forEach(selection => storeSelectedRole(preview, selection));
+      }
       for (const { entry, choice } of selections) {
         await prepareSelectedRole(entry, choice, { sourceLabel, stopExisting, validateSelection, interrupted });
       }
       if (closing) throw new Error('控制台已关闭');
       validateSelection();
       const store = loadStore();
+      if (ACCOUNT_BINDING_LIMIT !== null) {
+        const preview = structuredClone(store);
+        selections.forEach(selection => storeSelectedRole(preview, selection));
+      }
       const saved = selections.map(selection => storeSelectedRole(store, selection));
       setActive(store, saved[0].account.id);
       saveStore(store);

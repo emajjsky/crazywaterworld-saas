@@ -1,7 +1,7 @@
 import { worldNumber } from './world-name.mjs';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { ACCOUNTS_PATH, accountFromCredential, loadStore, loginProfiles, matchingProfile, refreshProfileLogin, worldProfileId } from './accounts.mjs';
+import { ACCOUNTS_PATH, ACCOUNT_BINDING_LIMIT, accountFromCredential, loadStore, loginProfiles, matchingProfile, refreshProfileLogin, worldProfileId } from './accounts.mjs';
 import { accountKey } from './usage-ledger.mjs';
 import { atomicJson, readJson, withFileLock } from './json-store.mjs';
 import { exportAutomationSettings, importAutomationSettings, loadAutomationSettings,
@@ -131,6 +131,7 @@ function importPlan(document) {
     if (index >= 0 && !existing) throw new Error('角色记录标识冲突');
     baseline.push(index < 0 ? null : next.accounts[index]);
     if (index < 0) {
+      if (ACCOUNT_BINDING_LIMIT !== null) throw new Error('云端配置只能导入到已有的游戏角色');
       next.accounts.push({ ...account, automation: { enabled: false, autoStart: false, ...(profiles.length ? { paused: true } : {}) } });
       created++;
     } else {

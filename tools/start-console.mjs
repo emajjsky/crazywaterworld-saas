@@ -28,7 +28,7 @@ const sameDeclarations = (left = {}, right = {}) => {
 const supports = (values, current) => !values || (!values.includes('!' + current)
   && (!values.some(value => !value.startsWith('!')) || values.includes(current) || values.includes('any')));
 
-// npm's hidden lock omits the root and optional packages for other platforms.
+// npm's hidden lock can list optional packages it did not install.
 // Check the files too: the hidden lock can survive an interrupted/manual removal.
 export function dependencyStatus(root = ROOT, { platform = process.platform, arch = process.arch,
   libc = platform === 'linux' ? (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl') : undefined } = {}) {
@@ -54,13 +54,14 @@ export function dependencyStatus(root = ROOT, { platform = process.platform, arc
         return { ready: false, reason: '锁文件包含不支持的依赖路径' };
       }
       const actual = installed[key];
+      const directory = path.join(root, key);
       const nativeForPlatform = (expected.os || expected.cpu)
         && supports(expected.os, platform) && supports(expected.cpu, arch) && supports(expected.libc, libc);
-      if (expected.optional && !actual && !direct.has(key) && !nativeForPlatform) continue;
+      if (expected.optional && !direct.has(key) && !nativeForPlatform
+        && (!actual || !fs.existsSync(directory))) continue;
       if (!actual || ['version', 'resolved', 'integrity'].some(field => actual[field] !== expected[field])) {
         return { ready: false, reason: `依赖缺失或锁文件已更新：${key}` };
       }
-      const directory = path.join(root, key);
       const pkg = readJson(path.join(directory, 'package.json'));
       if (pkg.version !== expected.version) return { ready: false, reason: `依赖版本不匹配：${key}` };
       if (pkg.main) {

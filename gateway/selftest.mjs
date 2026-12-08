@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { beijingDay, addDays, grantDays, remainingDays, isQuotaValid, msUntilNextBeijingMidnight } from './lib/quota.mjs';
-import { createStore, MAX_USERS } from './lib/store.mjs';
+import { createStore } from './lib/store.mjs';
 import { hashPassword, verifyPassword, createSession, readCookie } from './lib/auth.mjs';
 import { createLogStore } from './lib/logs.mjs';
 import { stripExportDocument, buildSettingsImport, renameTransferLabels } from './lib/transfer.mjs';
@@ -60,22 +60,39 @@ await test('配额：分配当天起算 N 个自然日，顺延与到期重算',
   assert.ok(!isQuotaValid({ enabled: true, expiresOn: '2026-11-21' }, endOfDay + 1000));
 });
 
-await test('存储：20 用户上限、重名拒绝、删除级联会话', () => {
+await test('存储：可创建超过 20 位用户、重名拒绝、删除级联会话', () => {
   const dir = path.join(temporary, 'store');
   const store = createStore(dir);
-  for (let i = 0; i < MAX_USERS; i += 1) {
+  for (let i = 0; i < 25; i += 1) {
     store.addUser({ id: `u${i}`, username: `user${i}`, role: 'user', enabled: true });
   }
-  assert.throws(() => store.addUser({ id: 'extra', username: 'extra', role: 'user' }), /上限/);
   assert.throws(() => store.addUser({ id: 'dup', username: 'user0', role: 'user' }), /已存在/);
   store.addUser({ id: 'admin1', username: 'admin1', role: 'admin', enabled: true });
   const token = createSession(store, 'u0', 'user');
   assert.ok(store.getSession(token));
   store.removeUser('u0');
   assert.equal(store.getSession(token), null);
-  assert.equal(store.gameUsers().length, MAX_USERS - 1);
+  assert.equal(store.gameUsers().length, 24);
   const reopened = createStore(dir);
   assert.equal(reopened.findByName('user1').username, 'user1');
+});
+
+await test('游戏角色：第十一张卡片被拒绝，满额时仍可更新已有角色', () => {
+  const accountsUrl = new URL('../src/accounts.mjs', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import { upsertAccount } from ${JSON.stringify(accountsUrl)};
+    const store = { accounts: [], activeId: null };
+    const role = (worldId) => ({ source: 'phone', url: 'ws://fixture.invalid', login: { worldId, eworldParams: { openId: 'fixture' } } });
+    for (let id = 1; id <= 10; id++) upsertAccount(store, role(id));
+    assert.throws(() => upsertAccount(store, role(11)), /最多绑定 10 个/);
+    assert.equal(upsertAccount(store, role(10)).created, false);
+    assert.equal(store.accounts.length, 10);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, CW_GATEWAY_WORKER: '1' }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 await test('认证：scrypt 哈希、错误密码、会话过期与类型隔离', () => {
@@ -160,6 +177,9 @@ const env = {
   GW_ADMIN_PORT: String(adminPort),
   GW_INTERNAL_PORT: String(internalPort),
   GW_WORKER_PORT_BASE: String(workerBase),
+  GW_USER_HOST: '127.0.0.1',
+  GW_ADMIN_HOST: '127.0.0.1',
+  CW_RESOURCE_AUTO_UPDATE: '0',
 };
 delete env.CW_PROTO_BUNDLE;
 
@@ -200,6 +220,22 @@ const adminBase = `http://127.0.0.1:${adminPort}`;
 const adminJar = cookieJar();
 const userJar = cookieJar();
 let uid = null;
+let invitedUsers = 0;
+
+function jsonRequest(base, pathname, method, body, jar) {
+  return fetch(base + pathname, { method, headers: { 'content-type': 'application/json', ...jar?.header() },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+}
+
+async function waitWorker(jar) {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const res = await fetch(userBase + '/api/accounts', { headers: jar.header() });
+    if (res.ok) return res.json();
+    await res.text();
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('控制台 worker 未就绪');
+}
 
 try {
   await waitHealthy();
@@ -213,7 +249,49 @@ try {
     assert.ok(adminJar.header().cookie);
   });
 
-  await test('HTTP：创建用户、上限提示、用户登录', async () => {
+  await test('HTTP：邀请码注册、并发核销、修改次数与停用', async () => {
+    const page = await fetch(userBase + '/platform/register');
+    assert.match(await page.text(), /注册并登录/);
+    assert.equal((await jsonRequest(adminBase, '/api/admin/invites', 'POST', { maxUses: 1, days: 7 })).status, 401);
+    const create = await jsonRequest(adminBase, '/api/admin/invites', 'POST', { maxUses: 1, days: 7 }, adminJar);
+    assert.equal(create.status, 201);
+    const { invite } = await create.json();
+    const signup = username => jsonRequest(userBase, '/platform/api/register', 'POST',
+      { username, password: 'Fixture1234.', code: invite.code });
+    const first = await Promise.all([signup('invite_a'), signup('invite_b')]);
+    assert.deepEqual(first.map(res => res.status).sort(), [201, 400]);
+    const winner = first.find(res => res.status === 201);
+    assert.ok(winner.headers.get('set-cookie'));
+    const registered = (await winner.json()).user;
+    assert.equal(registered.remainingDays, 7);
+    const invitePath = '/api/admin/invites/' + invite.id;
+    const edited = await jsonRequest(adminBase, invitePath, 'PATCH', { maxUses: 3, days: 0 }, adminJar);
+    assert.equal((await edited.json()).invite.uses, 1);
+    assert.equal((await signup(registered.username)).status, 400);
+    const second = await signup('invite_c');
+    assert.equal(second.status, 201);
+    assert.equal((await second.json()).user.quotaValid, false);
+    await jsonRequest(adminBase, invitePath, 'PATCH', { enabled: false }, adminJar);
+    assert.equal((await signup('invite_d')).status, 400);
+    const listed = await (await jsonRequest(adminBase, '/api/admin/invites', 'GET', undefined, adminJar)).json();
+    assert.equal(listed.invites[0].uses, 2);
+    assert.equal(listed.invites[0].code, invite.code, '管理员列表应持续显示已生成的邀请码');
+    assert.ok(!('digest' in listed.invites[0]));
+    const rotated = await jsonRequest(adminBase, invitePath, 'PATCH', { rotateCode: true }, adminJar);
+    const rotatedInvite = (await rotated.json()).invite;
+    assert.equal(rotatedInvite.code.length, 24, '旧邀请码可以换发并立即显示新码');
+    const relisted = await (await jsonRequest(adminBase, '/api/admin/invites', 'GET', undefined, adminJar)).json();
+    assert.equal(relisted.invites.find(row => row.id === invite.id).code, rotatedInvite.code);
+    const expiry = await jsonRequest(adminBase, '/api/admin/invites', 'POST',
+      { maxUses: 1, days: 7, expiresOn: addDays(beijingDay(), -1) }, adminJar);
+    const past = (await expiry.json()).invite;
+    const expired = await jsonRequest(userBase, '/platform/api/register', 'POST',
+      { username: 'invite_e', password: 'Fixture1234.', code: past.code });
+    assert.equal(expired.status, 400);
+    invitedUsers = 2;
+  });
+
+  await test('HTTP：创建用户与用户登录', async () => {
     const res = await fetch(`${adminBase}/api/admin/users`, { method: 'POST', headers: { 'content-type': 'application/json', ...adminJar.header() }, body: JSON.stringify({ username: 'alice', password: 'Alice1234.', note: '测试用户' }) });
     assert.equal(res.status, 200);
     const data = await res.json();
@@ -251,16 +329,25 @@ try {
     assert.equal(data.user.allocations.length, 1);
     const me = await (await fetch(`${userBase}/platform/api/me`, { headers: userJar.header() })).json();
     assert.equal(me.quotaValid, true);
-    const proxied = await fetch(`${userBase}/api/accounts`, { headers: { accept: 'application/json', ...userJar.header() } });
-    assert.ok([502, 503].includes(proxied.status), `本机无协议包，worker 无法就绪，期望 502/503，实际 ${proxied.status}`);
+    const proxied = await waitWorker(userJar);
+    assert.deepEqual(proxied.accounts, []);
   });
 
-  await test('HTTP：停用渠道被屏蔽，采集状态返回空闲', async () => {
-    for (const [method, route] of [['POST', '/api/capture/start'], ['POST', '/api/accounts/alipay-login/start'], ['POST', '/api/accounts/douyin-login/start'], ['POST', '/api/accounts/wechat-login/start'], ['GET', '/api/accounts/wechat-login/status'], ['POST', '/api/accounts/wechat-login/save']]) {
+  await test('HTTP：云端保留扫码登录渠道，停用本机采集渠道', async () => {
+    for (const [method, route] of [['POST', '/api/capture/start'], ['POST', '/api/accounts/douyin-login/start']]) {
       const res = await fetch(`${userBase}${route}`, { method, headers: { 'content-type': 'application/json', ...userJar.header() }, body: method === 'GET' ? undefined : '{}' });
       assert.equal(res.status, 403, route);
       assert.equal((await res.json()).error, 'channel_disabled', route);
     }
+    const html = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() } });
+    const page = await html.text();
+    assert.ok(page.includes('data-login-channel="alipay"'));
+    assert.ok(page.includes('data-login-channel="wechat-qr"'));
+    assert.ok(!page.includes('gw-channel-hide') || !page.includes('data-login-channel="alipay"]'));
+    const alipay = await fetch(`${userBase}/api/accounts/alipay-login/status`, { headers: userJar.header() });
+    assert.notEqual(alipay.status, 403, '支付宝扫码接口应转发给 worker');
+    const wechat = await fetch(`${userBase}/api/accounts/wechat-login/status`, { headers: userJar.header() });
+    assert.notEqual(wechat.status, 403, '微信扫码接口应转发给 worker');
     const state = await fetch(`${userBase}/api/capture`, { headers: userJar.header() });
     assert.equal(state.status, 200);
     const body = await state.json();
@@ -290,21 +377,25 @@ try {
     assert.equal((await res.json()).error, 'account_required');
   });
 
-  await test('HTTP：1 用户 1 游戏账号硬限制', async () => {
+  await test('HTTP：手机号与区服保存均由角色 worker 校验，云端不导出凭据', async () => {
     const userDir = path.join(dataDir, 'users', uid);
     fs.mkdirSync(userDir, { recursive: true });
-    fs.writeFileSync(path.join(userDir, 'accounts.json'), JSON.stringify({ version: 1, activeId: 'acc1', accounts: [{ id: 'acc1', label: '已有账号' }] }));
+    fs.writeFileSync(path.join(userDir, 'accounts.json'), JSON.stringify({ version: 1, activeId: 'acc1',
+      accounts: [{ id: 'acc1', label: '已有账号', url: 'ws://fixture.invalid', source: 'phone',
+        login: { worldId: 1001001, eworldParams: { openId: 'fixture' } } }] }));
+    const adminUsers = await (await jsonRequest(adminBase, '/api/admin/users', 'GET', undefined, adminJar)).json();
+    assert.equal(adminUsers.users.find(row => row.id === uid).gameAccountCount, 1, '管理员应看到用户已绑定角色数量');
     const res = await fetch(`${userBase}/api/accounts/phone-login/save`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{}' });
-    assert.equal(res.status, 403);
-    assert.equal((await res.json()).error, 'account_limit');
-    const role = await fetch(`${userBase}/api/worlds/save-role`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{"confirm":true,"worldId":1001001}' });
-    assert.equal(role.status, 403, '多区服角色保存同样受 1 账号硬限制');
-    assert.equal((await role.json()).error, 'account_limit');
+    assert.equal(res.status, 400);
+    const role = await jsonRequest(userBase, '/api/worlds/save-role', 'POST', {}, userJar);
+    assert.equal(role.status, 400, '缺少确认字段时由 worker 拒绝，且不会连接游戏');
+    const credential = await fetch(userBase + '/api/accounts/credential?reveal=1', { headers: userJar.header() });
+    assert.equal(credential.status, 403);
     const document = { format: 'crazywaterworld-accounts', version: 1, includeSettings: true,
       accounts: [{ settings: { format: 'crazywaterworld-automation', version: 14, settings: {} } }] };
     for (const route of ['/api/accounts/import/preview', '/api/accounts/export']) {
       const transfer = await fetch(`${userBase}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: JSON.stringify(route.endsWith('export') ? { all: true } : { document }) });
-      assert.ok([502, 503].includes(transfer.status), `${route} 不再按渠道拦截，本机无协议包期望 502/503，实际 ${transfer.status}`);
+      assert.ok([200, 400].includes(transfer.status), `${route} 应转发至 worker，实际 ${transfer.status}`);
       assert.notEqual((await transfer.json()).error, 'channel_disabled');
     }
   });
@@ -372,8 +463,7 @@ try {
     const me = await fetch(`${userBase}/platform/api/me`, { headers: userJar.header() });
     assert.equal(me.status, 401);
     const overview = await (await fetch(`${adminBase}/api/admin/overview`, { headers: adminJar.header() })).json();
-    assert.equal(overview.userCount, 0);
-    assert.equal(overview.userLimit, 20);
+    assert.equal(overview.userCount, invitedUsers);
   });
 
   console.log(`\n网关自测 ${passed} 项全部通过`);

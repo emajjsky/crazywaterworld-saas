@@ -11,6 +11,7 @@ export const DATA_DIR = process.env.CW_DATA_DIR
   ? path.resolve(process.env.CW_DATA_DIR)
   : path.resolve(import.meta.dirname, '../data');
 export const ACCOUNTS_PATH = path.join(DATA_DIR, 'accounts.json');
+export const ACCOUNT_BINDING_LIMIT = process.env.CW_GATEWAY_WORKER === '1' ? 10 : null;
 // 早期版本只有一个账号，凭证写在这个文件里。现在只作为迁移来源与备份，不再写。
 export const LEGACY_CREDENTIALS_PATH = path.join(DATA_DIR, 'credentials.json');
 
@@ -119,6 +120,9 @@ export function upsertAccount(store, credential, { label = null, now = new Date(
   const fresh = accountFromCredential(credential, { label, now });
   const profiles = loginProfiles(store, credential);
   const existing = matchingProfile(store, credential);
+  if (!existing && ACCOUNT_BINDING_LIMIT !== null && store.accounts.length >= ACCOUNT_BINDING_LIMIT) {
+    throw new Error(`每位平台用户最多绑定 ${ACCOUNT_BINDING_LIMIT} 个游戏角色，请先移除一个已有角色`);
+  }
   // 同一登录身份刷新一次凭据，所有入口使用新票据，各自保留登录区服。
   for (const profile of profiles) {
     if (!refreshCredentials && profile !== existing) continue;

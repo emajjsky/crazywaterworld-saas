@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { authenticate, createSession, verifyPassword, hashPassword, sessionCookieName, setCookieHeader, clearCookieHeader } from './auth.mjs';
-import { isQuotaValid, remainingDays, grantDays } from './quota.mjs';
-import { MAX_USERS } from './store.mjs';
+import { beijingDay, isQuotaValid, remainingDays, grantDays } from './quota.mjs';
 import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter } from './http.mjs';
 
 const ADMIN_SESSION_MAX_AGE = 24 * 3600;
@@ -19,10 +19,12 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
   const limiter = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   setInterval(() => limiter.sweep(), 60000).unref();
 
-  function gameAccountSummary(uid) {
+  function gameAccounts(uid) {
     const data = readJsonFile(path.join(manager.userDataDir(uid), 'accounts.json'));
-    const account = data?.accounts?.[0];
-    if (!account) return null;
+    return Array.isArray(data?.accounts) ? data.accounts.filter(Boolean) : [];
+  }
+
+  function gameAccountSummary(account) {
     return {
       id: account.id,
       label: account.label ?? '',
@@ -39,6 +41,7 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
 
   function userRow(user) {
     const worker = manager.get(user.id);
+    const accounts = gameAccounts(user.id).map(gameAccountSummary);
     return {
       id: user.id,
       username: user.username,
@@ -50,7 +53,11 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
       createdAt: user.createdAt,
       allocations: user.allocations ?? [],
       workerState: worker?.proc ? worker.state : 'stopped',
-      gameAccount: gameAccountSummary(user.id),
+      inviteId: user.inviteId ?? null,
+      gameAccountCount: accounts.length,
+      gameAccountLimit: 10,
+      gameAccount: accounts[0] ?? null,
+      gameAccounts: accounts,
     };
   }
 
@@ -114,7 +121,6 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
       const users = store.gameUsers();
       return sendJson(res, 200, {
         userCount: users.length,
-        userLimit: MAX_USERS,
         activeQuota: users.filter((u) => isQuotaValid(u)).length,
         runningWorkers: manager.status().filter((s) => s.worker.state === 'running').length,
         workers: manager.status(),
@@ -124,7 +130,48 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
     }
 
     if (req.method === 'GET' && pathname === '/api/admin/users') {
-      return sendJson(res, 200, { users: store.gameUsers().map(userRow), limit: MAX_USERS });
+      return sendJson(res, 200, { users: store.gameUsers().map(userRow) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/admin/invites') {
+      return sendJson(res, 200, { invites: store.listInvites() });
+    }
+
+    const inviteMatch = /^\/api\/admin\/invites\/([a-f0-9-]+)$/.exec(pathname);
+    if ((req.method === 'POST' && pathname === '/api/admin/invites') || (req.method === 'PATCH' && inviteMatch)) {
+      const body = await readJsonBody(req, 4096).catch(() => null);
+      if (!body || typeof body !== 'object') return sendJson(res, 400, { error: 'bad_invite', message: '邀请码配置无效' });
+      const previous = inviteMatch ? store.listInvites().find(row => row.id === inviteMatch[1]) : null;
+      if (inviteMatch && !previous) return sendJson(res, 404, { error: 'not_found', message: '邀请码不存在' });
+      const maxUses = body.maxUses ?? previous?.maxUses;
+      const days = body.days ?? previous?.days;
+      if (!Number.isSafeInteger(maxUses) || maxUses < Math.max(1, previous?.uses ?? 0)) {
+        return sendJson(res, 400, { error: 'bad_max_uses', message: '可用次数必须是正整数，且至少等于已使用次数' });
+      }
+      if (!Number.isInteger(days) || days < 0 || days > 3650) {
+        return sendJson(res, 400, { error: 'bad_days', message: '赠送天数需为 0-3650 的整数' });
+      }
+      let expiresAt = previous?.expiresAt ?? null;
+      if (body.expiresOn !== undefined) {
+        const { expiresOn } = body;
+        expiresAt = expiresOn === null ? null : Date.parse(expiresOn + 'T23:59:59.999+08:00') + 1;
+        if (expiresOn !== null && (typeof expiresOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expiresOn)
+          || !Number.isFinite(expiresAt) || beijingDay(expiresAt - 1) !== expiresOn)) {
+          return sendJson(res, 400, { error: 'bad_expiry', message: '请选择有效的截止日期' });
+        }
+      }
+      const patch = { maxUses, days, expiresAt };
+      if (previous) {
+        if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+        if (body.rotateCode === true) {
+          const code = crypto.randomBytes(18).toString('base64url');
+          patch.code = code;
+          patch.digest = crypto.createHash('sha256').update(code).digest('hex');
+        }
+        return sendJson(res, 200, { invite: store.updateInvite(previous.id, patch) });
+      }
+      const invite = store.createInvite({ ...patch, createdAt: Date.now(), createdBy: auth.user.username });
+      return sendJson(res, 201, { invite });
     }
 
     if (req.method === 'POST' && pathname === '/api/admin/users') {
@@ -192,14 +239,17 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
         const expiresOn = grantDays(user, days);
         const allocations = [...(user.allocations ?? []), { at: Date.now(), days, expiresOnAfter: expiresOn, by: auth.user.username }];
         store.updateUser(user.id, { expiresOn, allocations });
-        if (user.enabled) manager.ensureRunning(store.findUser(user.id));
+        if (user.enabled && gameAccounts(user.id).length) manager.ensureRunning(store.findUser(user.id));
         return sendJson(res, 200, { ok: true, user: userRow(store.findUser(user.id)) });
       }
 
       if (req.method === 'GET' && action === '/config') {
         const dir = manager.userDataDir(user.id);
         const accountsData = readJsonFile(path.join(dir, 'accounts.json'));
-        const account = accountsData?.accounts?.[0] ?? null;
+        const accounts = accountsData?.accounts ?? [];
+        const requestedId = new URL(req.url, 'http://localhost').searchParams.get('account');
+        const account = requestedId ? accounts.find(row => row.id === requestedId) : accounts[0];
+        if (requestedId && !account) return sendJson(res, 404, { error: 'not_found', message: '游戏角色不存在' });
         const settingsData = readJsonFile(path.join(dir, 'automation-settings.json'));
         const entry = account ? settingsData?.accounts?.[account.id] : null;
         const safeAccount = account

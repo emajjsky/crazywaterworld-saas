@@ -22,8 +22,10 @@ async function check() {
   if (res.status === 401) { location.href = '/platform/login'; return; }
   const me = await res.json();
   if (me.quotaValid) { location.href = '/platform/shell'; return; }
-  document.getElementById('info').innerHTML =
-    `${me.username}，使用额度已用完，挂机已停止。<br>请联系管理员分配配额后继续使用。`;
+  document.getElementById('info').textContent = me.expiresOn
+    ? `${me.username}，你的配额已到期。请联系管理员续期。`
+    : `${me.username}，你的账号尚未获得使用天数。请联系管理员分配配额。`;
+  document.querySelector('.card h1').textContent = me.expiresOn ? '配额已到期' : '待分配配额';
 }
 check();
 document.getElementById('refresh-btn').addEventListener('click', check);

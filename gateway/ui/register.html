@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>邀请码注册 · 疯狂水世界</title>
+<link rel="stylesheet" href="/platform/style.css">
+</head>
+<body>
+<div class="center-wrap">
+  <form class="card" id="register-form">
+    <h1>邀请码注册</h1>
+    <p class="sub">管理员发放的邀请码可以用于创建平台账号。</p>
+    <div class="field">
+      <label for="code">邀请码</label>
+      <input id="code" name="code" autocomplete="off" spellcheck="false" maxlength="24" required>
+    </div>
+    <div class="field">
+      <label for="username">平台用户名</label>
+      <input id="username" name="username" autocomplete="username" pattern="[a-zA-Z0-9_\-]{2,32}" required>
+    </div>
+    <div class="field">
+      <label for="password">平台密码（8 至 128 位）</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+    </div>
+    <button class="btn" type="submit" id="submit-btn">注册并登录</button>
+    <p class="error-msg" id="error" role="alert"></p>
+    <p class="auth-link"><a href="/platform/login">返回登录</a></p>
+  </form>
+</div>
+<script>
+const form = document.getElementById('register-form');
+const error = document.getElementById('error');
+const submit = document.getElementById('submit-btn');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  error.textContent = '';
+  submit.disabled = true;
+  try {
+    const response = await fetch('/platform/api/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(new FormData(form))),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      error.textContent = data.message || '注册失败，请重试。';
+      return;
+    }
+    location.href = data.user.quotaValid ? '/platform/shell' : '/platform/expired';
+  } catch {
+    error.textContent = '网络请求失败。你可以返回登录页确认账号是否已经创建。';
+  } finally {
+    submit.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 let users = [];
+let invites = [];
+let editingInvite = null;
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -30,7 +32,7 @@ function fmtTime(ts) {
 async function loadOverview() {
   const data = await api('/api/admin/overview');
   $('stats').innerHTML = [
-    ['用户', `${data.userCount} / ${data.userLimit}`],
+    ['用户', data.userCount],
     ['配额有效', data.activeQuota],
     ['运行中 worker', data.runningWorkers],
     ['网关内存', `${data.memoryMb} MB`],
@@ -52,17 +54,19 @@ function workerTag(user) {
 }
 
 function accountCell(user) {
-  const acc = user.gameAccount;
-  if (!acc) return '<span class="muted">未绑定</span>';
-  const name = acc.nickname || acc.label || acc.id;
-  const auto = acc.automationEnabled ? '<span class="tag ok">挂机开</span>' : '<span class="tag off">挂机关</span>';
-  return `${esc(name)} <span class="muted">s${esc(acc.worldId ?? '?')}</span> ${auto}`;
+  const count = `<span class="account-count ${user.gameAccountCount ? 'has-accounts' : ''}">${user.gameAccountCount} / ${user.gameAccountLimit} 个角色</span>`;
+  if (!user.gameAccounts.length) return `${count}<span class="muted">未绑定</span>`;
+  return `${count}<div class="game-account-list">${user.gameAccounts.map(acc => {
+    const name = acc.nickname || acc.label || acc.id;
+    const auto = acc.automationEnabled ? '<span class="tag ok">挂机开</span>' : '<span class="tag off">挂机关</span>';
+    return `<div>${esc(name)} <span class="muted">s${esc(acc.worldId ?? '?')}</span> ${auto}</div>`;
+  }).join('')}</div>`;
 }
 
 async function loadUsers() {
   const data = await api('/api/admin/users');
   users = data.users;
-  $('user-count').textContent = `${users.length} / ${data.limit}`;
+  $('user-count').textContent = `已注册 ${users.length} 位用户`;
   $('log-uid').innerHTML = '<option value="">全部用户</option>' + users.map((u) => `<option value="${esc(u.id)}">${esc(u.username)}</option>`).join('');
   $('user-rows').innerHTML = users.map((u) => `
     <tr>
@@ -151,6 +155,127 @@ async function loadLogs() {
     : '<p class="muted">暂无日志</p>';
 }
 
+const inviteForm = $('invite-form');
+const inviteFields = inviteForm.elements;
+const expiryDay = expiresAt => expiresAt ? new Date(expiresAt - 1 + 8 * 3600000).toISOString().slice(0, 10) : '';
+function setInviteError(message) {
+  $('invite-error').textContent = message;
+  $('invite-error').hidden = !message;
+}
+
+function editInvite(invite) {
+  editingInvite = invite?.id ?? null;
+  inviteForm.reset();
+  if (invite) {
+    inviteFields.maxUses.value = invite.maxUses;
+    inviteFields.days.value = invite.days;
+    inviteFields.expiresOn.value = expiryDay(invite.expiresAt);
+    inviteFields.maxUses.focus();
+  }
+  $('invite-submit').textContent = invite ? '保存邀请码设置' : '生成邀请码';
+  $('invite-cancel').hidden = !invite;
+}
+
+async function loadInvites() {
+  ({ invites } = await api('/api/admin/invites'));
+  $('invite-rows').innerHTML = invites.length ? invites.map(invite => {
+    const state = !invite.enabled ? '已停用' : invite.expiresAt !== null && invite.expiresAt <= Date.now()
+      ? '已过期' : invite.uses >= invite.maxUses ? '已用完' : '可用';
+    const code = invite.code
+      ? `<div class="invite-code-cell"><code>${esc(invite.code)}</code><button class="btn ghost small" data-invite="copy" data-id="${invite.id}">复制</button></div>`
+      : '<span class="muted">旧记录未保存明文</span>';
+    return `<tr>
+      <td>${code}</td>
+      <td>${esc(fmtTime(invite.createdAt))}</td>
+      <td>${invite.uses} / ${invite.maxUses}</td>
+      <td>${invite.days}</td>
+      <td>${expiryDay(invite.expiresAt) || '长期有效'}</td>
+      <td>${state}</td>
+      <td><div class="row-actions">
+        <button class="btn ghost small" data-invite="edit" data-id="${invite.id}">编辑</button>
+        ${invite.code ? '' : `<button class="btn ghost small" data-invite="rotate" data-id="${invite.id}">换新码</button>`}
+        <button class="btn ghost small" data-invite="toggle" data-id="${invite.id}">${invite.enabled ? '停用' : '启用'}</button>
+      </div></td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="muted">暂无邀请码</td></tr>';
+}
+
+inviteForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  setInviteError('');
+  $('invite-submit').disabled = true;
+  try {
+    const path = editingInvite ? '/api/admin/invites/' + editingInvite : '/api/admin/invites';
+    const { invite } = await api(path, { method: editingInvite ? 'PATCH' : 'POST', body: {
+      maxUses: inviteFields.maxUses.valueAsNumber, days: inviteFields.days.valueAsNumber,
+      expiresOn: inviteFields.expiresOn.value || null,
+    } });
+    if (invite.code) {
+      $('generated-invite').value = invite.code;
+      $('invite-result').hidden = false;
+      $('copy-invite').textContent = '复制';
+    }
+    editInvite(null);
+    await loadInvites();
+  } catch (error) {
+    setInviteError(error.message);
+  } finally {
+    $('invite-submit').disabled = false;
+  }
+});
+
+$('invite-cancel').addEventListener('click', () => editInvite(null));
+$('copy-invite').addEventListener('click', async () => {
+  const field = $('generated-invite');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    $('copy-invite').textContent = '已复制';
+  } catch {
+    field.select();
+  }
+});
+$('invite-rows').addEventListener('click', async event => {
+  const button = event.target.closest('button[data-invite]');
+  const invite = invites.find(row => row.id === button?.dataset.id);
+  if (!invite) return;
+  setInviteError('');
+  if (button.dataset.invite === 'edit') return editInvite(invite);
+  if (button.dataset.invite === 'copy') {
+    try {
+      await navigator.clipboard.writeText(invite.code);
+      button.textContent = '已复制';
+    } catch {
+      setInviteError('浏览器未授予剪贴板权限，请复制邀请码单元格中的文本。');
+    }
+    return;
+  }
+  if (button.dataset.invite === 'rotate') {
+    if (!confirm('旧邀请码明文无法恢复。换新码后，之前发出的旧码将立即失效，确定继续吗？')) return;
+    button.disabled = true;
+    try {
+      const { invite: rotated } = await api('/api/admin/invites/' + invite.id, { method: 'PATCH', body: { rotateCode: true } });
+      $('generated-invite').value = rotated.code;
+      $('invite-result').hidden = false;
+      $('copy-invite').textContent = '复制';
+      await loadInvites();
+    } catch (error) {
+      setInviteError(error.message);
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  button.disabled = true;
+  try {
+    await api('/api/admin/invites/' + invite.id, { method: 'PATCH', body: { enabled: !invite.enabled } });
+    await loadInvites();
+  } catch (error) {
+    setInviteError(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $('log-search').addEventListener('click', () => loadLogs().catch((err) => alert(err.message)));
 $('modal-close').addEventListener('click', () => { $('modal').style.display = 'none'; });
 $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').style.display = 'none'; });
@@ -172,7 +297,7 @@ $('logout-btn').addEventListener('click', async () => {
 });
 
 async function refresh() {
-  await Promise.all([loadOverview(), loadUsers()]);
+  await Promise.all([loadOverview(), loadUsers(), loadInvites()]);
 }
 
 refresh().catch((err) => alert(err.message));
