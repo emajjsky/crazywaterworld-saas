@@ -23,6 +23,7 @@
       <div><h2>注册邀请码</h2><p class="panel-help">新生成的邀请码会保存在列表中，管理员可以随时查看和复制。</p></div>
     </div>
     <form class="invite-form" id="invite-form">
+      <label>自定义邀请码（可选）<input name="code" type="text" minlength="2" maxlength="64" placeholder="留空则自动生成" autocomplete="off"></label>
       <label>可用次数<input name="maxUses" type="number" min="1" value="1" required></label>
       <label>赠送天数<input name="days" type="number" min="0" max="3650" value="7" required></label>
       <label class="invite-expiry">截止日期（北京时间，可留空）<input name="expiresOn" type="date"></label>
@@ -39,7 +40,7 @@
     <p class="error-msg" id="invite-error" role="alert" hidden></p>
     <div class="invite-table">
       <table class="list">
-        <thead><tr><th>邀请码</th><th>生成时间</th><th>使用次数</th><th>赠送天数</th><th>截止日期</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>邀请码</th><th>生成时间</th><th>使用次数</th><th>每位注册用户获赠天数</th><th>截止日期</th><th>状态</th><th>操作</th></tr></thead>
         <tbody id="invite-rows"></tbody>
       </table>
     </div>
@@ -55,9 +56,7 @@
       <span class="muted" id="user-count"></span>
     </div>
     <table class="list">
-      <thead>
-        <tr><th>用户</th><th>游戏角色</th><th>配额</th><th>worker</th><th>备注</th><th>操作</th></tr>
-      </thead>
+      <thead><tr><th>用户</th><th>游戏角色与独立额度</th><th>worker</th><th>备注</th><th>操作</th></tr></thead>
       <tbody id="user-rows"></tbody>
     </table>
   </div>

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isQuotaValid } from './quota.mjs';
+import { accountQuotaSummary, assignAccountDays, syncAccountQuotas } from './account-quota.mjs';
 
 const READY_TIMEOUT_MS = 30000;
 const READY_POLL_MS = 500;
@@ -24,6 +24,21 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
 
   function userDataDir(uid) {
     return path.join(usersDir, uid);
+  }
+
+  function syncQuotas(user) {
+    return syncAccountQuotas(user, userDataDir(user.id), {
+      saveUser: (uid, patch) => store.updateUser(uid, patch),
+    });
+  }
+
+  function assignQuota(user, accountId, days, by) {
+    const account = syncQuotas(user).find(row => row.id === accountId);
+    if (!account) {
+      throw Object.assign(new Error('这个用户没有该游戏角色'), { status: 404, code: 'account_not_found' });
+    }
+    store.updateUser(user.id, assignAccountDays(user, account.id, days, by));
+    return syncQuotas(user);
   }
 
   async function waitReady(port) {
@@ -65,6 +80,7 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
       CW_NO_BROWSER: '1',
       CW_QUIET_START: '1',
       CW_RESOURCE_DIR: passthroughEnv.CW_RESOURCE_DIR || path.join(root, 'work', 'cdn', 'resources'),
+      CW_ACCOUNT_QUOTA_FILE: path.join(dir, 'account-quotas.json'),
     };
     if (logSinkUrl) env.CW_LOG_SINK = `${logSinkUrl}?uid=${user.id}`;
 
@@ -84,12 +100,11 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
       entry.state = 'stopped';
       if (entry.intentionalStop) return;
       const current = store.findUser(user.id);
-      if (!current || !isQuotaValid(current)) return;
+      if (!current || !current.enabled) return;
       entry.restartTimer = setTimeout(() => {
+        entry.restartTimer = null;
         const latest = store.findUser(user.id);
-        if (latest && isQuotaValid(latest) && !workers.get(user.id)?.proc) {
-          spawnWorker(latest);
-        }
+        if (latest?.enabled && workers.get(user.id) === entry) ensureRunning(latest);
       }, entry.backoffMs);
       entry.backoffMs = Math.min(entry.backoffMs * 2, MAX_BACKOFF_MS);
       entry.lastExit = { code, signal, at: Date.now() };
@@ -105,13 +120,13 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
   }
 
   function ensureRunning(user) {
-    if (!isQuotaValid(user)) {
+    if (!user.enabled) {
       stop(user.id);
       return null;
     }
+    syncQuotas(user);
     const entry = workers.get(user.id);
     if (entry && (entry.proc || entry.restartTimer)) return entry;
-    if (entry) entry.intentionalStop = false;
     return spawnWorker(user);
   }
 
@@ -142,19 +157,12 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
     fs.rmSync(userDataDir(uid), { recursive: true, force: true });
   }
 
-  function sweepExpired() {
-    for (const user of store.gameUsers()) {
-      if (!isQuotaValid(user)) stop(user.id);
-    }
-  }
-
   function status() {
     return store.gameUsers().map((user) => {
       const entry = workers.get(user.id);
       return {
         uid: user.id,
         username: user.username,
-        quotaValid: isQuotaValid(user),
         worker: entry
           ? { state: entry.proc ? entry.state : 'stopped', port: entry.port, startedAt: entry.startedAt, lastExit: entry.lastExit ?? null, stderrTail: entry.stderrTail.slice(-5) }
           : { state: 'stopped', port: user.workerPort ?? null },
@@ -166,5 +174,6 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
     for (const uid of [...workers.keys()]) stop(uid);
   }
 
-  return { ensureRunning, stop, remove, sweepExpired, status, stopAll, userDataDir, get: (uid) => workers.get(uid) ?? null };
+  return { ensureRunning, stop, remove, status, stopAll, userDataDir, syncAccountQuotas: syncQuotas, assignQuota,
+    accountQuotaSummary: user => accountQuotaSummary(user, syncQuotas(user)), get: (uid) => workers.get(uid) ?? null };
 }

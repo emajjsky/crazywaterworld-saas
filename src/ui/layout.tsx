@@ -235,6 +235,7 @@ export function templates() {
           <div className="account-card-heading">
             <CardTitle className="leading-normal" data-account-field="title" tabIndex={-1} />
             <Badge data-account-field="status" className="chip rounded-md max-w-full whitespace-normal text-left" variant="outline" />
+            <Badge data-account-field="quota" className="chip rounded-md max-w-full whitespace-normal text-left" variant="outline" />
             <Badge data-account-field="current" variant="secondary" hidden>当前</Badge>
           </div>
           <details className="account-card-menu col-start-2 row-span-2 row-start-1">
@@ -269,6 +270,7 @@ export function templates() {
           <div className="account-card-actions">
             <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="worlds" aria-haspopup="dialog" aria-controls="account-worlds-dialog">区服管理</Button>
             <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="login-settings" aria-haspopup="dialog" aria-controls="account-login-dialog">登录设置</Button>
+            <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="quota" hidden>分配额度</Button>
             <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="select">切换账号</Button>
             <Button type="button" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="loop">开始挂机</Button>
           </div>

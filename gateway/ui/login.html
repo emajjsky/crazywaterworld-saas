@@ -43,7 +43,7 @@ form.addEventListener('submit', async (e) => {
       errorEl.textContent = data.message || '登录失败';
       return;
     }
-    location.href = data.user.quotaValid ? '/platform/shell' : '/platform/expired';
+    location.href = '/platform/shell';
   } catch {
     errorEl.textContent = '网络错误，请重试';
   } finally {

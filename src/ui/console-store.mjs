@@ -49,6 +49,7 @@ export function createConsoleStore() {
             accountsById[row.id] = { ...accountsById[row.id], status: { ...(row.status ?? {}) },
               ...(Object.hasOwn(row, 'lastSeen') ? { lastSeen: row.lastSeen } : {}),
               ...(Object.hasOwn(row, 'label') ? { label: row.label } : {}),
+              ...(Object.hasOwn(row, 'platformQuota') ? { platformQuota: row.platformQuota } : {}),
             };
           }
           return { accountsById };

@@ -1,11 +1,10 @@
-import path from 'node:path';
 import { authenticate, createSession, verifyPassword, hashPassword, sessionCookieName, setCookieHeader, clearCookieHeader } from './auth.mjs';
-import { isQuotaValid, remainingDays } from './quota.mjs';
 import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter } from './http.mjs';
+import { INVITE_CODE_PATTERN } from './store.mjs';
 
 const USER_SESSION_MAX_AGE = 24 * 3600;
 
-export function createUserApi({ store, proxy, uiDir }) {
+export function createUserApi({ store, manager, uiDir }) {
   const limiter = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const registerLimiter = createRateLimiter({ max: 15, windowMs: 15 * 60000 });
   setInterval(() => { limiter.sweep(); registerLimiter.sweep(); }, 60000).unref();
@@ -15,28 +14,27 @@ export function createUserApi({ store, proxy, uiDir }) {
   }
 
   function publicUser(user) {
+    const quotaSummary = manager.accountQuotaSummary(user);
     return {
       username: user.username,
-      expiresOn: user.expiresOn ?? null,
-      remainingDays: remainingDays(user),
-      quotaValid: isQuotaValid(user),
-      hasGameAccount: proxy.accountCount(user.id) > 0,
+      quotaSummary,
+      hasGameAccount: quotaSummary.totalAccounts > 0,
     };
   }
 
   async function handle(req, res, pathname) {
     if (req.method === 'GET' && pathname === '/platform/register') {
       const auth = authenticate(store, req, 'user');
-      if (auth) return redirect(res, isQuotaValid(auth.user) ? '/platform/shell' : '/platform/expired');
+      if (auth) return redirect(res, '/platform/shell');
       return serveStatic(res, uiDir, 'register.html');
     }
     if (req.method === 'GET' && pathname === '/platform/login') {
       const auth = authenticate(store, req, 'user');
-      if (auth) return redirect(res, isQuotaValid(auth.user) ? '/platform/shell' : '/platform/expired');
+      if (auth) return redirect(res, '/platform/shell');
       return serveStatic(res, uiDir, 'login.html');
     }
     if (req.method === 'GET' && pathname === '/platform/expired') {
-      return serveStatic(res, uiDir, 'expired.html');
+      return redirect(res, '/platform/shell');
     }
     if (req.method === 'GET' && pathname === '/platform/style.css') {
       return serveStatic(res, uiDir, 'style.css');
@@ -44,7 +42,6 @@ export function createUserApi({ store, proxy, uiDir }) {
     if (req.method === 'GET' && pathname === '/platform/shell') {
       const auth = authenticate(store, req, 'user');
       if (!auth) return redirect(res, '/platform/login');
-      if (!isQuotaValid(auth.user)) return redirect(res, '/platform/expired');
       return serveStatic(res, uiDir, 'shell.html');
     }
 
@@ -82,14 +79,14 @@ export function createUserApi({ store, proxy, uiDir }) {
       if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
         return sendJson(res, 400, { error: 'bad_password', message: '密码需为 8-128 位' });
       }
-      if (!/^[a-zA-Z0-9_-]{24}$/.test(code)) {
+      if (!INVITE_CODE_PATTERN.test(code)) {
         return sendJson(res, 400, { error: 'INVALID_INVITE', message: '请填写有效的邀请码' });
       }
       let user;
       try {
         user = store.registerUser({
           id: store.newId(), username, passwordHash: hashPassword(password), role: 'user',
-          enabled: true, expiresOn: null, allocations: [], createdAt: Date.now(),
+          enabled: true, createdAt: Date.now(),
         }, code);
       } catch (error) {
         if (error.code === 'DUPLICATE_NAME' || error.code === 'INVALID_INVITE') {
@@ -112,6 +109,21 @@ export function createUserApi({ store, proxy, uiDir }) {
     }
     if (req.method === 'GET' && pathname === '/platform/api/me') {
       return sendJson(res, 200, publicUser(auth.user));
+    }
+    if (req.method === 'POST' && pathname === '/platform/api/account-quota') {
+      const body = await readJsonBody(req, 4096).catch(() => null);
+      if (typeof body?.accountId !== 'string' || body.confirm !== true) {
+        return sendJson(res, 400, { error: 'bad_quota', message: '请选择游戏角色并确认分配天数' });
+      }
+      const user = authenticate(store, req, 'user')?.user;
+      if (!user) return sendJson(res, 401, { error: 'unauthorized' });
+      try {
+        manager.assignQuota(user, body.accountId, body.days, user.username);
+      } catch (error) {
+        if (!error.status) throw error;
+        return sendJson(res, error.status, { error: error.code, message: error.message });
+      }
+      return sendJson(res, 200, { ok: true, user: publicUser(user) });
     }
     if (req.method === 'POST' && pathname === '/platform/api/password') {
       const body = await readJsonBody(req, 4096);

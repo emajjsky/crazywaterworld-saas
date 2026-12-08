@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { authenticate, createSession, verifyPassword, hashPassword, sessionCookieName, setCookieHeader, clearCookieHeader } from './auth.mjs';
-import { beijingDay, isQuotaValid, remainingDays, grantDays } from './quota.mjs';
+import { beijingDay } from './quota.mjs';
+import { accountQuotaSummary, quotaForAccount, validQuotaDays } from './account-quota.mjs';
+import { INVITE_CODE_PATTERN } from './store.mjs';
 import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter } from './http.mjs';
 
 const ADMIN_SESSION_MAX_AGE = 24 * 3600;
@@ -19,12 +21,7 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
   const limiter = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   setInterval(() => limiter.sweep(), 60000).unref();
 
-  function gameAccounts(uid) {
-    const data = readJsonFile(path.join(manager.userDataDir(uid), 'accounts.json'));
-    return Array.isArray(data?.accounts) ? data.accounts.filter(Boolean) : [];
-  }
-
-  function gameAccountSummary(account) {
+  function gameAccountSummary(account, user) {
     return {
       id: account.id,
       label: account.label ?? '',
@@ -36,22 +33,23 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
       lastSeenAt: account.lastSeen?.at ?? null,
       automationEnabled: Boolean(account.automation?.enabled),
       autoStart: Boolean(account.automation?.autoStart),
+      quota: quotaForAccount(user.accountQuotas, account.id),
     };
   }
 
   function userRow(user) {
     const worker = manager.get(user.id);
-    const accounts = gameAccounts(user.id).map(gameAccountSummary);
+    const rows = manager.syncAccountQuotas(user);
+    const accounts = rows.map(account => gameAccountSummary(account, user));
+    const quotaSummary = accountQuotaSummary(user, rows);
     return {
       id: user.id,
       username: user.username,
       note: user.note ?? '',
       enabled: user.enabled,
-      expiresOn: user.expiresOn ?? null,
-      remainingDays: remainingDays(user),
-      quotaValid: isQuotaValid(user),
+      quotaSummary,
+      quotaValid: quotaSummary.activeAccounts > 0,
       createdAt: user.createdAt,
-      allocations: user.allocations ?? [],
       workerState: worker?.proc ? worker.state : 'stopped',
       inviteId: user.inviteId ?? null,
       gameAccountCount: accounts.length,
@@ -119,9 +117,10 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
 
     if (req.method === 'GET' && pathname === '/api/admin/overview') {
       const users = store.gameUsers();
+      const activeQuota = users.reduce((total, user) => total + manager.accountQuotaSummary(user).activeAccounts, 0);
       return sendJson(res, 200, {
         userCount: users.length,
-        activeQuota: users.filter((u) => isQuotaValid(u)).length,
+        activeQuota,
         runningWorkers: manager.status().filter((s) => s.worker.state === 'running').length,
         workers: manager.status(),
         uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
@@ -161,17 +160,30 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
         }
       }
       const patch = { maxUses, days, expiresAt };
+      const requestedCode = typeof body.code === 'string' ? body.code.trim() : null;
+      if ((body.code != null && typeof body.code !== 'string') || (requestedCode && !INVITE_CODE_PATTERN.test(requestedCode))) {
+        return sendJson(res, 400, { error: 'bad_invite_code', message: '自定义邀请码支持 2–64 位字母、数字、下划线或短横线' });
+      }
       if (previous) {
         if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+        if (requestedCode) patch.code = requestedCode;
         if (body.rotateCode === true) {
-          const code = crypto.randomBytes(18).toString('base64url');
-          patch.code = code;
-          patch.digest = crypto.createHash('sha256').update(code).digest('hex');
+          patch.code = crypto.randomBytes(18).toString('base64url');
+          patch.caseInsensitive = false;
         }
-        return sendJson(res, 200, { invite: store.updateInvite(previous.id, patch) });
+        try { return sendJson(res, 200, { invite: store.updateInvite(previous.id, patch) }); }
+        catch (error) {
+          if (error.code !== 'DUPLICATE_INVITE') throw error;
+          return sendJson(res, 409, { error: error.code, message: error.message });
+        }
       }
-      const invite = store.createInvite({ ...patch, createdAt: Date.now(), createdBy: auth.user.username });
-      return sendJson(res, 201, { invite });
+      try {
+        const invite = store.createInvite({ ...patch, createdAt: Date.now(), createdBy: auth.user.username }, requestedCode || null);
+        return sendJson(res, 201, { invite });
+      } catch (error) {
+        if (error.code !== 'DUPLICATE_INVITE') throw error;
+        return sendJson(res, 409, { error: error.code, message: error.message });
+      }
     }
 
     if (req.method === 'POST' && pathname === '/api/admin/users') {
@@ -192,8 +204,8 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
           role: 'user',
           note: String(body.note ?? '').slice(0, 200),
           enabled: true,
-          expiresOn: null,
-          allocations: [],
+          availableDays: 0,
+          accountQuotas: {},
           createdAt: Date.now(),
         });
         return sendJson(res, 200, { ok: true, user: userRow(user) });
@@ -231,16 +243,14 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
       }
 
       if (req.method === 'POST' && action === '/quota') {
-        const body = await readJsonBody(req, 4096);
-        const days = Number(body.days);
-        if (!Number.isInteger(days) || days < 1 || days > 3650) {
-          return sendJson(res, 400, { error: 'bad_days', message: '天数需为 1-3650 的整数' });
-        }
-        const expiresOn = grantDays(user, days);
-        const allocations = [...(user.allocations ?? []), { at: Date.now(), days, expiresOnAfter: expiresOn, by: auth.user.username }];
-        store.updateUser(user.id, { expiresOn, allocations });
-        if (user.enabled && gameAccounts(user.id).length) manager.ensureRunning(store.findUser(user.id));
-        return sendJson(res, 200, { ok: true, user: userRow(store.findUser(user.id)) });
+        const body = await readJsonBody(req, 4096).catch(() => null);
+        if (!validQuotaDays(body?.days)) return sendJson(res, 400, { error: 'bad_days', message: '天数需为 1–3650 的整数' });
+        if (!findGameUser(user.id)) return sendJson(res, 404, { error: 'not_found', message: '用户不存在' });
+        manager.syncAccountQuotas(user);
+        const availableDays = user.availableDays + body.days;
+        if (!Number.isSafeInteger(availableDays)) return sendJson(res, 400, { error: 'bad_days', message: '可分配余额已达上限' });
+        store.updateUser(user.id, { availableDays });
+        return sendJson(res, 200, { ok: true, user: userRow(user) });
       }
 
       if (req.method === 'GET' && action === '/config') {

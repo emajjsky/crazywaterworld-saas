@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Readable } from 'node:stream';
 import httpProxy from 'http-proxy';
 import { readJsonBody, sendJson, redirect } from './http.mjs';
@@ -7,7 +5,6 @@ import { stripExportDocument, buildSettingsImport, renameTransferLabels, TRANSFE
 
 const BLOCKED_PATTERNS = [
   /^\/api\/capture(\/|$)/,
-  /^\/api\/accounts\/douyin-login\//,
 ];
 
 const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>控制台启动中</title><style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#444}main{text-align:center;padding:24px}p{font-size:14px}small{color:#8a919f}</style></head><body><main><p>控制台正在启动，请稍候…</p><small>页面会在服务就绪后自动进入</small></main><script>
@@ -21,10 +18,6 @@ const STARTING_PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="ut
       }
       if (response.status === 401) {
         location.replace('/platform/login');
-        return;
-      }
-      if (response.status === 403) {
-        location.replace('/platform/expired');
         return;
       }
     } catch {}
@@ -55,7 +48,7 @@ const CAPTURE_IDLE_STATE = {
   qr: { kind: 'none', note: '云端无法读取本机微信客户端，请使用微信扫码登录。' },
 };
 
-export function createGatewayProxy({ manager, store }) {
+export function createGatewayProxy({ manager }) {
   const proxy = httpProxy.createProxyServer({ changeOrigin: true, ws: false, selfHandleResponse: true });
 
   proxy.on('proxyRes', (proxyRes, req, res) => {
@@ -104,23 +97,13 @@ export function createGatewayProxy({ manager, store }) {
     res.end(JSON.stringify({ error: 'worker_unavailable', detail: err.code ?? err.message }));
   });
 
-  function accountCount(uid) {
-    try {
-      const file = path.join(manager.userDataDir(uid), 'accounts.json');
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return Array.isArray(data.accounts) ? data.accounts.length : 0;
-    } catch {
-      return 0;
-    }
-  }
-
   function checkChannel(pathname) {
     if (pathname === '/api/accounts/credential') {
       return { status: 403, body: { error: 'credential_disabled', message: '云端控制台不提供登录凭据导出' } };
     }
     for (const pattern of BLOCKED_PATTERNS) {
       if (pattern.test(pathname)) {
-        return { status: 403, body: { error: 'channel_disabled', message: '该登录渠道需要本机桌面客户端，云端暂不支持，请选择 APP、微信扫码或支付宝登录' } };
+        return { status: 403, body: { error: 'channel_disabled', message: '该登录渠道需要本机桌面客户端，云端暂不支持，请选择 APP、微信扫码、抖音扫码或支付宝登录' } };
       }
     }
     return null;
@@ -130,7 +113,7 @@ export function createGatewayProxy({ manager, store }) {
     const entry = manager.ensureRunning(user);
     if (!entry) {
       res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'quota_expired', message: '配额已到期，请联系管理员分配' }));
+      res.end(JSON.stringify({ error: 'user_disabled', message: '账号已停用' }));
       return null;
     }
     if (entry.state !== 'running') {
@@ -162,6 +145,7 @@ export function createGatewayProxy({ manager, store }) {
   }
 
   async function handle(req, res, user, pathname) {
+    manager.syncAccountQuotas(user);
     // 顶层访问控制台一律套 shell（含退出/修改密码/配额顶栏），不再强依赖 sec-fetch-dest。
     // 仅排除 shell 自身的 iframe 取控制台：现代浏览器看 dest=iframe；不发 Sec-Fetch 头的
     // 客户端看 Referer 是否为 /platform/shell，两者都识别不了才会重定向，避免嵌套循环。
@@ -211,5 +195,5 @@ export function createGatewayProxy({ manager, store }) {
     proxy.web(req, res, { target: `http://127.0.0.1:${entry.port}`, headers: { 'accept-encoding': 'identity' } });
   }
 
-  return { handle, accountCount };
+  return { handle };
 }

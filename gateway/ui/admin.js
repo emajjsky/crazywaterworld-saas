@@ -33,17 +33,11 @@ async function loadOverview() {
   const data = await api('/api/admin/overview');
   $('stats').innerHTML = [
     ['用户', data.userCount],
-    ['配额有效', data.activeQuota],
+    ['已授权角色', data.activeQuota],
     ['运行中 worker', data.runningWorkers],
     ['网关内存', `${data.memoryMb} MB`],
     ['运行时长', `${Math.floor(data.uptimeSeconds / 3600)} 小时`],
   ].map(([lbl, num]) => `<div class="stat"><div class="num">${esc(num)}</div><div class="lbl">${esc(lbl)}</div></div>`).join('');
-}
-
-function quotaTag(user) {
-  if (!user.expiresOn) return '<span class="tag off">未分配</span>';
-  if (!user.quotaValid) return `<span class="tag bad">已到期 ${esc(user.expiresOn)}</span>`;
-  return `<span class="tag ok">剩 ${user.remainingDays} 天 · ${esc(user.expiresOn)}</span>`;
 }
 
 function workerTag(user) {
@@ -54,12 +48,18 @@ function workerTag(user) {
 }
 
 function accountCell(user) {
-  const count = `<span class="account-count ${user.gameAccountCount ? 'has-accounts' : ''}">${user.gameAccountCount} / ${user.gameAccountLimit} 个角色</span>`;
+  const count = `<span class="account-count ${user.gameAccountCount ? 'has-accounts' : ''}">${user.gameAccountCount} / ${user.gameAccountLimit} 个游戏角色</span>`;
   if (!user.gameAccounts.length) return `${count}<span class="muted">未绑定</span>`;
   return `${count}<div class="game-account-list">${user.gameAccounts.map(acc => {
     const name = acc.nickname || acc.label || acc.id;
     const auto = acc.automationEnabled ? '<span class="tag ok">挂机开</span>' : '<span class="tag off">挂机关</span>';
-    return `<div>${esc(name)} <span class="muted">s${esc(acc.worldId ?? '?')}</span> ${auto}</div>`;
+    const quota = acc.quota;
+    const quotaControl = !quota?.assigned
+      ? '<span class="tag off">待用户分配额度</span>'
+      : quota.valid
+        ? `<span class="tag ok">剩 ${quota.remainingDays} 天 · 到期 ${esc(quota.expiresOn)} · 已锁定</span>`
+        : `<span class="tag bad">已到期 ${esc(quota.expiresOn)} · 已锁定</span>`;
+    return `<div class="game-account-row"><span>${esc(name)} <span class="muted">s${esc(acc.worldId ?? '?')}</span></span><div class="row-actions">${auto}${quotaControl}</div></div>`;
   }).join('')}</div>`;
 }
 
@@ -70,13 +70,12 @@ async function loadUsers() {
   $('log-uid').innerHTML = '<option value="">全部用户</option>' + users.map((u) => `<option value="${esc(u.id)}">${esc(u.username)}</option>`).join('');
   $('user-rows').innerHTML = users.map((u) => `
     <tr>
-      <td><b>${esc(u.username)}</b><br><span class="muted">${esc(u.id)}</span></td>
+      <td><b>${esc(u.username)}</b><br><span class="muted">可分配 ${u.quotaSummary.availableDays} 天</span></td>
       <td>${accountCell(u)}</td>
-      <td>${quotaTag(u)}</td>
       <td>${workerTag(u)}</td>
       <td>${esc(u.note) || '<span class="muted">-</span>'}</td>
       <td><div class="row-actions">
-        <button class="btn small" data-act="quota" data-id="${esc(u.id)}">分配配额</button>
+        <button class="btn ghost small" data-act="quota" data-id="${esc(u.id)}">增加可分配天数</button>
         <button class="btn ghost small" data-act="config" data-id="${esc(u.id)}">配置</button>
         <button class="btn ghost small" data-act="note" data-id="${esc(u.id)}">备注</button>
         <button class="btn ghost small" data-act="password" data-id="${esc(u.id)}">重置密码</button>
@@ -94,9 +93,14 @@ $('user-rows').addEventListener('click', async (e) => {
   const act = btn.dataset.act;
   try {
     if (act === 'quota') {
-      const input = prompt(`给 ${user.username} 分配几天配额？（当前到期：${user.expiresOn ?? '未分配'}）`, '30');
+      const input = prompt(`给「${user.username}」增加几天可分配额度？`, '30');
       if (!input) return;
-      await api(`/api/admin/users/${user.id}/quota`, { method: 'POST', body: { days: Number(input) } });
+      const days = Number(input);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) return alert('请输入 1 至 3650 的整数天数。');
+      btn.disabled = true;
+      try {
+        await api(`/api/admin/users/${user.id}/quota`, { method: 'POST', body: { days } });
+      } finally { btn.disabled = false; }
     } else if (act === 'note') {
       const note = prompt(`给 ${user.username} 设置备注`, user.note ?? '');
       if (note === null) return;
@@ -167,6 +171,7 @@ function editInvite(invite) {
   editingInvite = invite?.id ?? null;
   inviteForm.reset();
   if (invite) {
+    inviteFields.code.value = invite.code ?? '';
     inviteFields.maxUses.value = invite.maxUses;
     inviteFields.days.value = invite.days;
     inviteFields.expiresOn.value = expiryDay(invite.expiresAt);
@@ -208,6 +213,7 @@ inviteForm.addEventListener('submit', async event => {
     const path = editingInvite ? '/api/admin/invites/' + editingInvite : '/api/admin/invites';
     const { invite } = await api(path, { method: editingInvite ? 'PATCH' : 'POST', body: {
       maxUses: inviteFields.maxUses.valueAsNumber, days: inviteFields.days.valueAsNumber,
+      code: inviteFields.code.value.trim() || undefined,
       expiresOn: inviteFields.expiresOn.value || null,
     } });
     if (invite.code) {

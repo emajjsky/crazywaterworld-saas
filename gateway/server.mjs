@@ -7,7 +7,7 @@ import { createLogStore } from './lib/logs.mjs';
 import { createUserApi } from './lib/user-api.mjs';
 import { createAdminApi } from './lib/admin.mjs';
 import { authenticate } from './lib/auth.mjs';
-import { isQuotaValid, msUntilNextBeijingMidnight } from './lib/quota.mjs';
+import { msUntilNextBeijingMidnight } from './lib/quota.mjs';
 import { sendJson, readJsonBody, redirect } from './lib/http.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -37,8 +37,8 @@ const manager = createWorkerManager({
   logSinkUrl: `http://127.0.0.1:${internalPort}/internal/logs`,
   passthroughEnv,
 });
-const proxy = createGatewayProxy({ manager, store });
-const userApi = createUserApi({ store, proxy, uiDir });
+const proxy = createGatewayProxy({ manager });
+const userApi = createUserApi({ store, manager, uiDir });
 const adminApi = createAdminApi({ store, manager, logs, uiDir, startedAt });
 
 function wrap(handler) {
@@ -61,10 +61,6 @@ const userServer = http.createServer(wrap(async (req, res) => {
   if (!auth) {
     if (wantsHtml) return redirect(res, '/platform/login');
     return sendJson(res, 401, { error: 'unauthorized' });
-  }
-  if (!isQuotaValid(auth.user)) {
-    if (wantsHtml) return redirect(res, '/platform/expired');
-    return sendJson(res, 403, { error: 'quota_expired', message: '配额已到期，请联系管理员分配' });
   }
   return proxy.handle(req, res, auth.user, pathname);
 }));
@@ -96,7 +92,6 @@ const internalServer = http.createServer(wrap(async (req, res) => {
 function scheduleMidnight() {
   const delay = msUntilNextBeijingMidnight() + 1000;
   setTimeout(() => {
-    manager.sweepExpired();
     const removed = logs.cleanup();
     console.log(`[gateway] 北京零点检查完成，清理过期日志文件 ${removed} 个`);
     scheduleMidnight();
@@ -110,7 +105,11 @@ async function main() {
   logs.cleanup();
 
   for (const user of store.gameUsers()) {
-    if (isQuotaValid(user) && proxy.accountCount(user.id) > 0) manager.ensureRunning(user);
+    try {
+      if (manager.accountQuotaSummary(user).activeAccounts > 0) manager.ensureRunning(user);
+    } catch (error) {
+      console.error(`[gateway] 用户 ${user.id} 的额度初始化失败：`, error.message);
+    }
   }
 
   internalServer.listen(internalPort, '127.0.0.1');

@@ -13,7 +13,7 @@
     <p class="sub">管理员发放的邀请码可以用于创建平台账号。</p>
     <div class="field">
       <label for="code">邀请码</label>
-      <input id="code" name="code" autocomplete="off" spellcheck="false" maxlength="24" required>
+      <input id="code" name="code" autocomplete="off" spellcheck="false" minlength="2" maxlength="64" required>
     </div>
     <div class="field">
       <label for="username">平台用户名</label>
@@ -47,7 +47,7 @@ form.addEventListener('submit', async event => {
       error.textContent = data.message || '注册失败，请重试。';
       return;
     }
-    location.href = data.user.quotaValid ? '/platform/shell' : '/platform/expired';
+    location.href = '/platform/shell';
   } catch {
     error.textContent = '网络请求失败。你可以返回登录页确认账号是否已经创建。';
   } finally {

@@ -437,8 +437,8 @@ try {
   assert.equal(connectedRoles.recentWorlds.filter(row => row.saved).length, 2);
   assert.equal((await accountApi('worlds/save-role', { worldId: 3000000001 }, secondRoleId)).id, initialSession.id);
   assert.equal(liveClients.size, 2);
-  await Promise.all([accountApi('accounts/pause', { paused: false, start: true }, secondRoleId),
-    accountApi('accounts/pause', { paused: false, start: true, exclusive: true }, initialSession.id)]);
+  await accountApi('accounts/pause', { paused: false, start: true }, secondRoleId);
+  await accountApi('accounts/pause', { paused: false, start: true, exclusive: true }, initialSession.id);
   await waitForLoop(initialSession.id, 3000000001);
   assert.equal(liveClients.size, 1);
   assert.equal(loadStore().accounts.find(row => row.id === secondRoleId).automation.paused, true);

@@ -28,6 +28,7 @@ const roleSelectionScript = readFileSync(new URL('./role-selection-ui.js', impor
 const phoneLoginScript = readFileSync(new URL('./phone-login-ui.js', import.meta.url), 'utf8');
 const alipayLoginScript = readFileSync(new URL('./alipay-login-ui.js', import.meta.url), 'utf8');
 const wechatLoginScript = readFileSync(new URL('./wechat-login-ui.js', import.meta.url), 'utf8');
+const douyinLoginScript = readFileSync(new URL('./douyin-login-ui.js', import.meta.url), 'utf8');
 const accountAddScript = readFileSync(new URL('./account-add-ui.js', import.meta.url), 'utf8');
 const accountBackupScript = readFileSync(new URL('./account-backup-ui.js', import.meta.url), 'utf8');
 const accountPickerScript = readFileSync(new URL('./account-picker-ui.js', import.meta.url), 'utf8');
@@ -129,7 +130,7 @@ function createConsoleVersionGuard() {
   const version = document.querySelector('meta[name="cw-console-version"]')?.content || '';
   const message = '控制台已更新或重启，当前页面已过期。未保存的草稿已保留；请先下载或复制未保存的修改，再刷新页面。';
   const stops = new Set(['/api/loop/stop','/api/disconnect','/api/stages/stop','/api/pirates/advance/stop',
-    '/api/guild/mutual/stop','/api/trials/stop','/api/capture/stop','/api/accounts/alipay-login/cancel','/api/accounts/wechat-login/cancel','/api/accounts/phone-login/cancel']);
+    '/api/guild/mutual/stop','/api/trials/stop','/api/capture/stop','/api/accounts/alipay-login/cancel','/api/accounts/wechat-login/cancel','/api/accounts/douyin-login/cancel','/api/accounts/phone-login/cancel']);
   let stale = false;
   const failure = () => Object.assign(new Error(message), { code: 'CLIENT_VERSION_MISMATCH', fields: { revision: message } });
   const allowed = (path, method = 'POST') => ['GET','HEAD','OPTIONS'].includes(String(method).toUpperCase())
@@ -2630,6 +2631,49 @@ function renderAccountCard(card, account) {
     const field = card.querySelector('[data-account-field="' + name + '"]');
     if (field.textContent !== value) field.textContent = value;
   }
+  const quota = account.platformQuota;
+  const quotaBadge = card.querySelector('[data-account-field="quota"]');
+  quotaBadge.textContent = quota?.unlimited
+    ? '本地运行 · 无平台额度限制'
+    : !quota?.assigned
+    ? '未分配额度 · 可用余额 ' + (quota?.availableDays ?? 0) + ' 天'
+    : quota.valid ? '剩余 ' + quota.remainingDays + ' 天 · 到期 ' + quota.expiresOn : '额度已到期 · ' + quota.expiresOn;
+  quotaBadge.dataset.state = !quota?.assigned ? 'unassigned' : quota.valid ? 'active' : 'expired';
+  quotaBadge.title = '每个游戏角色独立计时，额度分配后不可调整';
+  const quotaAction = card.querySelector('[data-account-action="quota"]');
+  quotaAction.hidden = Boolean(quota?.assigned || quota?.unlimited);
+  quotaAction.disabled = !quota || quota.assigned || quota.unlimited || quota.availableDays < 1;
+  quotaAction.title = quota?.availableDays > 0 ? '还有 ' + quota.availableDays + ' 天可分配' : '可分配余额不足，请联系管理员增加额度';
+  quotaAction.onclick = async () => {
+    const daysText = prompt('请输入要分配给此游戏角色的天数，分配后无法调整。', '30');
+    if (daysText === null || !daysText.trim()) return;
+    const days = Number(daysText);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      alert('请输入 1 至 3650 的整数天数。');
+      return;
+    }
+    if (days > quota.availableDays) {
+      alert('当前余额只有 ' + quota.availableDays + ' 天，请联系管理员增加可分配额度。');
+      return;
+    }
+    if (!confirm('确认给「' + fields.title + '」分配 ' + days + ' 天吗？额度分配后不能修改。')) return;
+    quotaAction.disabled = true;
+    try {
+      const response = await fetch('/platform/api/account-quota', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ accountId: account.id, days, confirm: true }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || '额度分配失败');
+      await loadAccounts(false);
+      window.parent.postMessage('cw-account-quota-updated', location.origin);
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      quotaAction.disabled = false;
+    }
+  };
   card.querySelector('[data-account-field="role"]').parentNode.hidden = fields.title === fields.role;
   card.classList.toggle('on', selected);
   card.querySelector('[data-account-field="current"]').hidden = !selected;
@@ -3096,6 +3140,9 @@ ${phoneLoginScript}
 // ---- 支付宝扫码登录 --------------------------------------------------------
 ${alipayLoginScript}
 ${wechatLoginScript}
+
+// ---- 抖音网页扫码登录 --------------------------------------------------------
+${douyinLoginScript}
 
 // ---- 添加账号引导 ----------------------------------------------------------
 ${accountAddScript}

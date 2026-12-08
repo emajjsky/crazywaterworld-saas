@@ -111,7 +111,7 @@ table.list th { background: #fafbfc; color: var(--muted); font-weight: 500; font
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .filters input, .filters select { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
-.invite-form { display: grid; grid-template-columns: minmax(130px,.65fr) minmax(130px,.65fr) minmax(220px,1fr) auto; align-items: end; gap: 14px; margin: 0 0 16px; }
+.invite-form { display: grid; grid-template-columns: minmax(190px,1fr) minmax(110px,.55fr) minmax(110px,.55fr) minmax(190px,1fr) auto; align-items: end; gap: 14px; margin: 0 0 16px; }
 .invite-form label { display: grid; gap: 7px; color: #596273; font-size: 12px; font-weight: 600; }
 .invite-form input { width: 100%; min-height: 40px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 14px; }
 .invite-form input:focus,.invite-code input:focus { border-color: var(--primary); outline: 3px solid #3370ff1c; }
@@ -122,12 +122,15 @@ table.list th { background: #fafbfc; color: var(--muted); font-weight: 500; font
 .invite-code input { min-height: 38px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; font: 500 14px ui-monospace,monospace; letter-spacing: .02em; }
 .invite-code-cell { display: flex; align-items: center; gap: 8px; min-width: 250px; }
 .invite-code-cell code { color: #24314d; font: 600 12px ui-monospace,monospace; overflow-wrap: anywhere; }
-.invite-table table { min-width: 940px; }
+.invite-table table { min-width: 1060px; }
 .invite-table td { vertical-align: middle; }
 .invite-table .tag { white-space: nowrap; }
 .account-count { display: inline-flex; margin: 0 0 7px; padding: 3px 9px; border-radius: 999px; background: #f0f2f5; color: #737b89; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .account-count.has-accounts { background: #eaf2ff; color: #245bdb; }
 .game-account-list { display: grid; gap: 5px; }
+.game-account-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.game-account-row:last-child { border-bottom: 0; }
+.game-account-row .row-actions { align-items: center; }
 .panel table.list tbody tr:hover { background: #f8faff; }
 .panel table.list tbody tr:last-child td { border-bottom: 0; }
 .modal-back { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; }

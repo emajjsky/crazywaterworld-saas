@@ -38,7 +38,7 @@ function fixture() {
     }
     return nodes.get(id);
   };
-  const buttons = ['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr'].map(channel => {
+  const buttons = ['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr', 'douyin-qr'].map(channel => {
     const button = env.node('choose-' + channel);
     button.dataset.loginChannel = channel;
     return button;
@@ -62,6 +62,7 @@ function fixture() {
     const resetAlipayLogin = () => env.clean('alipay');
     const resetPhoneLogin = () => env.clean('phone');
     const resetWechatLogin = () => env.clean('wechat-qr');
+    const resetDouyinLogin = () => env.clean('douyin-qr');
     const resetAccountAddCapture = () => env.clean('capture');
     const refreshPhoneDevice = async () => { env.deviceReads++; };
     const beginCapture = async channel => { env.captureReads++; env.reviewChannel = channel; };
@@ -93,7 +94,7 @@ await test('打开弹窗只显示渠道选择，首次渲染钩子不触发请�
 });
 
 await test('选中各渠道只显示对应入口，采集按钮按渠道呈现', async () => {
-  for (const channel of ['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr']) {
+  for (const channel of ['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr', 'douyin-qr']) {
     const env = fixture();
     env.open();
     env.choose(channel);
@@ -101,6 +102,7 @@ await test('选中各渠道只显示对应入口，采集按钮按渠道呈现',
     assert.equal(env.node('account-add-channels').hidden, true);
     assert.equal(env.node('account-add-alipay').hidden, channel !== 'alipay');
     assert.equal(env.node('account-add-wechat').hidden, channel !== 'wechat-qr');
+    assert.equal(env.node('account-add-douyin').hidden, channel !== 'douyin-qr');
     assert.equal(env.node('account-add-phone').hidden, channel !== 'phone');
     assert.equal(env.node('account-add-capture').hidden, !['wechat', 'douyin'].includes(channel));
     assert.equal(env.node('cap-start').hidden, channel !== 'wechat');
@@ -253,12 +255,22 @@ await test('Escape沿用清理路径，继续添加也先清理上一渠道', as
   assert.equal(env.channel(), 'douyin');
 });
 
-await test('电脑抖音采集为直接入口，扫码与手动验证页面已移除', async () => {
+await test('云端抖音扫码和电脑抖音采集入口独立显示', async () => {
   const template = fs.readFileSync(new URL('../src/ui/pages.tsx', import.meta.url), 'utf8');
   const page = fs.readFileSync(new URL('../src/page.mjs', import.meta.url), 'utf8');
   assert.match(template, /data-login-channel="douyin"[\s\S]*电脑抖音采集/);
-  assert.doesNotMatch(template, /data-login-channel="douyin-qr"|备用登录方式|id="account-add-douyin"|douyin-verification/);
-  assert.doesNotMatch(page, /douyinLoginScript|douyin-login-ui\.js|\/api\/accounts\/douyin-login/);
+  assert.match(template, /data-login-channel="douyin-qr"[\s\S]*抖音扫码/);
+  assert.match(template, /id="account-add-douyin"/);
+  assert.match(page, /douyinLoginScript[\s\S]*douyin-login-ui\.js/);
+  assert.match(page, /\/api\/accounts\/douyin-login/);
+  const scan = fixture(); scan.open(); scan.choose('douyin-qr');
+  assert.equal(scan.focus, 'douyin-start');
+  assert.equal(scan.node('account-add-douyin').hidden, false);
+  assert.equal(scan.node('account-add-capture').hidden, true);
+  assert.equal(scan.captureReads, 0);
+  await scan.click('back');
+  assert.deepEqual(scan.cleanup, ['douyin-qr']);
+
   const env = fixture(); env.open(); env.choose('douyin');
   assert.equal(env.focus, 'cap-douyin');
   assert.equal(env.captureReads, 1);
@@ -267,14 +279,15 @@ await test('电脑抖音采集为直接入口，扫码与手动验证页面已�
   await env.click('close'); assert.deepEqual(env.cleanup, ['capture']);
 });
 
-await test('移除扫码入口后仍识别历史抖音账号，拒绝旧扫码渠道', async () => {
+await test('账号来源仍识别抖音，扫码渠道可正常选择', async () => {
   const page = fs.readFileSync(new URL('../src/page.mjs', import.meta.url), 'utf8');
   const label = new Function(page.slice(page.indexOf('function accountChannel(source)'), page.indexOf('async function useAccountCard')) + '\nreturn accountChannel;')();
   assert.equal(label('douyin'), '抖音小游戏');
   assert.equal(label('douyin-mitm'), '抖音小游戏');
-  const env = fixture(); env.open();
-  env.node('choose-douyin').dataset.loginChannel = 'douyin-qr';
-  env.choose('douyin'); assert.equal(env.channel(), null); assert.equal(env.captureReads, 0);
+  const env = fixture(); env.open(); env.choose('douyin-qr');
+  assert.equal(env.channel(), 'douyin-qr');
+  assert.equal(env.node('account-add-douyin').hidden, false);
+  assert.equal(env.captureReads, 0);
 });
 
 console.log(`添加账号弹窗自检通过 ${passed} 项`);

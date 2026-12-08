@@ -15,6 +15,8 @@ Environment=GW_INTERNAL_PORT=18999
 Environment=GW_WORKER_PORT_BASE=18000
 Environment=CW_PROTO_BUNDLE=/opt/crazywaterworld/protocol/_src_chunks_.wxapkg
 Environment=CW_RESOURCE_APP_VERSION=1.14.5
+Environment=CW_DOUYIN_GAME_DIR=/opt/crazywaterworld/work/douyin-game
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/crazywaterworld/work/playwright-browsers
 ExecStart=/usr/bin/node gateway/server.mjs
 Restart=always
 RestartSec=5

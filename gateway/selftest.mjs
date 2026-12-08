@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { beijingDay, addDays, grantDays, remainingDays, isQuotaValid, msUntilNextBeijingMidnight } from './lib/quota.mjs';
 import { createStore } from './lib/store.mjs';
+import { accountQuotaSummary, assignAccountDays, quotaForAccount, syncAccountQuotas } from './lib/account-quota.mjs';
 import { hashPassword, verifyPassword, createSession, readCookie } from './lib/auth.mjs';
 import { createLogStore } from './lib/logs.mjs';
 import { stripExportDocument, buildSettingsImport, renameTransferLabels } from './lib/transfer.mjs';
@@ -58,6 +59,29 @@ await test('配额：分配当天起算 N 个自然日，顺延与到期重算',
   const endOfDay = Date.parse('2026-11-21T15:59:59Z');
   assert.ok(isQuotaValid({ enabled: true, expiresOn: '2026-11-21' }, endOfDay));
   assert.ok(!isQuotaValid({ enabled: true, expiresOn: '2026-11-21' }, endOfDay + 1000));
+});
+
+await test('角色额度：余额分配、一次锁定、旧用户额度迁移', () => {
+  const now = Date.parse('2026-11-19T02:00:00Z');
+  const user = { id: 'quota-user', enabled: true, availableDays: 12, accountQuotas: {} };
+  Object.assign(user, assignAccountDays(user, 'role-a', 7, 'root', now));
+  assert.equal(user.availableDays, 5);
+  assert.deepEqual(quotaForAccount(user.accountQuotas, 'role-a', now), {
+    assigned: true, days: 7, expiresOn: addDays(beijingDay(now), 6), remainingDays: 7, valid: true,
+  });
+  assert.throws(() => assignAccountDays(user, 'role-a', 1, 'root', now), /已经分配/);
+  assert.throws(() => assignAccountDays(user, 'role-b', 6, 'root', now), /不足/);
+  assert.deepEqual(accountQuotaSummary(user, [{ id: 'role-a' }, { id: 'role-b' }], now), {
+    availableDays: 5, assignedAccounts: 1, activeAccounts: 1, totalAccounts: 2,
+  });
+
+  const dir = path.join(temporary, 'legacy-account-quota');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'accounts.json'), JSON.stringify({ accounts: [{ id: 'old-role', url: 'ws://fixture', login: {} }] }));
+  const legacy = { id: 'legacy', enabled: true, expiresOn: addDays(beijingDay(now), 2) };
+  syncAccountQuotas(legacy, dir, { saveUser: (id, patch) => Object.assign(legacy, patch), now });
+  assert.equal(legacy.availableDays, 0);
+  assert.equal(legacy.accountQuotas['old-role'].expiresOn, addDays(beijingDay(now), 2));
 });
 
 await test('存储：可创建超过 20 位用户、重名拒绝、删除级联会话', () => {
@@ -253,24 +277,28 @@ try {
     const page = await fetch(userBase + '/platform/register');
     assert.match(await page.text(), /注册并登录/);
     assert.equal((await jsonRequest(adminBase, '/api/admin/invites', 'POST', { maxUses: 1, days: 7 })).status, 401);
-    const create = await jsonRequest(adminBase, '/api/admin/invites', 'POST', { maxUses: 1, days: 7 }, adminJar);
+    const create = await jsonRequest(adminBase, '/api/admin/invites', 'POST', { code: 'haomao666', maxUses: 1, days: 7 }, adminJar);
     assert.equal(create.status, 201);
     const { invite } = await create.json();
+    assert.equal(invite.code, 'haomao666');
+    const duplicate = await jsonRequest(adminBase, '/api/admin/invites', 'POST', { code: 'HAOMAO666', maxUses: 1, days: 7 }, adminJar);
+    assert.equal(duplicate.status, 409);
     const signup = username => jsonRequest(userBase, '/platform/api/register', 'POST',
-      { username, password: 'Fixture1234.', code: invite.code });
+      { username, password: 'Fixture1234.', code: 'HAOMAO666' });
     const first = await Promise.all([signup('invite_a'), signup('invite_b')]);
     assert.deepEqual(first.map(res => res.status).sort(), [201, 400]);
     const winner = first.find(res => res.status === 201);
     assert.ok(winner.headers.get('set-cookie'));
     const registered = (await winner.json()).user;
-    assert.equal(registered.remainingDays, 7);
+    assert.equal(registered.quotaSummary.availableDays, 7);
+    assert.equal(registered.quotaSummary.totalAccounts, 0);
     const invitePath = '/api/admin/invites/' + invite.id;
     const edited = await jsonRequest(adminBase, invitePath, 'PATCH', { maxUses: 3, days: 0 }, adminJar);
     assert.equal((await edited.json()).invite.uses, 1);
     assert.equal((await signup(registered.username)).status, 400);
     const second = await signup('invite_c');
     assert.equal(second.status, 201);
-    assert.equal((await second.json()).user.quotaValid, false);
+    assert.equal((await second.json()).user.quotaSummary.availableDays, 0);
     await jsonRequest(adminBase, invitePath, 'PATCH', { enabled: false }, adminJar);
     assert.equal((await signup('invite_d')).status, 400);
     const listed = await (await jsonRequest(adminBase, '/api/admin/invites', 'GET', undefined, adminJar)).json();
@@ -297,38 +325,58 @@ try {
     const data = await res.json();
     uid = data.user.id;
     assert.equal(data.user.note, '测试用户');
-    assert.equal(data.user.quotaValid, false);
+    assert.equal(data.user.quotaSummary.availableDays, 0);
     const login = await fetch(`${userBase}/platform/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'alice', password: 'Alice1234.' }) });
     assert.equal(login.status, 200);
     userJar.capture(login);
     const me = await (await fetch(`${userBase}/platform/api/me`, { headers: userJar.header() })).json();
     assert.equal(me.username, 'alice');
-    assert.equal(me.quotaValid, false);
-    assert.equal(me.remainingDays, 0);
+    assert.equal(me.quotaSummary.availableDays, 0);
+    assert.equal(me.quotaSummary.activeAccounts, 0);
   });
 
-  await test('HTTP：未登录与无配额的拦截', async () => {
+  await test('HTTP：无配额用户仍可登录并查看控制台', async () => {
     const anon = await fetch(`${userBase}/api/accounts`, { headers: { accept: 'application/json' } });
     assert.equal(anon.status, 401);
     const anonHtml = await fetch(`${userBase}/`, { headers: { accept: 'text/html' }, redirect: 'manual' });
     assert.equal(anonHtml.status, 302);
     assert.equal(anonHtml.headers.get('location'), '/platform/login');
-    const noQuota = await fetch(`${userBase}/api/accounts`, { headers: { accept: 'application/json', ...userJar.header() } });
-    assert.equal(noQuota.status, 403);
-    assert.equal((await noQuota.json()).error, 'quota_expired');
+    const noQuota = await waitWorker(userJar);
+    assert.deepEqual(noQuota.accounts, []);
     const html = await fetch(`${userBase}/`, { headers: { accept: 'text/html', ...userJar.header() }, redirect: 'manual' });
-    assert.equal(html.headers.get('location'), '/platform/expired');
+    assert.equal(html.headers.get('location'), '/platform/shell');
   });
 
-  await test('HTTP：分配配额后剩 3 天，代理进入 worker 启动流程', async () => {
-    const res = await fetch(`${adminBase}/api/admin/users/${uid}/quota`, { method: 'POST', headers: { 'content-type': 'application/json', ...adminJar.header() }, body: JSON.stringify({ days: 3 }) });
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.user.remainingDays, 3);
-    assert.equal(data.user.expiresOn, addDays(beijingDay(), 2));
-    assert.equal(data.user.allocations.length, 1);
+  await test('HTTP：未绑定账号时导入配置被拒', async () => {
+    const document = { format: 'crazywaterworld-accounts', version: 1, includeSettings: true,
+      accounts: [{ settings: { format: 'crazywaterworld-automation', version: 14, settings: {} } }] };
+    const res = await fetch(`${userBase}/api/accounts/import/preview`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: JSON.stringify({ document }) });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error, 'account_required');
+  });
+
+  await test('HTTP：管理员增加余额，用户给角色一次性分配额度', async () => {
+    const userDir = path.join(dataDir, 'users', uid);
+    fs.mkdirSync(userDir, { recursive: true });
+    fs.writeFileSync(path.join(userDir, 'accounts.json'), JSON.stringify({ version: 1, activeId: 'acc1',
+      accounts: [{ id: 'acc1', label: '测试角色', url: 'ws://fixture.invalid', source: 'phone',
+        login: { worldId: 1001001, eworldParams: { openId: 'fixture' } } }] }));
+    const credited = await fetch(`${adminBase}/api/admin/users/${uid}/quota`, { method: 'POST', headers: { 'content-type': 'application/json', ...adminJar.header() }, body: JSON.stringify({ days: 3 }) });
+    assert.equal(credited.status, 200);
     const me = await (await fetch(`${userBase}/platform/api/me`, { headers: userJar.header() })).json();
-    assert.equal(me.quotaValid, true);
+    assert.equal(me.quotaSummary.availableDays, 3);
+    const allocation = await fetch(`${userBase}/platform/api/account-quota`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...userJar.header() },
+      body: JSON.stringify({ accountId: 'acc1', days: 3, confirm: true }) });
+    assert.equal(allocation.status, 200);
+    const allocated = await allocation.json();
+    assert.equal(allocated.user.quotaSummary.availableDays, 0);
+    assert.equal(allocated.user.quotaSummary.activeAccounts, 1);
+    const repeated = await fetch(`${userBase}/platform/api/account-quota`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...userJar.header() },
+      body: JSON.stringify({ accountId: 'acc1', days: 1, confirm: true }) });
+    assert.equal(repeated.status, 409);
+    assert.equal((await repeated.json()).error, 'quota_locked');
     const initialFrame = await fetch(`${userBase}/`, {
       headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() },
       redirect: 'manual',
@@ -342,24 +390,32 @@ try {
       assert.equal(initialFrame.status, 200, '首次 iframe 请求应返回启动提示或已就绪的控制台');
     }
     const proxied = await waitWorker(userJar);
-    assert.deepEqual(proxied.accounts, []);
+    assert.equal(proxied.accounts.length, 1);
+    assert.equal(proxied.accounts[0].platformQuota.days, 3);
+    assert.equal(proxied.accounts[0].platformQuota.valid, true);
   });
 
   await test('HTTP：云端保留扫码登录渠道，停用本机采集渠道', async () => {
-    for (const [method, route] of [['POST', '/api/capture/start'], ['POST', '/api/accounts/douyin-login/start']]) {
-      const res = await fetch(`${userBase}${route}`, { method, headers: { 'content-type': 'application/json', ...userJar.header() }, body: method === 'GET' ? undefined : '{}' });
-      assert.equal(res.status, 403, route);
-      assert.equal((await res.json()).error, 'channel_disabled', route);
-    }
+    const capture = await fetch(`${userBase}/api/capture/start`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{}' });
+    assert.equal(capture.status, 403);
+    assert.equal((await capture.json()).error, 'channel_disabled');
+    const douyinStart = await fetch(`${userBase}/api/accounts/douyin-login/start`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...userJar.header() }, body: JSON.stringify({ confirm: true }) });
+    assert.equal(douyinStart.status, 200, '抖音扫码路由应转发给用户 worker');
+    assert.ok(['starting', 'waiting', 'error'].includes((await douyinStart.json()).phase));
     const html = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() } });
     const page = await html.text();
     assert.ok(page.includes('data-login-channel="alipay"'));
     assert.ok(page.includes('data-login-channel="wechat-qr"'));
+    assert.ok(page.includes('data-login-channel="douyin-qr"'));
     assert.ok(!page.includes('gw-channel-hide') || !page.includes('data-login-channel="alipay"]'));
     const alipay = await fetch(`${userBase}/api/accounts/alipay-login/status`, { headers: userJar.header() });
     assert.notEqual(alipay.status, 403, '支付宝扫码接口应转发给 worker');
     const wechat = await fetch(`${userBase}/api/accounts/wechat-login/status`, { headers: userJar.header() });
     assert.notEqual(wechat.status, 403, '微信扫码接口应转发给 worker');
+    const douyin = await fetch(`${userBase}/api/accounts/douyin-login/status`, { headers: userJar.header() });
+    assert.notEqual(douyin.status, 403, '抖音扫码状态应转发给 worker');
     const state = await fetch(`${userBase}/api/capture`, { headers: userJar.header() });
     assert.equal(state.status, 200);
     const body = await state.json();
@@ -379,14 +435,6 @@ try {
     assert.equal(legacyTop.headers.get('location'), '/platform/shell');
     const legacyFrame = await fetch(`${userBase}/`, { headers: { accept: 'text/html', referer: `${userBase}/platform/shell`, ...userJar.header() }, redirect: 'manual' });
     assert.notEqual(legacyFrame.status, 302, '无 Sec-Fetch 头时 shell iframe 靠 Referer 识别，不能重定向');
-  });
-
-  await test('HTTP：未绑定账号时导入配置被拒', async () => {
-    const document = { format: 'crazywaterworld-accounts', version: 1, includeSettings: true,
-      accounts: [{ settings: { format: 'crazywaterworld-automation', version: 14, settings: {} } }] };
-    const res = await fetch(`${userBase}/api/accounts/import/preview`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: JSON.stringify({ document }) });
-    assert.equal(res.status, 403);
-    assert.equal((await res.json()).error, 'account_required');
   });
 
   await test('HTTP：手机号与区服保存均由角色 worker 校验，云端不导出凭据', async () => {
