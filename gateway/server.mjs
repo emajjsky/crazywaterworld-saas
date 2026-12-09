@@ -53,6 +53,9 @@ function wrap(handler) {
 
 const userServer = http.createServer(wrap(async (req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
+  if (pathname.startsWith('/platform/admin') || pathname.startsWith('/api/admin/')) {
+    return adminApi.handle(req, res, pathname);
+  }
   if (pathname.startsWith('/platform/')) {
     return userApi.handle(req, res, pathname);
   }

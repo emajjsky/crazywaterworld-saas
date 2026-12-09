@@ -264,6 +264,20 @@ async function waitWorker(jar) {
 try {
   await waitHealthy();
 
+  await test('HTTP：用户端口提供管理员登录页', async () => {
+    const redirect = await fetch(`${userBase}/platform/admin`, { redirect: 'manual' });
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get('location'), '/platform/admin/login');
+
+    const page = await fetch(`${userBase}/platform/admin/login`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /<h1>管理端<\/h1>/);
+
+    const unauthorized = await fetch(`${userBase}/api/admin/overview`);
+    assert.equal(unauthorized.status, 401);
+    assert.equal((await unauthorized.json()).error, 'unauthorized');
+  });
+
   await test('HTTP：管理员登录与错误密码', async () => {
     const bad = await fetch(`${adminBase}/api/admin/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'root', password: 'wrong' }) });
     assert.equal(bad.status, 401);
