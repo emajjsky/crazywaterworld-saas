@@ -24,6 +24,23 @@ const mergeAction = async f => (await read(f)).actions.find(row => row.kind === 
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('通过：' + name); };
 try {
+  await test('闲置棋子整理保留非零来源格号，并支持合成半格棋子', async () => {
+    for (const targetState of [1, 2]) {
+      const f = setup([], []);
+      f.state.cells = [cell(7, '鱼1'), cell(13, '鱼1', targetState)];
+      const action = await mergeAction(f);
+      assert.equal(action.orderSlot, null);
+      assert.match(action.detail, /整理棋盘/);
+      assert.equal((await send(f, action)).status, 'confirmed');
+      const move = f.state.writes.find(row => row.name === 'DualCombineMoveRequest');
+      assert.equal(move.body.fromCellId, 7);
+      assert.equal(move.body.toCellId, 13);
+      assert.equal(f.state.cells[0].piece, undefined);
+      assert.equal(f.state.cells[1].state, 2);
+      assert.equal(f.state.cells[1].piece.pieceCfgId, '鱼2');
+      assert.equal(f.ledger.snapshot().uncertain, 0);
+    }
+  });
   await test('旧版独立合成字段保留兼容，合成行为由家园挂机自动执行', async () => {
     const f = setup(['鱼1', '鱼1'], [order('鱼2')]);
     delete f.settings.homeland.mergeOrders;

@@ -389,7 +389,7 @@ function planHomelandCleanup(config, state, orders) {
     if (!recipe?.nextId || !['普通', '产品'].includes(recipe.type) || protectedUids.has(cell.piece.uid)) continue;
     const target = state.cells.find(other => other.piece && [1, 2].includes(other.state)
       && other.cellId !== cell.cellId && other.piece.id === cell.piece.id && !protectedUids.has(other.piece.uid));
-    if (target) pairs.push({ kind: 'mergeOrders', from: cell.piece, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
+    if (target) pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
       level: recipe.level, unlock: target.state === 1 });
   }
   pairs.sort((a, b) => Number(b.unlock) - Number(a.unlock) || a.level - b.level || a.from.cellId - b.from.cellId);
