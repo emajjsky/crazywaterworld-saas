@@ -62,6 +62,35 @@ export function parseHomeland(value: unknown) {
       used: count(warehouse.used),
       capacity: warehouse.capacity === null ? null : count(warehouse.capacity),
     },
+    board: (() => {
+      const row = record(data.board);
+      return {
+        cells: array(row.cells).map((value) => {
+          const cell = record(value);
+          const piece = cell.piece === null ? null : record(cell.piece);
+          return {
+            cellId: count(cell.cellId),
+            state: count(cell.state),
+            piece: piece ? { uid: count(piece.uid), id: text(piece.id), name: text(piece.name), producer: flag(piece.producer) } : null,
+          };
+        }),
+        empty: count(row.empty),
+        available: count(row.available),
+      };
+    })(),
+    production: (() => {
+      const row = record(data.production);
+      return {
+        needed: flag(row.needed),
+        reason: text(row.reason),
+        orders: array(row.orders).map(count),
+        producers: array(row.producers).map((value) => {
+          const producer = record(value);
+          return { cellId: count(producer.cellId), name: text(producer.name), cost: producer.cost === null ? null : count(producer.cost),
+            available: flag(producer.available), reason: text(producer.reason) };
+        }),
+      };
+    })(),
     tech: tech
       ? {
           level: count(tech.level),

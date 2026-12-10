@@ -367,6 +367,45 @@ function Homeland({ account }: { account: string }) {
                 </div>
               </CardContent>
             </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle><h4>棋盘与生产条件</h4></CardTitle>
+                <CardDescription>
+                  可用格子 {data.board.available} 格，空位 {data.board.empty} 格 · 仓库 {data.warehouse.used} / {data.warehouse.capacity ?? "容量待同步"}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className={styles.stack}>
+                <p className={styles.help}>
+                  生产检查：{data.production.needed ? `订单 ${data.production.orders.map(slot => slot + 1).join("、")} 缺料` : "当前订单无需生产"}
+                  {data.production.reason ? ` · ${data.production.reason}` : " · 可按当前配置生产"}
+                </p>
+                <div className={styles.board}>
+                  {data.board.cells.map(cell => (
+                    <div key={cell.cellId} className={styles.boardCell}>
+                      <strong>{cell.piece?.name ?? (cell.state === 2 ? "空位" : cell.state === 1 ? "半格" : "未开放")}</strong>
+                      <small>
+                        {cell.piece?.producer ? "生产器 · " : cell.state === 1 ? "半格棋子 · " : cell.state === 0 ? "锁定格 · " : ""}
+                        格子 {cell.cellId + 1}
+                      </small>
+                    </div>
+                  ))}
+                </div>
+                {data.production.producers.length > 0 && (
+                  <div className={styles.producers}>
+                    {data.production.producers.map(producer => (
+                      <p key={producer.cellId}>
+                        {producer.name}（格子 {producer.cellId + 1}）：
+                        {producer.cost === null ? "消耗配置未同步" : `每次消耗 ${producer.cost} 点体力`}
+                        {producer.reason ? ` · ${producer.reason}` : " · 体力条件满足"}
+                      </p>
+                    ))}
+                  </div>
+                )}
+                {data.production.needed && data.production.producers.length === 0 && (
+                  <p className={styles.help}>当前棋盘没有识别到生产器，请确认生产器是否已放入可用格子。</p>
+                )}
+              </CardContent>
+            </Card>
             <Card className="gap-0 py-0 max-md:py-0">
               <CardContent className={styles.orders}>
                 {!data.orders.length && (

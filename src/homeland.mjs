@@ -263,12 +263,29 @@ function plan(config, state, options) {
         { ...evidence, from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
     }
   }
-  const needsProduction = orders.some(order => (!order.expiresAt || order.expiresAt > state.now) && !order.ready && order.requirements.some(row =>
-    row.board + row.warehouse < row.num));
+  const productionOrders = orders.filter(order => (!order.expiresAt || order.expiresAt > state.now)
+    && !order.ready && order.requirements.some(row => row.board + row.warehouse < row.num));
+  const needsProduction = productionOrders.length > 0;
+  const producers = state.cells.filter(cell => cell.state === 2 && cell.piece
+    && table(config, 'DualCombinePieceCfg').find(row => row.pieceId === cell.piece.id)?.type === '生产器');
+  const production = {
+    needed: needsProduction,
+    reason: !needsProduction ? '当前有效订单没有需要生产的缺料' : !pref.submitOrders ? '自动提交订单未开启' :
+      !pref.produceMaterials ? '缺料生产开关未开启' : state.emptyCells === 0 ? '棋盘没有空位' :
+      producers.length === 0 ? '棋盘上没有可用生产器' : '',
+    orders: productionOrders.map(order => order.slot),
+    producers: producers.map(cell => {
+      const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === cell.piece.id);
+      return { cellId: cell.cellId, name: pieceName(config, cell.piece.id), cost: positive(quote?.cost) ? quote.cost : null,
+        available: positive(quote?.cost) && state.stamina - quote.cost >= pref.keepStamina,
+        reason: !positive(quote?.cost) ? '生产消耗配置缺失' : state.stamina - quote.cost < pref.keepStamina
+          ? `生产后体力将低于保留值 ${pref.keepStamina}` : '' };
+    }),
+  };
+  if (!production.reason && production.producers.length && production.producers.every(row => !row.available))
+    production.reason = '当前体力不足以生产并保留设定值';
   if (needsProduction && state.emptyCells > 0) {
     const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
-    const producers = state.cells.filter(cell => cell.state === 2 && cell.piece
-      && table(config, 'DualCombinePieceCfg').find(row => row.pieceId === cell.piece.id)?.type === '生产器');
     for (const cell of producers) {
       const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === cell.piece.id);
       if (!Number.isSafeInteger(quote?.cost) || quote.cost <= 0) continue;
@@ -303,7 +320,11 @@ function plan(config, state, options) {
     capacity: Math.floor((current?.capacity ?? 0) / 100), nextLevel: next?.level ?? null, conditions,
     warehouse: { used: state.warehouse.length, capacity: state.warehouseCapacity },
     tech: tech ? { level: tech.level, name: tech.name, requirement: tech.homelandLevel, cost: tech.unlockCost[1], attribute: `${tech.attr?.[0]} +${tech.attr?.[1]}` } : null,
-    floors, orders, freeStaminaClaimed,
+    floors, orders, freeStaminaClaimed, production,
+    board: { cells: state.cells.map(cell => ({ cellId: cell.cellId, state: cell.state,
+      piece: cell.piece ? { uid: cell.piece.uid, id: cell.piece.id, name: pieceName(config, cell.piece.id),
+        producer: producers.some(row => row.cellId === cell.cellId) } : null })), empty: state.emptyCells,
+      available: state.cells.filter(cell => cell.state === 2).length },
     freeBoxClaimed: freeProducts.length > 0 && freeProducts.every(row => row.limit > 0 && row.bought >= row.limit),
     pending: pending.map(([, row]) => row.details?.label ?? '家园操作'),
     budget: { used, limit: pref.dailyCoinLimit, keep: pref.keepCoins }, checkedAt: new Date().toISOString(),
@@ -408,10 +429,16 @@ export async function runHomeland(client, config, options) {
   if (!homelandEnabled(settings) || !Object.keys(HOMELAND_ACTIONS).some(key => pref[key]) || !options.enabled()) return [];
   const signature = digest([pref, dayOf(now)]), previous = schedules.get(client);
   if (previous?.signature === signature && previous.next > now) return [];
-  const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message, taskKey: 'homeland.enabled' }); };
+  const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message,
+    taskKey: entry.taskKey ?? 'homeland.enabled' }); };
   const dailyOnly = !['submitOrders', 'unlockFloors', 'clean', 'tech', 'upgrade'].some(key => pref[key]);
   const completion = scopeOf(options.player) + 'daily:' + dayOf(now) + ':' + digest([pref.freeStamina, pref.freeBox]);
-  if (dailyOnly && options.ledger.hasDailyCompletion(completion)) return [];
+  if (dailyOnly && options.ledger.hasDailyCompletion(completion)) {
+    for (const kind of ['freeStamina', 'freeBox']) if (pref[kind])
+      report({ skipped: true, status: 'waiting', taskKey: 'homeland.' + kind,
+        message: '今日家园免费任务已完成，等待次日检查' });
+    return result;
+  }
   try {
     for (let i = 0; i < 20 && options.enabled() && homelandEnabled(options.getSettings()); i++) {
       const reason = available(client, config, options.player);
@@ -420,6 +447,39 @@ export async function runHomeland(client, config, options) {
       reconcile(options, state);
       const view = plan(config, state, { ...options, clientProtocol: client.protocol });
       const current = settingsOf(options);
+      const configuredKinds = ['freeStamina', 'freeBox', 'submitOrders', 'produceMaterials', 'takeWarehouse', 'mergeOrders',
+        'warehouseBuffer', 'upgrade', 'unlockFloors', 'clean', 'tech'].filter(kind => current[kind] === true);
+      const observeConfigured = () => {
+        for (const kind of configuredKinds) {
+          let rows = view.actions.filter(action => action.kind === kind);
+          if (kind === 'mergeOrders') rows = rows.filter(action => action.forMerge);
+          if (kind === 'produceMaterials') {
+            const detail = view.production.reason || (rows.length ? '已读取订单缺料、空位、生产器和体力条件' : '当前没有待生产材料');
+            report({ skipped: true, taskKey: 'homeland.' + kind, message: detail });
+            continue;
+          }
+          if (kind === 'submitOrders') {
+            const details = view.orders.map(order => {
+              const action = rows.find(row => row.orderSlot === order.slot);
+              return action?.reason ? `订单 ${order.slot + 1}：${action.reason}` :
+                order.ready ? `订单 ${order.slot + 1}：物品齐备，可提交` :
+                  `订单 ${order.slot + 1}：缺料，棋盘 ${order.requirements.map(item => `${item.name} ${item.board}/${item.num}`).join('、')}`;
+            });
+            report({ skipped: true, taskKey: 'homeland.' + kind, message: details.join('；') || '当前没有工坊订单' });
+            continue;
+          }
+          if (kind === 'mergeOrders') {
+            const details = view.orders.map(order => order.synthesis?.reason
+              ? `订单 ${order.slot + 1}：${order.synthesis.reason}`
+              : order.synthesis?.steps ? `订单 ${order.slot + 1}：备料 ${order.synthesis.steps} 步` : null).filter(Boolean);
+            report({ skipped: true, taskKey: 'homeland.' + kind, message: details.join('；') || '当前订单无需自动合成' });
+            continue;
+          }
+          const detail = rows.map(row => row.reason ? `${row.detail}：${row.reason}` : row.detail);
+          report({ skipped: true, taskKey: 'homeland.' + kind,
+            message: detail.join('；') || `已检查${HOMELAND_ACTIONS[kind]}，当前没有待处理项目` });
+        }
+      };
       const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech'];
       const candidates = view.actions.filter(action => current[action.kind] === true
         && (action.kind !== 'produceMaterials' || current.submitOrders)
@@ -436,13 +496,14 @@ export async function runHomeland(client, config, options) {
         if (current.submitOrders && current.mergeOrders) waiting.push(...view.orders.map(row => row.synthesis?.reason));
         if (dailyOnly && !view.pending.length && (!current.freeStamina || view.freeStaminaClaimed)
           && (!current.freeBox || view.freeBoxClaimed)) options.ledger.markDailyCompletion(completion);
+        observeConfigured();
         report({ skipped: true, status: view.pending.length ? 'pending' : 'waiting', message: view.pending.length
           ? '前次家园操作待确认' : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
         break;
       }
       const outcome = await executeHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,
         guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) });
-      report(outcome);
+      report({ ...outcome, taskKey: 'homeland.' + action.kind });
       if (outcome.status !== 'confirmed') break;
     }
   } finally { schedules.set(client, { signature, next: clock(client) + pref.checkEverySeconds }); }

@@ -1549,7 +1549,9 @@ export async function runLoop(client, protocol, {
               summary.world.results.push(entry);
               if (entry.status === 'confirmed') summary.world.planned++;
               stepLog('world')({ ...entry, title: entry.message });
-              rewards?.observe('homeland.enabled', entry.message, entry.status === 'pending' ? 'pending' : entry.status === 'confirmed' ? 'ok' : 'waiting');
+              const state = entry.status === 'pending' ? 'pending' : entry.status === 'confirmed' ? 'ok' : 'waiting';
+              rewards?.observe(entry.taskKey ?? 'homeland.enabled', entry.message, state);
+              if (entry.taskKey && entry.taskKey !== 'homeland.enabled') rewards?.observe('homeland.enabled', entry.message, state);
               rewards?.expect('homeland.enabled', rewards.now() + (getSettings()?.homeland?.checkEverySeconds ?? 300));
             } });
         } catch (error) { phaseFailure('world', '家园', error, 'homeland.enabled'); }
