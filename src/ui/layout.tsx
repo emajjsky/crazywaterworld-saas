@@ -266,7 +266,7 @@ export function templates() {
             <div><dt>淘汰赛</dt><dd data-account-field="churnRemaining" /></div>
             <div><dt>世界 Boss</dt><dd data-account-field="worldBoss" /></div>
             <div><dt>联盟互助</dt><dd data-account-field="guildAid" /></div>
-            <div><dt>联盟募兵令</dt><dd data-account-field="guildRecruit" /></div>
+            <div><dt>今日已募兵次数</dt><dd data-account-field="guildRecruitToday" /></div>
             <div><dt>当前赛季</dt><dd data-account-field="season" /></div>
             <div><dt>赛季剩余</dt><dd data-account-field="seasonRemaining" /></div>
             <div><dt>功勋排名</dt><dd data-account-field="meritRank" /></div>

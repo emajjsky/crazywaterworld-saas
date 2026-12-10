@@ -2720,7 +2720,7 @@ function renderAccountCard(card, account) {
     worldBoss: stats?.worldBoss ?? '未同步',
     treasure: stats?.treasure ? '剩余 ' + stats.treasure.remaining + ' / ' + stats.treasure.limit : '未同步',
     guildAid: metric(stats?.guildAid),
-    guildRecruit: metric(stats?.recruitTokens),
+    guildRecruitToday: metric(stats?.guildRecruitToday),
     churnRemaining: stats?.knockout?.stageId == null ? '未同步'
       : stats.knockout.stageId < 2 || stats.knockout.stageId >= 8 ? '当前未进行'
         : (stats.knockout.qualified ? '已晋级' : '未晋级') + ' · 第 ' + stats.knockout.stageId + ' 阶段',

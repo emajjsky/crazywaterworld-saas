@@ -82,6 +82,7 @@ import { lineupArt } from './lineup-art.mjs';
 import { pirateBoard } from './pirate-board.mjs';
 import { readGuild, readGuildMembers, claimGuildWelfare, claimMyGuildAid } from './guild.mjs';
 import { readGuildForts } from './guild-forts.mjs';
+import { guildOrderProgress } from './guild-orders.mjs';
 import { createGuildMutualTask, readMutualOptions, mutualOptions, loadMutualPreset, saveMutualPreset } from './guild-mutual.mjs';
 import { readFleetFormations, initializeFleetFormation } from './fleet-formation.mjs';
 import { getProtocol, getProtocolSource } from './proto.mjs';
@@ -2112,7 +2113,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
   }
 
-  async function readAccountProfile(instance, player, config, inventory) {
+  async function readAccountProfile(instance, player, config) {
     const protocol = protocolFor(instance);
     const now = Math.floor((Date.now() + (instance.serverClockOffsetMs || 0)) / 1000);
     const unlocked = name => {
@@ -2159,8 +2160,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const treasureUsed = integer(treasure?.todayRewardTimes);
     const normalizedCounters = rewardData(counters);
     const guildAid = normalizedCounters?.counters?.filter(row => row.type === 'DAILY_GUILD_AID');
-    const itemRows = Array.isArray(inventory) ? inventory : null;
-    const recruitRows = itemRows?.filter(row => row.itemId === '联盟募兵令');
+    let guildRecruitToday = null;
+    try { guildRecruitToday = guildOrderProgress(normalizedCounters, -1).doneToday; }
+    catch { /* 计数回包异常时不显示猜测值。 */ }
     let worldBoss = null;
     if (boss?.info?.bossId > 0) {
       try { worldBoss = worldBossDailyCount(normalizedCounters?.counters, now) > 0 ? '已打' : '未打'; } catch { /* 计数尚未同步。 */ }
@@ -2179,8 +2181,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         qualified: instance.tournament.qualified === true,
         nextMatchTimeId: integer(instance.tournament.nextMatchTimeId, 1),
       } : null,
-      recruitTokens: recruitRows?.length === 1 ? integer(recruitRows[0].num)
-        : recruitRows?.length === 0 ? 0 : null,
+      guildRecruitToday,
       season: seasonNumber(player),
       seasonEndAt: seasonInfo?.endTime > 0 ? Date.now() + (seasonInfo.endTime - now) * 1000 : null,
       meritRank: ranks[0] ?? null,
@@ -2202,7 +2203,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       refreshPlayerPower(session, instance),
     ]);
     const profile = cardClient
-      ? await readAccountProfile(instance, player, config, normalize(ok.AllItemRequest)?.items).catch(() => null)
+      ? await readAccountProfile(instance, player, config).catch(() => null)
       : null;
     const sections = { AllResourceRequest: '资源', AllItemRequest: '仓库', AllHeroRequest: '英雄', MainTaskInfoRequest: '主线任务',
       DailyTaskInfoRequest: '每日任务', AchievementInfoRequest: '成就', EmailBoxRequest: '邮件', AfkInfoRequest: '挂机收益',

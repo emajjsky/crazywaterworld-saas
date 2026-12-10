@@ -22,8 +22,10 @@ assert.match(template, /class="account-card-heading">.*?data-account-field="titl
   '连接状态紧跟卡片名称');
 assert.equal(fields.filter(name => name === 'status').length, 1);
 assert.match(template, /class="basis-full"><dt>闯关挂机收益<\/dt>/);
+assert.match(template, /今日已募兵次数/);
+assert.match(template, /data-account-field="guildRecruitToday"/);
 for (const field of ['gold', 'diamonds', 'guild', 'arenaRank', 'leagueRank', 'leagueScore', 'leagueDan',
-  'worldBoss', 'treasure', 'churnRemaining', 'guildAid', 'guildRecruit', 'season', 'seasonRemaining',
+  'worldBoss', 'treasure', 'churnRemaining', 'guildAid', 'guildRecruitToday', 'season', 'seasonRemaining',
   'meritRank', 'techRank', 'guildRank', 'silicon']) assert(fields.includes(field), '账号卡片包含截图要求的 ' + field + ' 字段');
 let passed = 0;
 
@@ -278,7 +280,7 @@ await test('账号资料预览展示真实库存、排名、次数和赛季硅�
     resources: [{ res: 3, amount: 1628435 }, { res: 4, amount: 210740 }],
     profile: { guildName: '弱小且无助', arenaRank: 126, leagueRank: 39, leagueScore: 1203,
       leagueDan: 4, worldBoss: '已打', treasure: { remaining: 2, limit: 3 }, knockout: { stageId: 4, qualified: true },
-      guildAid: 20, recruitTokens: 36, season: 2, seasonEndAt: Date.now() + 86400000,
+      guildAid: 20, guildRecruitToday: 3, season: 2, seasonEndAt: Date.now() + 86400000,
       meritRank: 57, techRank: 86, guildRank: 1,
       silicon: { tier: '初等硅矿', claimed: 3, max: 125, resetAt: Date.now() + 216000000 } } });
   assert.equal(env.field(account.id, 'gold').textContent, '1,628,435');
@@ -287,7 +289,7 @@ await test('账号资料预览展示真实库存、排名、次数和赛季硅�
   assert.equal(env.field(account.id, 'leagueRank').textContent, '39');
   assert.equal(env.field(account.id, 'treasure').textContent, '剩余 2 / 3');
   assert.equal(env.field(account.id, 'churnRemaining').textContent, '已晋级 · 第 4 阶段');
-  assert.equal(env.field(account.id, 'guildRecruit').textContent, '36');
+  assert.equal(env.field(account.id, 'guildRecruitToday').textContent, '3');
   assert.equal(env.field(account.id, 'meritRank').textContent, '第 57 名');
   assert.equal(env.field(account.id, 'silicon').textContent, '初等硅矿 · 本轮 3 / 125 · 余 2 天 12 小时');
 });
