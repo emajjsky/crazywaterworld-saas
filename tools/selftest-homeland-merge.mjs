@@ -155,7 +155,11 @@ try {
     const g = setup(['体力箱1', null], []);
     g.state.cells[0].piece.produceLeft = 1;
     g.state.drop = 'after:DualCombineProduceRequest';
+    g.state.beforeRead = name => {
+      if (name === 'AllResourceRequest' && !g.state.cells[0].piece) g.state.stamina = 11;
+    };
     assert.equal((await send(g, (await read(g)).actions.find(row => row.kind === 'openBox'))).status, 'confirmed');
+    assert.equal(g.state.stamina, 11, '开箱期间的自然体力恢复不会阻塞业务确认');
     assert.equal(g.ledger.snapshot().uncertain, 0);
   });
   await test('超过单批预算的材料在短间隔后继续整理，并更新已开启任务的检查状态', async () => {

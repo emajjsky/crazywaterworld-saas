@@ -160,7 +160,7 @@ function businessConfirmed(expected, state) {
         const source = state.cells.find(cell => cell.cellId === expected.producerCellId);
         const consumed = source?.state === 2 && (!source.piece || (source.piece.uid === expected.pieceUid
           && source.piece.produceLeft < expected.produceLeft));
-        return consumed && produced && state.stamina === expected.staminaBefore;
+        return consumed && produced && state.stamina >= expected.staminaBefore;
       }
       return state.stamina <= expected.staminaBefore - expected.staminaCost && produced;
     }
