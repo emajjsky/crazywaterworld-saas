@@ -79,8 +79,8 @@ try {
     const move = f.state.writes.find(row => row.name === 'DualCombineMoveRequest');
     assert.equal(move.body.fromCellId, 0); assert.equal(move.body.toCellId, 1); assert.equal(f.state.cells[1].state, 2);
   });
-  await test('两个半锁定棋子不能互相拖动，生产器、体力瓶和满级物品保持原状', async () => {
-    for (const [board, request] of [[[['鱼1', 1], ['鱼1', 1]], '鱼2'], [['钩1', '钩1'], '钩2'], [['体力瓶1', '体力瓶1'], '体力瓶2'], [['鱼4', '鱼4'], '鱼1']]) {
+  await test('两个半锁定棋子不能互相拖动，满级闲置材料进入仓库', async () => {
+    for (const [board, request] of [[[['鱼1', 1], ['鱼1', 1]], '鱼2'], [['鱼4', '鱼4'], '鱼1']]) {
       const f = setup(board, [order(request)]); const before = structuredClone(f.state.cells);
       await run(f);
       if (request === '鱼1') {
@@ -88,6 +88,82 @@ try {
         assert(f.state.warehouse.filter(piece => piece.pieceCfgId === '鱼4').length >= 1);
       } else { assert.equal(f.state.writes.length, 0); assert.deepEqual(f.state.cells, before); }
     }
+  });
+  await test('体力、家园币和生产器自动逐级合成，满级奖励自动领取', async () => {
+    for (const [item, amount, field, gain] of [['体力瓶1', 2, 'stamina', 6], ['金币1', 16, 'coins', 62], ['钩1', 2, null, 0]]) {
+      const f = setup(Array(amount).fill(item), []);
+      const before = f.state[field];
+      await run(f);
+      assert.equal(f.state.writes.filter(row => row.name === 'DualCombineMoveRequest').length, amount - 1);
+      if (field) {
+        assert.equal(f.state[field], before + gain);
+        assert.equal(f.state.writes.filter(row => row.name === 'DualCombineUsePieceRequest').length, 1);
+        assert(f.state.cells.every(cell => !cell.piece));
+      } else assert.equal(f.state.cells.find(cell => cell.piece).piece.pieceCfgId, '钩2');
+      assert.equal(f.ledger.snapshot().uncertain, 0);
+    }
+  });
+  await test('未齐备订单允许部分备料，半格订单材料能够继续合成解锁', async () => {
+    const f = setup(['鱼1', '鱼1', ['鱼2', 1], ['鱼2', 1], '鱼1'], [order('鱼4'), order('鱼1', 1)]);
+    await run(f);
+    assert.equal(f.state.writes.filter(row => row.name === 'DualCombineMoveRequest').length, 2);
+    assert(f.state.cells.some(cell => cell.state === 2 && cell.piece?.pieceCfgId === '鱼3'));
+    assert(f.state.writes.some(row => row.name === 'DualCombineSubmitOrderRequest'));
+    assert.equal(f.state.orders.length, 1);
+  });
+  await test('无订单且缺料生产关闭时，零消耗箱子仍自动开启直至耗尽', async () => {
+    for (const item of ['体力箱1', '存钱罐1', '宝箱1']) {
+      const f = setup([item, ...Array(12).fill(null)], []);
+      f.settings.homeland.submitOrders = false;
+      f.settings.homeland.keepStamina = 999;
+      Object.assign(f.state.cells[0].piece, { produceLeft: 5 });
+      const view = await read(f);
+      assert.equal(view.production.producers[0].cost, 0);
+      assert.equal(view.production.producers[0].reason, '');
+      assert.equal(view.actions.find(row => row.kind === 'openBox').reason, '');
+      await run(f);
+      assert.equal(f.state.writes.filter(row => row.name === 'DualCombineProduceRequest').length, 5);
+      assert(!f.state.cells.some(cell => cell.piece?.pieceCfgId === item));
+      assert(f.state.stamina >= 10);
+      assert.equal(f.ledger.snapshot().uncertain, 0);
+    }
+  });
+  await test('开箱校验空位、剩余次数、冷却和陈旧计划，未知回执阻止重复点击', async () => {
+    for (const gate of ['full', 'empty', 'cooldown']) {
+      const f = setup(['体力箱1', gate === 'full' ? '鱼1' : null], []);
+      Object.assign(f.state.cells[0].piece, { produceLeft: gate === 'empty' ? 0 : 5,
+        produceCdTs: gate === 'cooldown' ? Math.floor(Date.now() / 1000) + 60 : 0 });
+      assert((await read(f)).actions.find(row => row.kind === 'openBox').reason);
+      await run(f);
+      assert.equal(f.state.writes.length, 0);
+    }
+    const f = setup(['体力箱1', null], []);
+    f.state.cells[0].piece.produceLeft = 5;
+    const action = (await read(f)).actions.find(row => row.kind === 'openBox');
+    f.state.cells[0].piece.produceLeft--;
+    assert.equal((await send(f, action)).status, 'rejected');
+    f.state.drop = 'DualCombineProduceRequest';
+    assert.equal((await send(f, (await read(f)).actions.find(row => row.kind === 'openBox'))).status, 'pending');
+    f.state.drop = null;
+    await run(f);
+    assert.equal(f.state.writes.length, 1);
+    const g = setup(['体力箱1', null], []);
+    g.state.cells[0].piece.produceLeft = 1;
+    g.state.drop = 'after:DualCombineProduceRequest';
+    assert.equal((await send(g, (await read(g)).actions.find(row => row.kind === 'openBox'))).status, 'confirmed');
+    assert.equal(g.ledger.snapshot().uncertain, 0);
+  });
+  await test('超过单批预算的材料在短间隔后继续整理，并更新已开启任务的检查状态', async () => {
+    const f = setup(Array(32).fill('金币1'), []);
+    f.settings.homeland.freeBox = true;
+    const first = await run(f);
+    assert.equal(first.filter(row => row.status === 'confirmed').length, 20);
+    assert(first.some(row => row.taskKey === 'homeland.freeBox' && row.skipped));
+    f.client.serverClockOffsetMs += 6000;
+    await run(f);
+    assert.equal(f.state.coins, 324);
+    assert(f.state.calls.length > 0);
+    assert.equal(f.ledger.snapshot().uncertain, 0);
   });
   await test('仓库取料和棋盘合成由家园挂机自动调度', async () => {
     const f = setup([null, null], [order('鱼2')], ['鱼1', '鱼1']);

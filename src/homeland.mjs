@@ -11,6 +11,8 @@ const requests = {
   freeBox: ['BuyShopProductRequest'], submitOrders: ['DualCombineSubmitOrderRequest'],
   takeChest: ['DualCombineTakeFromChestRequest'],
   produceMaterials: ['DualCombineProduceRequest', 'DualCombineProduceResponse'],
+  openBox: ['DualCombineProduceRequest', 'DualCombineProduceResponse'],
+  useReward: ['DualCombineUsePieceRequest', 'DualCombineUsePieceResponse'],
   takeWarehouse: ['DualCombineTakeFromWarehouseRequest', 'DualCombineTakeFromWarehouseResponse'],
   mergeOrders: ['DualCombineMoveRequest', 'DualCombineMoveResponse'],
   warehouseBuffer: ['DualCombinePutToWarehouseRequest', 'DualCombinePutToWarehouseResponse'],
@@ -55,7 +57,8 @@ const pieceName = (config, id) => table(config, 'DualCombinePieceCfg').find(row 
 const assets = (config, value) => (value ?? []).map(([id, num]) => ({ id, num,
   name: config.materialName?.(id) && config.materialName(id) !== '未知材料' ? config.materialName(id) : pieceName(config, id) }));
 function pieces(value, label) {
-  const rows = list(value, label).map(row => ({ uid: count(row.uid, label + '编号'), id: row.pieceCfgId }));
+  const rows = list(value, label).map(row => ({ uid: count(row.uid, label + '编号'), id: row.pieceCfgId,
+    produceLeft: count(row.produceLeft ?? 0, label + '剩余次数'), produceCdTs: count(row.produceCdTs ?? 0, label + '冷却时间') }));
   if (rows.some(row => !positive(row.uid) || typeof row.id !== 'string' || !row.id) || new Set(rows.map(row => row.uid)).size !== rows.length) throw Error(label + '编号无效');
   return rows;
 }
@@ -146,9 +149,18 @@ function businessConfirmed(expected, state) {
       // Expiration alone is not a receipt: the submitted ingredients must also be gone.
       return expected.ingredients.every(({ uids, num }) => uids.filter(uid => !current.has(uid)).length >= num);
     }
+    case 'useReward': return ![...state.board, ...state.warehouse].some(piece => piece.uid === expected.pieceUid)
+      && (expected.group === '体力' ? state.stamina > expected.staminaBefore : state.coins > expected.coinsBefore);
+    case 'openBox':
     case 'produceMaterials': {
       const produced = state.cells.some(cell => cell.state === 2 && cell.piece
         && !expected.beforeUids.includes(cell.piece.uid));
+      if (expected.kind === 'openBox') {
+        const source = state.cells.find(cell => cell.cellId === expected.producerCellId);
+        const consumed = source?.state === 2 && (!source.piece || (source.piece.uid === expected.pieceUid
+          && source.piece.produceLeft < expected.produceLeft));
+        return consumed && produced && state.stamina === expected.staminaBefore;
+      }
       return state.stamina <= expected.staminaBefore - expected.staminaCost && produced;
     }
     default: return false;
@@ -287,6 +299,25 @@ function plan(config, state, options) {
   const needsProduction = productionOrders.length > 0;
   const producers = state.cells.filter(cell => cell.state === 2 && cell.piece
     && table(config, 'DualCombinePieceCfg').find(row => row.pieceId === cell.piece.id)?.type === '生产器');
+  const producerReason = (cell, quote) => !natural(quote?.cost) ? '生产消耗配置缺失'
+    : cell.piece.produceCdTs > state.now ? '生产器正在冷却'
+    : positive(quote.count) && !positive(cell.piece.produceLeft) ? '生产器剩余次数不足'
+    : state.stamina - quote.cost < pref.keepStamina && quote.cost > 0 ? `工坊体力不足，已达到保留值 ${pref.keepStamina}` : '';
+  const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
+  for (const cell of state.cells.filter(cell => cell.state === 2 && cell.piece)) {
+    const piece = table(config, 'DualCombinePieceCfg').find(row => row.pieceId === cell.piece.id);
+    if (piece?.type === '可使用' && ['体力', '金币'].includes(piece.pieceGroup) && !piece.nextId)
+      add('useReward', cell.piece.uid, { cellId: cell.cellId }, `领取满级${pieceName(config, cell.piece.id)}，腾出棋盘空位`, 0, '',
+        { pieceUid: cell.piece.uid, group: piece.pieceGroup, staminaBefore: state.stamina, coinsBefore: state.coins });
+  }
+  for (const cell of producers) {
+    const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === cell.piece.id);
+    if (quote?.cost !== 0) continue;
+    add('openBox', digest([cell.piece, state.cells]), { cellId: cell.cellId }, `自动打开${pieceName(config, cell.piece.id)}`, 0,
+      producerReason(cell, quote) || (state.emptyCells ? '' : '棋盘没有空位，先整理棋盘后开箱'),
+      { staminaBefore: state.stamina, beforeUids, producerCellId: cell.cellId,
+        pieceUid: cell.piece.uid, produceLeft: cell.piece.produceLeft });
+  }
   const production = {
     needed: needsProduction,
     reason: !needsProduction ? '当前有效订单没有需要生产的缺料' : !pref.submitOrders ? '自动提交订单未开启' :
@@ -295,21 +326,19 @@ function plan(config, state, options) {
     orders: productionOrders.map(order => order.slot),
     producers: producers.map(cell => {
       const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === cell.piece.id);
-      return { cellId: cell.cellId, name: pieceName(config, cell.piece.id), cost: positive(quote?.cost) ? quote.cost : null,
-        available: positive(quote?.cost) && state.stamina - quote.cost >= pref.keepStamina,
-        reason: !positive(quote?.cost) ? '生产消耗配置缺失' : state.stamina - quote.cost < pref.keepStamina
-          ? `生产后体力将低于保留值 ${pref.keepStamina}` : '' };
+      const reason = producerReason(cell, quote);
+      return { cellId: cell.cellId, name: pieceName(config, cell.piece.id), cost: natural(quote?.cost) ? quote.cost : null,
+        available: !reason, reason };
     }),
   };
   if (!production.reason && production.producers.length && production.producers.every(row => !row.available))
     production.reason = '当前体力不足以生产并保留设定值';
   if (needsProduction && state.emptyCells > 0) {
-    const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
     for (const cell of producers) {
       const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === cell.piece.id);
       if (!Number.isSafeInteger(quote?.cost) || quote.cost <= 0) continue;
       const target = digest([cell.cellId, state.stamina, beforeUids, state.emptyCells]);
-      add('produceMaterials', target, { cellId: cell.cellId }, '生产工坊材料', 0, '',
+      add('produceMaterials', target, { cellId: cell.cellId }, '生产工坊材料', 0, producerReason(cell, quote),
         { staminaBefore: state.stamina, staminaCost: quote.cost, beforeUids, producerCellId: cell.cellId });
     }
   }
@@ -354,9 +383,10 @@ function plan(config, state, options) {
 function planHomelandCleanup(config, state, orders) {
   const configs = table(config, 'DualCombinePieceCfg');
   const byId = new Map(configs.map(row => [row.pieceId, row]));
-  const lowerById = new Map(configs.filter(row => row.nextId).map(row => [row.nextId, row.pieceId]));
   const available = new Map(), protectedUids = new Set();
-  for (const cell of state.cells) if (cell.piece && [1, 2].includes(cell.state)) {
+  // Half-locked pieces cannot be submitted until a merge unlocks their cell.
+  // Reserve deliverable order stock, allowing incomplete subrecipes to advance.
+  for (const cell of state.cells) if (cell.piece && cell.state === 2) {
     const rows = available.get(cell.piece.id) ?? [];
     rows.push(cell.piece);
     available.set(cell.piece.id, rows);
@@ -376,19 +406,19 @@ function planHomelandCleanup(config, state, orders) {
     const demand = demands.get(id) ?? 0, stock = available.get(id) ?? [];
     const reserved = Math.min(demand, stock.length);
     for (const piece of stock.slice(0, reserved)) protectedUids.add(piece.uid);
-    const missing = demand - reserved;
-    if (missing) {
-      const lower = lowerById.get(id);
-      if (lower) demands.set(lower, (demands.get(lower) ?? 0) + missing * 2);
-    }
   }
   const pairs = [];
   for (const cell of state.cells) {
     if (!cell.piece || cell.state !== 2) continue;
     const recipe = byId.get(cell.piece.id);
-    if (!recipe?.nextId || !['普通', '产品'].includes(recipe.type) || protectedUids.has(cell.piece.uid)) continue;
-    const target = state.cells.find(other => other.piece && [1, 2].includes(other.state)
-      && other.cellId !== cell.cellId && other.piece.id === cell.piece.id && !protectedUids.has(other.piece.uid));
+    const next = byId.get(recipe?.nextId);
+    const mergeable = ['普通', '产品', '生产器'].includes(recipe?.type)
+      || (recipe?.type === '可使用' && ['体力', '金币'].includes(recipe.pieceGroup));
+    if (!mergeable || !next || next.pieceGroup !== recipe.pieceGroup || next.level !== recipe.level + 1
+      || protectedUids.has(cell.piece.uid)) continue;
+    const target = state.cells.filter(other => other.piece && [1, 2].includes(other.state)
+      && other.cellId !== cell.cellId && other.piece.id === cell.piece.id && !protectedUids.has(other.piece.uid))
+      .sort((a, b) => a.state - b.state || a.cellId - b.cellId)[0];
     if (target) pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
       level: recipe.level, unlock: target.state === 1 });
   }
@@ -430,7 +460,7 @@ export async function executeHomeland(client, config, options) {
   if (!action || action.token !== token || action.reason) return { status: 'rejected', message: action?.reason || '家园状态已变化，请刷新后重试' };
   const permitted = () => active()
     && (!options.automatic || homelandEnabled(options.getSettings())
-    && (['mergeOrders', 'takeWarehouse', 'warehouseBuffer', 'takeChest'].includes(action.kind) || settingsOf(options)[action.kind] === true)
+    && (['mergeOrders', 'takeWarehouse', 'warehouseBuffer', 'takeChest', 'openBox', 'useReward'].includes(action.kind) || settingsOf(options)[action.kind] === true)
     && (action.kind !== 'takeChest' || settingsOf(options).freeBox === true)
     && (action.kind !== 'produceMaterials' || settingsOf(options).submitOrders === true)
     && (action.kind !== 'upgrade' || action.expected.target <= settingsOf(options).targetLevel)
@@ -499,6 +529,7 @@ export async function runHomeland(client, config, options) {
   if (!homelandEnabled(settings) || !options.enabled()) return [];
   const signature = digest([pref, dayOf(now)]), previous = schedules.get(client);
   if (previous?.signature === signature && previous.next > now) return [];
+  let completed = 0;
   const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message,
     taskKey: entry.taskKey ?? 'homeland.enabled' }); };
   try {
@@ -542,8 +573,8 @@ export async function runHomeland(client, config, options) {
             message: detail.join('；') || `已检查${HOMELAND_ACTIONS[kind]}，当前没有待处理项目` });
         }
       };
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'takeChest', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech'];
-      const automaticKinds = new Set(['mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'takeChest']);
+      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest', 'upgrade', 'unlockFloors', 'clean', 'tech', 'produceMaterials'];
+      const automaticKinds = new Set(['mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'takeChest', 'openBox', 'useReward']);
       const candidates = view.actions.filter(action => (automaticKinds.has(action.kind) || current[action.kind] === true)
         && (action.kind !== 'takeChest' || current.freeBox === true)
         && (action.kind !== 'produceMaterials' || current.submitOrders)
@@ -563,7 +594,9 @@ export async function runHomeland(client, config, options) {
         guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) });
       report({ ...outcome, taskKey: 'homeland.' + action.kind });
       if (outcome.status !== 'confirmed') break;
+      completed++;
+      if (i === 19) observeConfigured();
     }
-  } finally { schedules.set(client, { signature, next: clock(client) + pref.checkEverySeconds }); }
+  } finally { schedules.set(client, { signature, next: clock(client) + (completed === 20 ? Math.min(5, pref.checkEverySeconds) : pref.checkEverySeconds) }); }
   return result;
 }

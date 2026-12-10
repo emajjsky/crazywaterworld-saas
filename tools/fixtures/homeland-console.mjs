@@ -22,12 +22,15 @@ export const homelandTables = {
     { floor: 2, unlockLevel: 3, taskIds: [3] },
   ],
   HomelandCleanTaskCfg: [1, 2, 3].map(id => ({ id, cost: ['家园币', id + 2], rewards: [['藏品券', 1]] })),
-  DualCombineProduceCfg: [{ produceid: '钩1', cost: 1 }],
+  DualCombineProduceCfg: [{ produceid: '钩1', cost: 1 },
+    ...['体力箱1', '存钱罐1', '宝箱1'].map(produceid => ({ produceid, cost: 0, count: 5, cd: 0 }))],
   DualCombinePieceCfg: [
     ...[1, 2, 3, 4].map(level => ({ pieceId: '鱼' + level, pieceGroup: '鱼', type: level < 3 ? '普通' : '产品',
       name: ['鱼', '生鱼片', '鱼饼', '鱼丸'][level - 1], level, nextId: level < 4 ? '鱼' + (level + 1) : '', price: level })),
     ...[1, 2].map(level => ({ pieceId: '钩' + level, pieceGroup: '钩', type: '生产器', name: '生产器', level, nextId: level === 1 ? '钩2' : '' })),
     ...[1, 2].map(level => ({ pieceId: '体力瓶' + level, pieceGroup: '体力', type: '可使用', name: '体力瓶', level, nextId: level === 1 ? '体力瓶2' : '' })),
+    ...[1, 2, 3, 4, 5].map(level => ({ pieceId: '金币' + level, pieceGroup: '金币', type: '可使用', name: '家园币', level, nextId: level < 5 ? '金币' + (level + 1) : '' })),
+    ...['体力箱1', '存钱罐1', '宝箱1'].map(pieceId => ({ pieceId, pieceGroup: pieceId, type: '生产器', name: pieceId, level: 1, nextId: '' })),
   ],
 };
 const configPack = () => Object.entries(homelandTables).map(([name, data], i) => [i, name, { data }]);
@@ -54,9 +57,25 @@ export function createHomelandClient(protocol, id = 1, shared) {
     if (name === 'DualCombineProduceRequest') {
       const producer = state.cells.find(row => row.cellId === body.cellId);
       const output = state.cells.find(row => row.state === 2 && !row.piece);
-      assert(producer?.piece && output); state.stamina--;
-      output.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: '鱼2' };
+      assert(producer?.state === 2 && producer.piece && output);
+      const outputs = { '体力箱1': '体力瓶1', '存钱罐1': '金币1', '宝箱1': '鱼1' };
+      const reward = outputs[producer.piece.pieceCfgId];
+      if (reward) {
+        assert(producer.piece.produceLeft > 0);
+        assert((producer.piece.produceCdTs ?? 0) <= Math.floor((Date.now() + client.serverClockOffsetMs) / 1000));
+        producer.piece.produceLeft--;
+        if (!producer.piece.produceLeft) delete producer.piece;
+      } else { assert.equal(producer.piece.pieceCfgId, '钩1'); assert(state.stamina >= 1); state.stamina--; }
+      output.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: reward ?? '鱼2' };
       return { cellId: body.cellId, newPiece: output, produceCell: producer };
+    }
+    if (name === 'DualCombineUsePieceRequest') {
+      const cell = state.cells.find(row => row.cellId === body.cellId);
+      assert(cell?.state === 2 && cell.piece);
+      if (cell.piece.pieceCfgId === '体力瓶2') state.stamina += 6;
+      else { assert.equal(cell.piece.pieceCfgId, '金币5'); state.coins += 62; }
+      delete cell.piece;
+      return { cell };
     }
     if (name === 'DualCombineBuyStaminaRequest') { assert.equal(body.isDailyFree, true); state.lastFree = Math.floor((Date.now() + client.serverClockOffsetMs) / 1000); state.stamina += 100; return { lastFreeStaminaTime: state.lastFree, buyStaminaTimes: 0 }; }
     if (name === 'BuyShopProductRequest') { assert.deepEqual({ type: body.type, id: body.id, num: body.num }, { type: 15, id: 3, num: 1 }); state.bought++; state.chests++; return {}; }
@@ -116,7 +135,7 @@ export function createHomelandClient(protocol, id = 1, shared) {
   };
   client.request = async (name, body, response, timeout, beforeSend) => {
     state.calls.push(name); round(name, body);
-    if (['DualCombineBuyStaminaRequest', 'DualCombineProduceRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
+    if (['DualCombineBuyStaminaRequest', 'DualCombineProduceRequest', 'DualCombineUsePieceRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
     if (name === 'DualCombineTakeFromChestRequest') return write(name, body, beforeSend);
     await state.beforeRead?.(name);
     let value;
