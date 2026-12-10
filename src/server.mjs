@@ -18,7 +18,7 @@ import {readGuildTech,upgradeGuildTech} from './guild-tech.mjs';
 import {resourceFieldRows,resourceFieldTotals} from './resource-fields.mjs';
 import { readResourceFieldsOverview, previewResourceField, runResourceFieldShortcut, previewResourceFieldPlan, previewResourceFieldGiveUp, runResourceFieldGiveUp } from './resource-field-automation.mjs';
 import {activityRankCatalog,readActivityRanking} from './activity-rankings.mjs';
-import { readSeasonRanking, readSeasonMail, readSeasonGuildRank } from './season-preview.mjs';
+import { readSeasonRanking, readSeasonMail, readSeasonGuildRank, seasonNumber } from './season-preview.mjs';
 import {readActivityStatistics} from './activity-statistics.mjs';
 import { merchantActivity, readMerchantStatus, readMerchantOverview, readMerchantJournal, merchantJournalSummary } from './merchant-activity.mjs';
 import { saveMerchantIntel } from './merchant-intel.mjs';
@@ -32,7 +32,7 @@ import {runtimeProgress, runtimeSources, museumRuntimeStatus, stepObservation} f
 import {watchTreasureTravel} from './treasure-follow.mjs';
 import { watchGuildShipPushes } from './guild-ships.mjs';
 import { watchHeroRaidPushes } from './hero-raid-automation.mjs';
-import { watchSiliconMining, previewSiliconEventRecall, previewSiliconShortcut, runSiliconShortcut } from './silicon-mining.mjs';
+import { watchSiliconMining, previewSiliconEventRecall, previewSiliconShortcut, runSiliconShortcut, siliconOpeningReason } from './silicon-mining.mjs';
 import { readSiliconOverview } from './silicon-overview.mjs';
 import { previewExtended } from './extended-preview.mjs';
 import {watchFleetMaintenance,fleetMaintenanceEnabled} from './fleet-maintenance.mjs';
@@ -43,7 +43,7 @@ import {readPirateSweeps} from './pirate-sweeps.mjs';
 import { readArena } from './arena.mjs';
 import { readLeagueChallenge } from './league-challenge.mjs';
 import {readWorldTarget} from './world-target.mjs';
-import {readWorldBoss} from './world-boss.mjs';
+import {readWorldBoss, worldBossDailyCount} from './world-boss.mjs';
 import { readWeekCalendar, claimReportRewards, claimableLeaguePassTiers, rewardData } from './missing-rewards.mjs';
 import { readWorldOverview } from './world-overview.mjs';
 import { previewWorldCityDispatch, runWorldCityDispatch } from './world-city-dispatch.mjs';
@@ -172,6 +172,7 @@ const overviewQueries = ENTRY_QUERIES.filter(({ name }) => [
   'AchievementInfoRequest', 'EmailBoxRequest', 'AfkInfoRequest', 'OnWaterRequest', 'MyResFieldsRequest', 'MonthCardRequest',
 ].includes(name));
 const accountCardQueries = overviewQueries.filter(({ name }) => ['AllResourceRequest', 'AllItemRequest', 'AfkInfoRequest'].includes(name));
+const gatheredMaterialIds = ['鱼', '塑料', '木材', '金属', '玻璃', '碎布'];
 // 协议帧不再进界面，但仍然要能事后查。默认只写文件，CW_DEBUG=1 时才同时打到终端。
 const TRACE_PATH = path.join(DATA_DIR, 'protocol.log');
 const TRACE_MAX_BYTES = (() => {
@@ -2111,17 +2112,102 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
   }
 
+  async function readAccountProfile(instance, player, config, inventory) {
+    const protocol = protocolFor(instance);
+    const now = Math.floor((Date.now() + (instance.serverClockOffsetMs || 0)) / 1000);
+    const unlocked = name => {
+      const level = config?.tables?.ModuleOpenCfg?.data?.find(row => row.moduleId === name)?.playerLevel;
+      return Number.isSafeInteger(level) && player?.level >= level;
+    };
+    const guildId = exactAutomationId(player?.guildId);
+    const joined = Boolean(guildId && BigInt(guildId) % 1000n);
+    const arenaLevel = config?.tables?.BuildingUpgradeCfg?.data?.find(row => row.buildingType === '竞技场' && row.level === 1)?.playerLevel;
+    const read = async (name, enabled, body = {}) => {
+      if (!enabled || !protocol[name + 'Request'] || !protocol[name + 'Response']) return null;
+      try { return await instance.request(name + 'Request', body, name + 'Response', 3000); }
+      catch { return null; }
+    };
+    const integer = (value, min = 0) => Number.isSafeInteger(value) && value >= min ? value : null;
+    const world = unlocked('世界');
+    const readRanks = async () => {
+      const ranks = [];
+      const ownId = uidText(player?.playerId);
+      for (const type of [0, 1]) {
+        // 两个榜单共用回包类型，逐项读取才能按榜单归属展示。
+        const response = await read('SeasonRankPlayer', world, { type, page: 1 });
+        if (!response || !instance.connected) break;
+        const rank = integer(response.myRank?.rank, 1)
+          ?? integer(response.player?.find(row => ownId && uidText(row.playerId) === ownId)?.rank, 1);
+        ranks.push(rank);
+      }
+      return ranks;
+    };
+    const siliconOpen = !siliconOpeningReason(config, player, now);
+    const [guild, arena, league, counters, boss, seasonInfo, ranks, guildBoard, treasure, chipReward, chipMines, fleets] = await Promise.all([
+      read('GuildInfo', joined), read('ArenaInfo', player?.level >= arenaLevel), read('LeagueInfo', unlocked('跨服积分赛')),
+      read('CounterInfo', joined || world), read('WorldBossInfo', world), read('SeasonRankInfo', world), readRanks(),
+      read('SeasonRankGuild', world && joined), read('TreasureLootStats', unlocked('世界宝藏')),
+      read('ChipMineReward', siliconOpen), read('ChipMineList', siliconOpen), read('MyFleets', siliconOpen),
+    ]);
+    const reward = chipReward?.rewardInfo;
+    const claimed = integer(reward?.myRewardTimes), max = integer(reward?.maxRewardTimes, 1);
+    const resetSeconds = integer(reward?.rewardResetTime, now + 1);
+    const mineTiers = [...new Set((fleets?.fleets ?? []).filter(fleet => fleet.state === 5 && fleet.chipWar?.rewardTs > 0)
+      .map(fleet => chipMines?.chipMines?.find(mine => mine.gridId === fleet.curGridIdx)?.color)
+      .map(color => config?.tables?.ChipMineCfg?.data?.find(row => row.qualityIndex === color)?.name).filter(Boolean))];
+    const treasureLimit = integer(config?.tables?.TreasureLootParamCfg?.data?.find(row => row.paramName === '每日宝藏奖励次数')?.paramValue, 1);
+    const treasureUsed = integer(treasure?.todayRewardTimes);
+    const normalizedCounters = rewardData(counters);
+    const guildAid = normalizedCounters?.counters?.filter(row => row.type === 'DAILY_GUILD_AID');
+    const itemRows = Array.isArray(inventory) ? inventory : null;
+    const recruitRows = itemRows?.filter(row => row.itemId === '联盟募兵令');
+    let worldBoss = null;
+    if (boss?.info?.bossId > 0) {
+      try { worldBoss = worldBossDailyCount(normalizedCounters?.counters, now) > 0 ? '已打' : '未打'; } catch { /* 计数尚未同步。 */ }
+    } else if (boss) worldBoss = '未开放';
+    return {
+      guildName: joined ? (exactAutomationId(guild?.guild?.guildId) === guildId ? guild.guild.name : null)
+        : player?.guildId != null ? '未加入联盟' : null,
+      arenaRank: integer(arena?.myself?.rankNo, 1),
+      leagueRank: integer(league?.mine?.rank, 1),
+      leagueScore: integer(toNumber(league?.mine?.score ?? NaN)),
+      leagueDan: integer(league?.dan, 1),
+      worldBoss,
+      guildAid: joined && guildAid?.length === 0 ? 0 : joined && guildAid?.length === 1 ? integer(guildAid[0].num) : null,
+      knockout: instance.tournament ? {
+        stageId: integer(instance.tournament.stageId, 1),
+        qualified: instance.tournament.qualified === true,
+        nextMatchTimeId: integer(instance.tournament.nextMatchTimeId, 1),
+      } : null,
+      recruitTokens: recruitRows?.length === 1 ? integer(recruitRows[0].num)
+        : recruitRows?.length === 0 ? 0 : null,
+      season: seasonNumber(player),
+      seasonEndAt: seasonInfo?.endTime > 0 ? Date.now() + (seasonInfo.endTime - now) * 1000 : null,
+      meritRank: ranks[0] ?? null,
+      techRank: ranks[1] ?? null,
+      guildRank: integer(guildBoard?.guild?.find(row => exactAutomationId(row.guildId) === guildId)?.rank, 1),
+      treasure: treasureLimit !== null && treasureUsed !== null
+        ? { remaining: Math.max(0, treasureLimit - treasureUsed), limit: treasureLimit } : null,
+      silicon: resetSeconds !== null && claimed !== null && max !== null
+        ? { tier: mineTiers.join('、'), claimed, max, resetAt: Date.now() + (resetSeconds - now) * 1000 } : null,
+    };
+  }
+
   async function overview(session, account, cardClient = null) {
     const instance = cardClient ?? await ensureConnected(session, account);
+    const player = session.player;
+    const config = loadConfigSafe();
     const [{ ok, failed }] = await Promise.all([
       collectState(instance, protocolFor(instance), { queries: cardClient ? accountCardQueries : overviewQueries, signals: [], timeout: 8000 }),
       refreshPlayerPower(session, instance),
     ]);
+    const profile = cardClient
+      ? await readAccountProfile(instance, player, config, normalize(ok.AllItemRequest)?.items).catch(() => null)
+      : null;
     const sections = { AllResourceRequest: '资源', AllItemRequest: '仓库', AllHeroRequest: '英雄', MainTaskInfoRequest: '主线任务',
       DailyTaskInfoRequest: '每日任务', AchievementInfoRequest: '成就', EmailBoxRequest: '邮件', AfkInfoRequest: '挂机收益',
       OnWaterRequest: '海面建筑', MyResFieldsRequest: '资源田', MonthCardRequest: '月卡' };
     for (const [name, error] of Object.entries(failed)) emit(session, 'warn', `总览：未能读取${sections[name] ?? '游戏数据'}：${error}`, { diagnostic: name });
-    const config = loadConfigSafe();
     const view = summarize({ ok }, { config });
     const daily = view.daily;
     const inventory=normalize(ok.AllItemRequest)?.items;
@@ -2134,10 +2220,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const card = {
       player: describeRole(session.player),
       afk: view.afk,
+      profile: profile ?? (uidText(session.lastCard?.player?.id) === uidText(player?.playerId) ? session.lastCard.profile : null),
       readAt: Date.now(),
       resources: [...view.resources.map((entry) => ({ ...entry, sources: config?.materialSources(entry.res), icon: resourceIcon(entry.res) })), ...worldResources],
     };
-    if (instance === session.client && instance.connected) session.lastCard = card;
+    if (instance === session.client && instance.connected && player === session.player) session.lastCard = card;
     if (cardClient) return session.lastCard ?? null;
     return {
       ...card,
@@ -2230,6 +2317,17 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const now = Date.now() / 1000;
     const result = {
       serverNow:survey.serverNow,
+      gathering: {
+        fishing: survey.fishingLevel?.level ?? null,
+        diving: survey.divingLevel?.level ?? null,
+        salvage: survey.salvageLevel?.level ?? null,
+        capacity: survey.rawMaterialCap,
+        stock: gatheredMaterialIds.map(id => ({
+          id,
+          name: displayMaterial(config, id),
+          amount: survey.stockKnown ? survey.have(id) : null,
+        })),
+      },
       accelerators: survey.stockKnown ? survey.have(SPEED_UP_ITEM) : null,
       population: `${survey.population}/${survey.maxPopulation}`,
       farms: survey.buildings.filter(b => b.type === '农田').map(b => {

@@ -248,13 +248,32 @@ export function templates() {
             </div>
           </details>
           <p className="dim" data-account-field="channel" />
+          <p className="dim" data-account-field="maskedAccount" hidden />
         </CardHeader>
         <CardContent className="px-4">
           <dl className="account-card-data">
             <div><dt>角色</dt><dd data-account-field="role" /></div>
             <div><dt>等级</dt><dd data-account-field="level" /></div>
             <div><dt>战力</dt><dd data-account-field="power" /></div>
+            <div><dt>钻石</dt><dd data-account-field="diamonds" /></div>
+            <div><dt>金币</dt><dd data-account-field="gold" /></div>
+            <div><dt>联盟</dt><dd data-account-field="guild" /></div>
+            <div><dt>竞技场排名</dt><dd data-account-field="arenaRank" /></div>
+            <div><dt>积分赛排名</dt><dd data-account-field="leagueRank" /></div>
+            <div><dt>积分赛积分</dt><dd data-account-field="leagueScore" /></div>
+            <div><dt>段位</dt><dd data-account-field="leagueDan" /></div>
+            <div><dt>搁浅游轮</dt><dd data-account-field="treasure" /></div>
+            <div><dt>淘汰赛</dt><dd data-account-field="churnRemaining" /></div>
+            <div><dt>世界 Boss</dt><dd data-account-field="worldBoss" /></div>
+            <div><dt>联盟互助</dt><dd data-account-field="guildAid" /></div>
+            <div><dt>联盟募兵令</dt><dd data-account-field="guildRecruit" /></div>
+            <div><dt>当前赛季</dt><dd data-account-field="season" /></div>
+            <div><dt>赛季剩余</dt><dd data-account-field="seasonRemaining" /></div>
+            <div><dt>功勋排名</dt><dd data-account-field="meritRank" /></div>
+            <div><dt>科技排名</dt><dd data-account-field="techRank" /></div>
+            <div><dt>联盟排名</dt><dd data-account-field="guildRank" /></div>
             <div><dt>区服</dt><dd data-account-field="world" /></div>
+            <div className="basis-full"><dt>硅矿</dt><dd data-account-field="silicon" /></div>
             <div className="basis-full"><dt>闯关挂机收益</dt><dd data-account-field="afk" /></div>
           </dl>
           <div className="account-resources">

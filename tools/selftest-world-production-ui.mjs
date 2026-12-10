@@ -97,6 +97,7 @@ function fixture() {
     },
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
   };
+  env.node('tab-resource').classList.add('hidden');
   newStateFunction('env', `
     const $ = env.node, el = env.element, clear = env.clear, table = env.table;
     const document = env.document, Date = class extends globalThis.Date { static now() { return env.now; } };
@@ -112,7 +113,7 @@ function fixture() {
       card.append(header, body);
       return card;
     }, iconEl = () => el('img');
-    const renderInventory = () => {}, fmt = value => String(value);
+    const renderInventory = () => {}, fmt = value => String(value), when = value => String(value);
     const reportError = error => { env.error = error; };
     const productionAccountReady = () => true;
     const refreshProductionPlan = () => { env.planStarted = true; };
@@ -168,6 +169,33 @@ function test(name, work) {
   passed++;
   console.log('通过：' + name);
 }
+
+test('资源页只显示采集仓位与当前账号最新的采集日志，切号时清理旧仓位', () => {
+  const env = fixture();
+  env.node('tab-resource').className = '';
+  const event = (account, category, message) => {
+    const row = element();
+    row.logEntry = { account, category, message, t: env.now };
+    return row;
+  };
+  env.node('log').append(event('account-a', 'gather', '最新采集'), event('account-b', 'gather', '其他账号'),
+    event('account-a', 'production', '其他分类'), event('account-a', 'gather', '较早采集'));
+  env.render(worldData(env, {
+    stock: [{ name: '加速器', num: 80 }],
+    gathering: { fishing: 11, diving: 10, salvage: 9, capacity: 100,
+      stock: [{ id: '鱼', amount: 100 }, { id: '金属', name: '废金属', amount: 0 }, { id: '玻璃', amount: null }] },
+  }));
+  assert.match(env.node('resource-page-gathering').textContent, /钓鱼 Lv\.11/);
+  const stock = env.node('resource-page-stock').textContent;
+  assert.match(stock, /鱼 · 满仓.*100 \/ 100.*废金属.*0 \/ 100.*玻璃.*库存未同步/);
+  assert.doesNotMatch(stock, /加速器/);
+  const log = env.node('resource-page-logs').textContent;
+  assert.match(log, /最新采集.*较早采集/);
+  assert.doesNotMatch(log, /其他账号|其他分类/);
+  env.refreshUnavailable('account');
+  assert.equal(env.node('resource-page-stock').textContent, '');
+  assert.match(env.node('resource-page-logs').textContent, /其他账号/);
+});
 
 test('海面依次展示工厂、农田、空位，活动工坊并入工厂表格', () => {
   const env = fixture();

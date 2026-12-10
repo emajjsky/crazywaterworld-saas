@@ -1110,3 +1110,15 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .resource-page-section h2 { margin:0; font-size:1rem; font-weight:650 }
 .resource-page-section > header button { min-height:36px; padding:6px 12px; border:1px solid var(--border); border-radius:8px; background:var(--background); color:var(--foreground) }
 .resource-page-section .sea-records { margin-block:8px 0 }
+.resource-page-logs { max-height:520px; overflow:auto }
+.resource-stock-row { display:grid; grid-template-columns:8em minmax(2em,1fr) auto; align-items:center; gap:8px; min-height:30px; font-size:.875rem }
+.resource-stock-row progress { width:100%; height:10px; accent-color:var(--primary) }
+.resource-stock-full progress { accent-color:var(--destructive) }
+.resource-stock-row progress[hidden] { display:block; visibility:hidden }
+.resource-stock-row span:last-child { font-variant-numeric:tabular-nums }
+.resource-log-list { margin:0; padding:0; list-style:none }
+.resource-log-entry { padding:9px 0; border-top:1px solid var(--border) }
+.resource-log-entry:first-child { border-top:0 }
+.resource-log-entry p { margin:4px 0 0; overflow-wrap:anywhere }
+.resource-log-meta { display:flex; align-items:center; gap:8px; font-size:.75rem }
+.resource-log-failed { color:var(--destructive) }

@@ -89,6 +89,7 @@ ${chrome()}
     <div class="resource-page-grid">
       <section class="resource-page-section"><header><h2>采集进度</h2><button type="button" id="resource-page-refresh">刷新资源</button></header><p id="resource-page-status" class="dim" role="status">连接账号后读取采集状态</p><div id="resource-page-gathering" /></section>
       <section class="resource-page-section"><header><h2>资源仓位</h2></header><p id="resource-page-capacity" class="dim" /><div id="resource-page-stock" /></section>
+      <section class="resource-page-section"><header><h2>近期采集日志</h2></header><div id="resource-page-logs" class="resource-page-logs"><p class="dim">当前账号暂无采集记录</p></div></section>
     </div>
   </section>
 
@@ -663,6 +664,7 @@ function appendLog(entry) {
     logEl.lastChild.remove();
   }
   updateLogSummary();
+  if (entry.account === current && entry.category === 'gather') renderResourceLogs();
   if (atTop) logEl.scrollTop = 0;
   else if (anchor) {
     const visibleAnchor = anchor === previous ? row : anchor;
@@ -681,6 +683,7 @@ function clearLogBefore(data) {
     }
   }
   updateLogSummary();
+  renderResourceLogs();
 }
 $('log-clear').onclick = async () => {
   if ($('log-clear').disabled) return;
@@ -2205,8 +2208,8 @@ function renderOrderProgress(progress) {
 function renderWorld(data) {
   stateActions.setGameData(current, 'world', data);
   lastWorldData = data;
-  renderResourcePage(data);
   orderClockOffset=Number.isFinite(data.serverNow)?data.serverNow*1000-Date.now():0;
+  renderResourcePage(data);
   $('world-view').textContent = '';
   const recipes = new Map((data.recipes || []).map(recipe => [recipe.productId, recipe]));
   const fbox = $('world-factories');
@@ -2287,38 +2290,71 @@ function renderWorld(data) {
 
 function renderResourcePage(data) {
   const status = $('resource-page-status');
+  const gathering = clear($('resource-page-gathering'));
+  const stock = clear($('resource-page-stock'));
+  const capacityLabel = $('resource-page-capacity');
   if (!data) {
-    status.textContent = current ? '正在读取资源状态' : '请先选择账号';
+    status.textContent = !current ? '请先选择账号' : snapshot.paused ? '账号已暂停'
+      : disconnected.has(current) ? '账号已断开连接' : '正在读取采集状态';
+    capacityLabel.textContent = '';
+    renderResourceLogs();
     return;
   }
   status.textContent = '最近读取 ' + when(data.serverNow * 1000);
-  const gathering = clear($('resource-page-gathering'));
-  const harvests = (data.farms ?? []).map(plot => [
-    plot.displayName || plot.plot,
-    plot.productName || plot.productId || '未种植',
-    plot.state === 'growing' && plot.ripeTime > 0
-      ? worldProductionTimer(plot.ripeTime, '已成熟', '生长中 · 剩余 ')
-      : plot.status || '等待采集',
-  ]);
-  if (harvests.length) gathering.append(table(['农田', '作物', '进度'], harvests, 'sea-records'));
-  const fields = data.resFields?.rows ?? [];
-  if (fields.length) gathering.append(table(['采集资源', '位置', '等级与时产'], fields.map(field => [
-    field.product || field.name,
-    field.cityName + ' · 地块 ' + field.grid,
-    (field.level ? 'Lv.' + field.level + ' · ' : '') + (field.perHour == null ? '时产待同步' : fmt(field.perHour) + ' / 小时'),
-  ]), 'sea-records'));
-  if (!harvests.length && !fields.length) gathering.append(el('p', 'dim', '当前没有正在进行的采集任务。'));
-  const capacity = [];
-  if (Number.isSafeInteger(data.rawMaterialCap) && data.rawMaterialCap > 0) capacity.push('原料单项上限 ' + fmt(data.rawMaterialCap));
-  if (data.resFields) capacity.push('资源田 ' + (data.resFields.fields?.length ?? 0) + ' / ' + (data.resFields.maxNum ?? '未同步') + ' 块');
-  $('resource-page-capacity').textContent = capacity.join(' · ') || '仓位容量尚未同步';
-  const stock = clear($('resource-page-stock'));
-  if (data.stock?.length) stock.append(table(['资源', '库存', '仓位'], data.stock.map(row => [row.name || row.id, fmt(row.num), Number.isSafeInteger(row.cap) && row.cap > 0 ? fmt(row.num) + ' / ' + fmt(row.cap) : '容量待同步']), 'sea-records'));
-  if (!data.stock?.length) stock.append(el('p', 'dim', '当前没有已同步的加工品库存。'));
+  const progress = data.gathering;
+  if (progress) {
+    const levels = [['钓鱼', progress.fishing], ['潜水', progress.diving], ['拾荒', progress.salvage]];
+    gathering.append(table(['采集方式', '当前等级'], levels.map(([name, level]) => [
+      name, level > 0 ? 'Lv.' + level : '未同步',
+    ]), 'sea-records'));
+  }
+  const cap = progress?.capacity;
+  const hasCapacity = Number.isSafeInteger(cap) && cap > 0;
+  capacityLabel.textContent = hasCapacity ? '每种资源最多存放 ' + fmt(cap) : '仓位容量尚未同步';
+  for (const row of progress?.stock ?? []) {
+    const name = row.name && row.name !== '未知材料' ? row.name : row.id;
+    const hasAmount = Number.isSafeInteger(row.amount) && row.amount >= 0;
+    const bar = el('progress');
+    bar.setAttribute('aria-label', name + '仓位');
+    bar.hidden = !hasCapacity || !hasAmount;
+    if (!bar.hidden) { bar.max = cap; bar.value = Math.min(row.amount, cap); }
+    const line = el('div', 'resource-stock-row');
+    const full = hasCapacity && hasAmount && row.amount >= cap;
+    line.append(el('span', null, name + (full ? ' · 满仓' : '')), bar,
+      el('span', 'dim', (hasAmount ? fmt(row.amount) : '库存未同步') + (hasCapacity ? ' / ' + fmt(cap) : '')));
+    if (full) line.classList.add('resource-stock-full');
+    stock.append(line);
+  }
+  renderResourceLogs();
+}
+
+function renderResourceLogs() {
+  const target = $('resource-page-logs');
+  if ($('tab-resource').classList.contains('hidden')) return;
+  const rows = [...$('log').children].map(row => row.logEntry).filter(entry => entry && current && entry.account === current
+    && entry.category === 'gather').slice(0, 12);
+  clear(target);
+  if (!rows.length) {
+    target.append(el('p', 'dim', '当前账号暂无采集记录'));
+    return;
+  }
+  const list = el('ol', 'resource-log-list');
+  for (const entry of rows) {
+    const item = el('li', 'resource-log-entry');
+    const meta = el('div', 'resource-log-meta');
+    const level = entry.level === 'error' || entry.result === 'failed' ? '失败'
+      : entry.level === 'warn' ? '警告' : entry.result === 'confirmed' ? '成功' : '';
+    meta.append(el('time', 'dim', when(entry.t)));
+    if (level) meta.append(el('span', entry.level === 'error' ? 'resource-log-failed' : 'dim', level));
+    item.append(meta, el('p', null, entry.message || '采集记录'));
+    if (entry.detail) item.append(el('p', 'dim', entry.detail));
+    list.append(item);
+  }
+  target.append(list);
 }
 
 let worldVersion = 0, worldRead = null, displayedWorldAccount;
-document.getElementById('resource-page-refresh').onclick = () => refreshManualWorld(true);
+$('resource-page-refresh').onclick = () => refreshManualWorld(true);
 let displayedWorldProductionRevision = null, nextWorldRefresh = 0;
 const recentWorldUpdates = new Map();
 function refreshChangedManualWorld() {
@@ -2364,6 +2400,7 @@ function refreshManualWorld(force = false) {
     lastWorldData = null;
     recentWorldUpdates.clear();
     resetInventory();
+    renderResourcePage(null);
     worldVersion++;
     worldRead = null;
     for (const id of ['world-factories', 'world-orders', 'world-stock', 'resident-order-progress']) clear($(id));
@@ -2397,6 +2434,7 @@ function refreshManualWorld(force = false) {
         if (!isCurrent()) break;
         if (read.again) continue;
         $('inventory-status').textContent = '库存读取失败，请重试';
+        $('resource-page-status').textContent = '采集资源读取失败，请重试';
         $('world-view').textContent = '海面数据读取失败，请重新打开「建筑一览」重试。';
         reportError(error);
         break;
@@ -2653,6 +2691,11 @@ function renderAccountCard(card, account) {
   const status = selected ? snapshot : account.status ?? {};
   const { card: profile, overview } = consoleStore.getState().gameByAccount[account.id] ?? {};
   const view = profile && (!overview || profile.readAt >= overview.readAt) ? profile : overview;
+  const stats = profile?.profile ?? overview?.profile;
+  const amount = id => view?.resources?.find(entry => Number(entry.res) === id)?.amount;
+  const metric = value => value == null ? '未同步' : fmt(value);
+  const ranking = rank => rank == null ? '未同步' : '第 ' + rank + ' 名';
+  const maskedAccount = account.masked?.openId;
   const seen = { ...account.lastSeen, ...view?.player };
   const updated = when(view?.readAt || seen.at);
   const world = account.hasSiblingRoles && account.loginWorldName && seen.worldName && seen.worldName !== account.loginWorldName
@@ -2660,17 +2703,41 @@ function renderAccountCard(card, account) {
   const fields = {
     title: account.label || seen.nickname || account.title,
     channel: accountChannel(account.source),
+    maskedAccount: maskedAccount ? '游戏账号 ' + maskedAccount : '',
     status: connectingAccounts.has(account.id) ? '连接中…' : connectionStatus(status),
     role: seen.nickname || '待连接读取',
     world: world || '待连接读取',
     level: seen.level == null ? '—' : String(seen.level),
     power: seen.power == null ? '—' : fmt(seen.power),
     afk: formatAccountAfk(view?.afk) || (view ? '暂无数据' : '待连接读取'),
+    gold: metric(amount(3)),
+    diamonds: metric(amount(4)),
+    guild: stats?.guildName || '未同步',
+    arenaRank: metric(stats?.arenaRank),
+    leagueRank: metric(stats?.leagueRank),
+    leagueScore: metric(stats?.leagueScore),
+    leagueDan: metric(stats?.leagueDan),
+    worldBoss: stats?.worldBoss ?? '未同步',
+    treasure: stats?.treasure ? '剩余 ' + stats.treasure.remaining + ' / ' + stats.treasure.limit : '未同步',
+    guildAid: metric(stats?.guildAid),
+    guildRecruit: metric(stats?.recruitTokens),
+    churnRemaining: stats?.knockout?.stageId == null ? '未同步'
+      : stats.knockout.stageId < 2 || stats.knockout.stageId >= 8 ? '当前未进行'
+        : (stats.knockout.qualified ? '已晋级' : '未晋级') + ' · 第 ' + stats.knockout.stageId + ' 阶段',
+    season: stats?.season == null ? '未同步' : '第 ' + stats.season + ' 赛季',
+    seasonRemaining: formatAccountRemaining(stats?.seasonEndAt),
+    meritRank: ranking(stats?.meritRank),
+    techRank: ranking(stats?.techRank),
+    guildRank: ranking(stats?.guildRank),
+    silicon: stats?.silicon ? [stats.silicon.tier, '本轮 ' + stats.silicon.claimed + ' / ' + stats.silicon.max,
+      formatAccountRemaining(stats.silicon.resetAt, '余 ')].filter(Boolean).join(' · ') : '未同步',
     seen: updated ? (view && !status.connected ? '上次读取 ' : '更新于 ') + updated : '连接后更新角色资料',
   };
   for (const [name, value] of Object.entries(fields)) {
     const field = card.querySelector('[data-account-field="' + name + '"]');
+    if (!field) continue;
     if (field.textContent !== value) field.textContent = value;
+    if (name === 'maskedAccount') field.hidden = !value;
   }
   const quota = account.platformQuota;
   const quotaBadge = card.querySelector('[data-account-field="quota"]');
@@ -2736,6 +2803,16 @@ function renderAccountCard(card, account) {
   exclusive.hidden = !account.hasSiblingRoles;
   exclusive.disabled = loop.disabled;
   renderAccountResources(card, view, status);
+}
+
+function formatAccountRemaining(endAt, prefix = '') {
+  if (!Number.isFinite(endAt)) return '未同步';
+  const minutes = Math.ceil((endAt - Date.now()) / 60000);
+  if (minutes <= 0) return '已结束';
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes % 1440 / 60);
+  return prefix + (days ? days + ' 天' + (hours ? ' ' + hours + ' 小时' : '')
+    : hours ? hours + ' 小时' : minutes + ' 分钟');
 }
 
 function renderAccounts() {
@@ -3248,7 +3325,7 @@ function activateConsolePage(button, resource = selectedResource) {
       }
       refreshManualWorld();
     }
-    if (isResource && resource === 'resource') refreshManualWorld();
+    if (isResource && resource === 'resource') { renderResourceLogs(); refreshManualWorld(); }
     if (target === 'lineups') { void refreshSavedLineups(); syncGameLineupPage(true); }
     if (button.dataset.tab === 'account') {
       renderAccounts();

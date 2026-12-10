@@ -11,7 +11,7 @@ const now=c=>Math.floor((Date.now()+(c.serverClockOffsetMs||0))/1000);
 const day=t=>Math.floor((t+28800)/86400);
 const integer=n=>Number.isSafeInteger(n)&&n>=0;
 const read=(c,n)=>c.request(n+'Request',{},n+'Response').then(rewardData);
-function dailyCount(counters,time){
+export function worldBossDailyCount(counters,time){
  if(!Array.isArray(counters))throw Error('世界Boss每日计数未同步');
  const matches=counters.filter(r=>r.type==='DAILY_WORLD_BOSS_TIMES');
  if(matches.length>1)throw Error('世界Boss每日计数重复');
@@ -25,7 +25,7 @@ export async function readWorldBoss(client,config,player,settings,ledger,{cityRe
  const required=config?.tables?.ModuleOpenCfg?.data?.find(r=>r.moduleId==='世界')?.playerLevel;
  if(!required||!(player?.level>=required))return {...snapshot,reason:'尚未确认世界玩法开放'};
  const [boss,counters,own,water,bag]=await Promise.all(['WorldBossInfo','CounterInfo','MyFleets','OnWater','AllItem'].map(n=>read(client,n)));
- snapshot.boss=boss.info;snapshot.count=dailyCount(counters.counters,snapshot.checkedAt);
+ snapshot.boss=boss.info;snapshot.count=worldBossDailyCount(counters.counters,snapshot.checkedAt);
  if(!boss.info||!integer(boss.info.bossId)||boss.info.bossId<1||!integer(boss.info.gridIdx)||boss.info.gridIdx<1)snapshot.reason='当前没有开放的世界Boss';
  if(![own.fleets,water.building,bag.items].every(Array.isArray))throw Error('世界Boss派遣所需舰队、建筑或库存未同步');
  const fuel=bag.items.filter(r=>r.itemId==='汽油');
@@ -87,7 +87,7 @@ export async function runWorldBoss(client,config,player,{getSettings,ledger,enab
    for(const child of Object.values(dispatchKeys))ledger.updateKeyDetails(child,{...ledger.keyRecords()[child].details,dispatchAccepted:true});
    const [counter,own]=await Promise.all([read(client,'CounterInfo'),read(client,'MyFleets')]);
    const checkedAt=now(client);
-   if(day(checkedAt)===day(fresh.checkedAt))fresh.count=dailyCount(counter.counters,checkedAt);
+   if(day(checkedAt)===day(fresh.checkedAt))fresh.count=worldBossDailyCount(counter.counters,checkedAt);
    const confirmed=fresh.count>0||own.fleets?.some(fleet=>ids.includes(fleet.buildingId)&&([2,3].includes(fleet.state))&&(fleet.targetGridIdx===fresh.boss.gridIdx||fleet.curGridIdx===fresh.boss.gridIdx));
    if(!confirmed)throw Error('首战请求已发送，但每日计数或舰队目标尚未确认');
    ledger.confirm(ticket);reconcileBossFleets(ledger,own.fleets,exactAutomationId(player.worldId));report({label:label+' · '+ids.join('、'),ok:true,status:'confirmed',reason:'服务器已确认首战派遣；各队战果、返航和阵容恢复后续核对'});
