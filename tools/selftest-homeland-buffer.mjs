@@ -27,7 +27,7 @@ const finish = async f => {
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('通过：' + name); };
 try {
-  await test('73 版升级保留原合成开关，中转默认关闭且独立保存', async () => {
+  await test('旧版升级继续兼容历史合成与仓库设置字段', async () => {
     const f = setup(); delete f.settings.homeland.warehouseBuffer;
     const upgraded = importAutomationSettings({ format: SETTINGS_FORMAT, version: 73, settings: f.settings });
     assert.equal(upgraded.homeland.mergeOrders, true); assert.equal(upgraded.homeland.warehouseBuffer, false);
@@ -74,10 +74,18 @@ try {
     const bottle = setup(['体力瓶1', null], ['鱼1', '鱼1']);
     const tooMany = setup([null, null], Array(6).fill('鱼1'), order('鱼2', 3), 6);
     const incomplete = setup(['鱼4', null], ['鱼1'], order('鱼3'));
-    for (const f of [full, unknown, producer, bottle, tooMany, incomplete]) { await run(f); assert.equal(f.state.writes.length, 0); }
+    for (const f of [full, unknown, tooMany]) { await run(f); assert.equal(f.state.writes.length, 0); }
+    await run(incomplete);
+    assert.equal(incomplete.state.cells[0].piece, undefined);
+    assert(incomplete.state.warehouse.some(piece => piece.pieceCfgId === '鱼4'), '订单暂时无法完成时应将闲置最高级棋子暂存');
+    for (const f of [producer, bottle]) {
+      await run(f);
+      assert(f.state.cells[0].piece, '生产器和体力瓶必须保留在原格');
+      assert(!f.state.writes.some(row => row.name === 'DualCombinePutToWarehouseRequest' && row.body.cellId === 0));
+    }
   });
-  await test('所有父开关、发送前暂停和订单到期阻止存入，容量变化与陈旧棋子拒绝', async () => {
-    for (const key of ['enabled', 'submitOrders', 'mergeOrders', 'takeWarehouse', 'warehouseBuffer']) {
+  await test('整理行为不受历史子开关影响，总开关、暂停和订单到期仍能阻止动作', async () => {
+    for (const key of ['enabled']) {
       const f = setup(); f.settings.homeland[key] = false; await run(f); assert.equal(f.state.writes.length, 0, key);
       const g = setup(); const action = await buffer(g);
       g.state.beforeWrite = () => { g.settings.homeland[key] = false; };
@@ -88,6 +96,10 @@ try {
     assert.equal((await send(f, stale)).status, 'rejected');
     const g = setup(); const action = await buffer(g); g.state.warehouseCapacity = 1;
     assert.equal((await send(g, action)).status, 'rejected');
+    for (const key of ['mergeOrders', 'takeWarehouse', 'warehouseBuffer']) {
+      const f = setup(); f.settings.homeland[key] = false; await run(f);
+      assert(f.state.writes.length > 0, `历史设置 ${key} 不应关闭自动整理`);
+    }
     const expired = setup(); expired.state.orders[0].expireTs = Math.floor(Date.now() / 1000) + 10;
     expired.state.beforeWrite = () => { expired.client.serverClockOffsetMs = 20000; };
     assert.equal((await send(expired, await buffer(expired), true)).status, 'cancelled');

@@ -42,14 +42,14 @@ try {
   const draft = (await h.api('settings')).data.settings;
   draft.homeland.submitOrders = true;
   let mergePreview = ok(await h.api('settings/preview', { category: 'homeland', settings: draft }));
-  assert(!mergePreview.actions.some(row => /×2 →/.test(row.label)));
+  assert(mergePreview.actions.some(row => /×2 →/.test(row.label)), '挂机预览不受旧合成开关影响');
   draft.homeland.mergeOrders = true;
   mergePreview = ok(await h.api('settings/preview', { category: 'homeland', settings: draft }));
   assert(mergePreview.actions.some(row => /鱼 ×2 → 生鱼片/.test(row.label)));
   assert(mergePreview.notes.some(row => /备料最少 1 步/.test(row)));
   const writesBefore = a.state.writes.length;
   a.state.orders.push({ ...structuredClone(a.state.orders[0]), slot: 1, orderId: 13 });
-  const mergeActions = (await read()).actions.filter(row => row.kind === 'mergeOrders');
+  const mergeActions = (await read()).actions.filter(row => row.kind === 'mergeOrders' && row.orderSlot !== null);
   assert.equal(mergeActions.length, 2);
   assert.notEqual(mergeActions[0].id, mergeActions[1].id, '相同配方在不同订单有独立按钮身份');
   const merge = mergeActions.find(row => row.orderSlot === 1);
@@ -64,7 +64,7 @@ try {
   a.state.orders[0].reqs[0].pieceCfgId = '鱼4';
   const waiting = ok(await h.api('settings/preview', { category: 'homeland', settings: draft }));
   assert(waiting.notes.some(note => /现有棋子无法补齐订单/.test(note)));
-  console.log('通过：合成草稿开关与等待原因、预览只读、跨账号拒绝、合成并发防重及交单状态刷新');
+  console.log('通过：自动合成预览与等待原因、预览只读、跨账号拒绝、合成并发防重及交单状态刷新');
 
   a.state.cells = ['鱼4', '鱼1'].map((pieceCfgId, cellId) => ({ cellId, state: 2, piece: { uid: 600 + cellId, pieceCfgId } }));
   a.state.warehouse = [{ uid: 602, pieceCfgId: '鱼1' }];
@@ -83,5 +83,5 @@ try {
   assert.equal(transfers.filter(row => row.data.status === 'confirmed').length, 1);
   assert.equal(a.state.writes.length, beforeBuffer + 1);
   assert.equal((await read()).warehouse.used, 2);
-  console.log('通过：仓库中转草稿预览只读、开关保存、账号隔离与并发存入只执行一次');
+  console.log('通过：仓库中转预览只读、历史开关兼容、账号隔离与并发存入只执行一次');
 } finally { await h.close(); }

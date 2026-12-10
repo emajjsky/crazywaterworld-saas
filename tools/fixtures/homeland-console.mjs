@@ -35,7 +35,7 @@ const configPack = () => Object.entries(homelandTables).map(([name, data], i) =>
 export function createHomelandClient(protocol, id = 1, shared) {
   const state = shared ?? {
     home: { level: 2, floor: 1, techLevel: 0, task: [], hero: [], orna: [], feat: 0 },
-    coins: 200, spent: 100, stamina: 10, lastFree: 0, bought: 0,
+    coins: 200, spent: 100, stamina: 10, lastFree: 0, bought: 0, chests: 0,
     cells: [{ cellId: 0, state: 2, piece: { uid: 1, pieceCfgId: '鱼1' } }, { cellId: 1, state: 2 }, { cellId: 2, state: 1, piece: { uid: 3, pieceCfgId: '鱼2' } }],
     warehouse: [{ uid: 2, pieceCfgId: '鱼2' }],
     warehouseCapacity: 5,
@@ -59,7 +59,7 @@ export function createHomelandClient(protocol, id = 1, shared) {
       return { cellId: body.cellId, newPiece: output, produceCell: producer };
     }
     if (name === 'DualCombineBuyStaminaRequest') { assert.equal(body.isDailyFree, true); state.lastFree = Math.floor((Date.now() + client.serverClockOffsetMs) / 1000); state.stamina += 100; return { lastFreeStaminaTime: state.lastFree, buyStaminaTimes: 0 }; }
-    if (name === 'BuyShopProductRequest') { assert.deepEqual({ type: body.type, id: body.id, num: body.num }, { type: 15, id: 3, num: 1 }); state.bought++; return {}; }
+    if (name === 'BuyShopProductRequest') { assert.deepEqual({ type: body.type, id: body.id, num: body.num }, { type: 15, id: 3, num: 1 }); state.bought++; state.chests++; return {}; }
     if (name === 'HomelandTechUpRequest') { state.home.techLevel++; state.coins -= 50; state.spent += 50; return {}; }
     if (name === 'HomelandLevelUpRequest') { state.home.level++; return {}; }
     if (name === 'HomelandUnlockRequest') { state.home.floor = body.floor; return {}; }
@@ -68,6 +68,13 @@ export function createHomelandClient(protocol, id = 1, shared) {
       const index = state.warehouse.findIndex(row => row.uid === body.pieceUid); assert(index >= 0);
       const cell = state.cells.find(row => row.state === 2 && !row.piece); assert(cell);
       cell.piece = state.warehouse.splice(index, 1)[0]; return { pieceUid: body.pieceUid, cell };
+    }
+    if (name === 'DualCombineTakeFromChestRequest') {
+      assert(state.chests > 0);
+      const cell = state.cells.find(row => row.state === 2 && !row.piece); assert(cell);
+      state.chests--;
+      cell.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: '鱼1' };
+      return {};
     }
     if (name === 'DualCombinePutToWarehouseRequest') {
       const cell = state.cells.find(row => row.cellId === body.cellId);
@@ -110,10 +117,11 @@ export function createHomelandClient(protocol, id = 1, shared) {
   client.request = async (name, body, response, timeout, beforeSend) => {
     state.calls.push(name); round(name, body);
     if (['DualCombineBuyStaminaRequest', 'DualCombineProduceRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
+    if (name === 'DualCombineTakeFromChestRequest') return write(name, body, beforeSend);
     await state.beforeRead?.(name);
     let value;
     if (name === 'HomelandRequest') value = state.home;
-    else if (name === 'DualCombineInfoRequest') value = { cells: state.cells, warehouse: { pieces: state.warehouse, warehouseCap: state.warehouseCapacity, buyTimes: 0 }, orders: state.orders, lastFreeStaminaTime: state.lastFree, chestCount: state.bought, buyStaminaTimes: 0 };
+    else if (name === 'DualCombineInfoRequest') value = { cells: state.cells, warehouse: { pieces: state.warehouse, warehouseCap: state.warehouseCapacity, buyTimes: 0 }, orders: state.orders, lastFreeStaminaTime: state.lastFree, chestCount: state.chests, buyStaminaTimes: 0 };
     else if (name === 'CounterInfoRequest') value = { counters: [{ type: 'HOMELAND_COIN', num: state.spent }] };
     else if (name === 'AllHeroRequest') value = { heroes: [{ heroId: '测试英雄', star: 5 }] };
     else if (name === 'AllResourceRequest') value = { list: [1, 3, 4, 5, 6, 7, 8].map(res => ({ res, amount: res === 8 ? state.stamina : 1000 })) };

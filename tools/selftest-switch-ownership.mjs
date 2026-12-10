@@ -130,7 +130,7 @@ try {
     const details = ['building.collect', 'building.upgrade', 'factory.produce', 'factory.demandFirst',
       'farm.harvest', 'farm.autoPlant', 'farm.customPlant', 'gather.fishing', 'gather.keyOpen',
       'museum.enabled', 'museum.unlockCases', 'museum.upgrade', 'museum.revenue', 'museum.achievements', 'museum.display', 'radar.enabled', 'radar.repairIdle',
-      'homeland.freeStamina', 'homeland.freeBox', 'homeland.submitOrders', 'homeland.takeWarehouse', 'homeland.unlockFloors', 'homeland.clean', 'homeland.tech', 'homeland.upgrade',
+      'homeland.freeStamina', 'homeland.freeBox', 'homeland.submitOrders', 'homeland.unlockFloors', 'homeland.clean', 'homeland.tech', 'homeland.upgrade',
       'heroes.level', 'heroes.star', 'heroes.skill', 'heroes.universal', 'resources.allowDiamonds',
       'alliance.autoHelp', 'silicon.fleets.0.enabled', 'silicon.fleets.1.huntEnabled'];
     const idleFields = new Set(idleAutomationControls.flatMap(control => control.fields));
@@ -138,6 +138,8 @@ try {
       assert(!idleFields.has(key), key + ' 不属于挂机主控');
       assert.equal(configFields.find(field => field.key === key)?.kind, 'switch', key + ' 仍能在配置中编辑');
     }
+    for (const key of ['homeland.mergeOrders', 'homeland.takeWarehouse', 'homeland.warehouseBuffer'])
+      assert.equal(configFields.some(field => field.key === key), false, key + ' 不提供独立配置开关');
     for (const key of ['building.maxUpgrades', 'factory.keepStock', 'farm.crops', 'gather.targetLevel',
       'treasure.fleetIds', 'resources.diamondDailyLimit', 'heroes.heroIds']) {
       assert(configKeys.has(key), key + ' 参数应保留'); assert(!idleFields.has(key));

@@ -112,13 +112,16 @@ try {
     f.state.reject = null; f.state.drop = 'after:HomelandTechUpRequest';
     assert.equal((await execute(f, 'tech')).status, 'confirmed');
   });
-  await test('自动化受总开关、细项和目标约束，免费任务完成后停止当日读取', async () => {
+  await test('自动化受家园总开关和细项约束，领取后的奖励宝箱会自动进入棋盘', async () => {
     const f = h.fixture(); assert.deepEqual(await runHomeland(f.client, h.config, f.options), []);
     Object.assign(f.settings.homeland, { enabled: true, freeStamina: true, freeBox: true });
     await runHomeland(f.client, h.config, f.options);
-    assert.equal(f.state.writes.length, 2); const calls = f.state.calls.length;
+    assert.equal(f.state.writes.length, 3); assert.equal(f.state.chests, 0);
+    assert(f.state.cells.some(cell => cell.piece?.uid === f.state.nextUid));
+    assert(f.state.writes.some(row => row.name === 'DualCombineTakeFromChestRequest'));
+    const calls = f.state.calls.length;
     f.client.serverClockOffsetMs += 600000;
-    await runHomeland(f.client, h.config, f.options); assert.equal(f.state.calls.length, calls);
+    await runHomeland(f.client, h.config, f.options); assert(f.state.calls.length > calls, '挂机应定期重新检查棋盘与奖励区');
     Object.assign(f.settings.homeland, { tech: true, targetTech: 1 });
     await runHomeland(f.client, h.config, f.options); assert.equal(f.state.home.techLevel, 1);
     assert.equal(f.state.writes.filter(row => row.name === 'HomelandTechUpRequest').length, 1);
@@ -158,9 +161,13 @@ try {
           try { return await work(); } finally { queued = false; }
         } });
       const result = gate === 'dry' ? await assert.rejects(running, /需要 --yes/) : await running;
-      assert.equal(f.state.writes.length, gate === null ? 1 : 0, String(gate));
+      if (['world', 'enabled', 'dry'].includes(gate)) {
+        assert.equal(f.state.writes.length, 0, String(gate));
+        assert.equal(f.state.calls.length, 0, String(gate));
+      }
+      if (gate === 'freeStamina') assert(!f.state.writes.some(row => row.name === 'DualCombineBuyStaminaRequest'));
       if (gate === null) assert(result.history[0].world.results.some(row => row.status === 'confirmed'));
-      if (gate !== null && gate !== 'beforeSend') assert.equal(f.state.calls.length, 0, String(gate));
+      if (gate === 'beforeSend') assert(!f.state.writes.some(row => row.name === 'DualCombineBuyStaminaRequest'));
       assert.equal(f.ledger.snapshot().uncertain, 0);
     }
   });

@@ -9,6 +9,7 @@ const COIN = '家园币', SHOP = 15;
 const requests = {
   freeStamina: ['DualCombineBuyStaminaRequest', 'DualCombineBuyStaminaResponse'],
   freeBox: ['BuyShopProductRequest'], submitOrders: ['DualCombineSubmitOrderRequest'],
+  takeChest: ['DualCombineTakeFromChestRequest'],
   produceMaterials: ['DualCombineProduceRequest', 'DualCombineProduceResponse'],
   takeWarehouse: ['DualCombineTakeFromWarehouseRequest', 'DualCombineTakeFromWarehouseResponse'],
   mergeOrders: ['DualCombineMoveRequest', 'DualCombineMoveResponse'],
@@ -108,6 +109,7 @@ async function snapshot(client, config, options) {
   return { level, floor, techLevel, task, feat, board, cells: mergeCells, warehouse, warehouseCapacity, orders, products, spent, heroes,
     coins: coins.length ? count(coins[0].num, '家园币') : 0, stamina,
     freeStaminaTime: count(workshop.lastFreeStaminaTime ?? 0, '免费体力时间'),
+    chestCount: count(workshop.chestCount ?? 0, '工坊奖励宝箱数量'),
     emptyCells: cells.filter(cell => cell.state === 2 && !cell.piece).length,
     placed: list(home.orna ?? [], '家具').length, day: dayOf(clock(client)), now: clock(client),
   };
@@ -121,6 +123,8 @@ function businessConfirmed(expected, state) {
     case 'unlockFloors': return state.floor >= expected.target;
     case 'freeStamina': return state.freeStaminaTime > 0 && dayOf(state.freeStaminaTime) === expected.day;
     case 'freeBox': return state.day === expected.day && state.products.some(row => row.id === expected.target && row.buyTimes >= expected.bought + 1);
+    case 'takeChest': return state.chestCount === expected.chestCountBefore - 1
+      && digest(state.cells) !== expected.cellsBefore;
     case 'takeWarehouse': return !state.warehouse.some(row => row.uid === expected.target) && state.board.some(row => row.uid === expected.target);
     case 'warehouseBuffer': {
       const source = state.cells.find(cell => cell.cellId === expected.cellId);
@@ -184,7 +188,7 @@ function plan(config, state, options) {
       if (used + coinCost > pref.dailyCoinLimit) reason ||= '今日家园币预算不足';
     }
     if (kind === 'produceMaterials' && state.stamina - evidence.staminaCost < pref.keepStamina) reason ||= '工坊体力不足，已达到保留值';
-    if (requests[kind].some(name => !options.protocol?.[name] && !options.clientProtocol?.[name])) reason ||= '当前协议缺少此操作';
+    if (requests[kind].filter(Boolean).some(name => !options.protocol?.[name] && !options.clientProtocol?.[name])) reason ||= '当前协议缺少此操作';
     if (kind === 'warehouseBuffer' && [...requests.takeWarehouse, ...requests.mergeOrders].some(name => !options.protocol?.[name] && !options.clientProtocol?.[name]))
       reason ||= '当前协议缺少后续取料或合成操作';
     const id = `${kind}:${target}` + (['takeWarehouse', 'mergeOrders', 'warehouseBuffer'].includes(kind) ? `:${evidence.order}` : '');
@@ -220,6 +224,8 @@ function plan(config, state, options) {
     freeProducts.push({ bought, limit });
     if (bought < limit) add('freeBox', product.id, { type: SHOP, id: product.id, num: 1 }, '领取商店免费宝箱，进入工坊奖励区', 0, '', { day: state.day, bought });
   }
+  if (state.chestCount > 0) add('takeChest', digest([state.chestCount, state.cells]), {}, '将工坊奖励区宝箱取到棋盘', 0,
+    state.emptyCells ? '' : '棋盘没有空位，先整理棋盘后取出宝箱', { chestCountBefore: state.chestCount, cellsBefore: digest(state.cells) });
   const board = quantities(state.board), warehouse = quantities(state.warehouse);
   const orders = sortHomelandOrders(state.orders).map(order => {
     const requirements = new Map();
@@ -239,7 +245,7 @@ function plan(config, state, options) {
     }
     return { slot: order.slot, limited: order.orderType === 1, expiresAt, requirements: needs, ready: ready && !expired, synthesis: null };
   });
-  for (const recipe of planHomelandMerges(config, state, { takeWarehouse: pref.takeWarehouse, warehouseBuffer: pref.warehouseBuffer })) {
+  for (const recipe of planHomelandMerges(config, state, { takeWarehouse: true, warehouseBuffer: true })) {
     const order = orders.find(row => row.slot === recipe.slot), next = recipe.next;
     order.synthesis = { merges: recipe.merges, stores: recipe.stores, takes: recipe.takes, steps: recipe.steps,
       status: recipe.status, lowerBound: recipe.lowerBound, reason: recipe.reason };
@@ -261,6 +267,19 @@ function plan(config, state, options) {
       add('mergeOrders', digest([from.uid, to.uid, from.id, nextId]), { fromCellId: from.cellId, toCellId: to.cellId },
         `${pieceName(config, from.id)} ×2 → ${pieceName(config, nextId)}，用于订单 ${recipe.slot + 1}`, 0, '',
         { ...evidence, from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
+    }
+  }
+  const cleanup = planHomelandCleanup(config, state, orders);
+  if (cleanup) {
+    if (cleanup.kind === 'mergeOrders') {
+      const { from, to, nextId } = cleanup;
+      add('mergeOrders', digest([from.uid, to.uid, from.id, nextId]), { fromCellId: from.cellId, toCellId: to.cellId },
+        `${pieceName(config, from.id)} ×2 → ${pieceName(config, nextId)}，整理棋盘`, 0, '',
+        { from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
+    } else {
+      const { piece } = cleanup, target = digest([piece.uid, state.cells, state.warehouse]);
+      add('warehouseBuffer', target, { cellId: piece.cellId }, `暂存最高级物品 ${pieceName(config, piece.id)} 到仓库`, 0, '',
+        { pieceUid: piece.uid, pieceId: piece.id, cellId: piece.cellId, warehouseCapacity: state.warehouseCapacity });
     }
   }
   const productionOrders = orders.filter(order => (!order.expiresAt || order.expiresAt > state.now)
@@ -326,9 +345,64 @@ function plan(config, state, options) {
         producer: producers.some(row => row.cellId === cell.cellId) } : null })), empty: state.emptyCells,
       available: state.cells.filter(cell => cell.state === 2).length },
     freeBoxClaimed: freeProducts.length > 0 && freeProducts.every(row => row.limit > 0 && row.bought >= row.limit),
+    chestCount: state.chestCount,
     pending: pending.map(([, row]) => row.details?.label ?? '家园操作'),
     budget: { used, limit: pref.dailyCoinLimit, keep: pref.keepCoins }, checkedAt: new Date().toISOString(),
   };
+}
+
+function planHomelandCleanup(config, state, orders) {
+  const configs = table(config, 'DualCombinePieceCfg');
+  const byId = new Map(configs.map(row => [row.pieceId, row]));
+  const lowerById = new Map(configs.filter(row => row.nextId).map(row => [row.nextId, row.pieceId]));
+  const available = new Map(), protectedUids = new Set();
+  for (const cell of state.cells) if (cell.piece && [1, 2].includes(cell.state)) {
+    const rows = available.get(cell.piece.id) ?? [];
+    rows.push(cell.piece);
+    available.set(cell.piece.id, rows);
+  }
+  for (const piece of state.warehouse) {
+    const rows = available.get(piece.id) ?? [];
+    rows.push(piece);
+    available.set(piece.id, rows);
+  }
+  const demands = new Map();
+  for (const order of orders) {
+    if (order.expiresAt && order.expiresAt <= state.now) continue;
+    for (const requirement of order.requirements) demands.set(requirement.id, (demands.get(requirement.id) ?? 0) + requirement.num);
+  }
+  const descending = [...demands.keys()].sort((a, b) => (byId.get(b)?.level ?? 0) - (byId.get(a)?.level ?? 0));
+  for (const id of descending) {
+    const demand = demands.get(id) ?? 0, stock = available.get(id) ?? [];
+    const reserved = Math.min(demand, stock.length);
+    for (const piece of stock.slice(0, reserved)) protectedUids.add(piece.uid);
+    const missing = demand - reserved;
+    if (missing) {
+      const lower = lowerById.get(id);
+      if (lower) demands.set(lower, (demands.get(lower) ?? 0) + missing * 2);
+    }
+  }
+  const pairs = [];
+  for (const cell of state.cells) {
+    if (!cell.piece || cell.state !== 2) continue;
+    const recipe = byId.get(cell.piece.id);
+    if (!recipe?.nextId || !['普通', '产品'].includes(recipe.type) || protectedUids.has(cell.piece.uid)) continue;
+    const target = state.cells.find(other => other.piece && [1, 2].includes(other.state)
+      && other.cellId !== cell.cellId && other.piece.id === cell.piece.id && !protectedUids.has(other.piece.uid));
+    if (target) pairs.push({ kind: 'mergeOrders', from: cell.piece, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
+      level: recipe.level, unlock: target.state === 1 });
+  }
+  pairs.sort((a, b) => Number(b.unlock) - Number(a.unlock) || a.level - b.level || a.from.cellId - b.from.cellId);
+  if (pairs.length) return pairs[0];
+  if (state.warehouseCapacity && state.warehouse.length < state.warehouseCapacity) {
+    const highest = state.cells.filter(cell => cell.state === 2 && cell.piece && !protectedUids.has(cell.piece.uid))
+      .filter(cell => {
+        const piece = byId.get(cell.piece.id);
+        return piece && !piece.nextId && ['普通', '产品'].includes(piece.type);
+      }).sort((a, b) => (byId.get(b.piece.id).level ?? 0) - (byId.get(a.piece.id).level ?? 0))[0];
+    if (highest) return { kind: 'warehouseBuffer', piece: { ...highest.piece, cellId: highest.cellId } };
+  }
+  return null;
 }
 const publicView = view => ({ ...view, actions: view.actions.map(({ body, expected, key, ...action }) => action) });
 export async function readHomeland(client, config, options) {
@@ -355,14 +429,10 @@ export async function executeHomeland(client, config, options) {
   const action = view.actions.find(row => row.id === id);
   if (!action || action.token !== token || action.reason) return { status: 'rejected', message: action?.reason || '家园状态已变化，请刷新后重试' };
   const permitted = () => active()
-    && (action.kind !== 'warehouseBuffer' || settingsOf(options).warehouseBuffer && settingsOf(options).takeWarehouse)
     && (!options.automatic || homelandEnabled(options.getSettings())
-    && settingsOf(options)[action.kind] === true
+    && (['mergeOrders', 'takeWarehouse', 'warehouseBuffer', 'takeChest'].includes(action.kind) || settingsOf(options)[action.kind] === true)
+    && (action.kind !== 'takeChest' || settingsOf(options).freeBox === true)
     && (action.kind !== 'produceMaterials' || settingsOf(options).submitOrders === true)
-    && (action.kind !== 'takeWarehouse' || settingsOf(options).submitOrders === true)
-    && (action.kind !== 'mergeOrders' || settingsOf(options).submitOrders === true)
-    && (action.kind !== 'warehouseBuffer' || settingsOf(options).submitOrders === true)
-    && (!action.forMerge || settingsOf(options).mergeOrders === true)
     && (action.kind !== 'upgrade' || action.expected.target <= settingsOf(options).targetLevel)
     && (action.kind !== 'tech' || action.expected.target <= settingsOf(options).targetTech));
   const [request, response] = requests[action.kind];
@@ -385,7 +455,7 @@ export async function executeHomeland(client, config, options) {
         || (action.kind === 'produceMaterials' && final.stamina - action.expected.staminaCost < latest.keepStamina)
         || (action.coinCost && (final.coins - action.coinCost < latest.keepCoins
           || ledger.snapshot().counters.homelandCoins > latest.dailyCoinLimit))) throw Object.assign(Error('开关、预算、日期或连接已变化'), { notSent: true });
-      if (['submitOrders', 'mergeOrders', 'takeWarehouse', 'warehouseBuffer'].includes(action.kind)) {
+      if (['submitOrders', 'mergeOrders', 'takeWarehouse', 'warehouseBuffer'].includes(action.kind) && action.orderSlot !== null) {
         const order = final.orders.find(row => row.slot === action.orderSlot);
         if (!order || (count(order.expireTs ?? 0, '订单到期时间') > 0 && count(order.expireTs, '订单到期时间') <= clock(client))) throw Object.assign(Error('订单已到期'), { notSent: true });
       }
@@ -426,19 +496,11 @@ export async function executeHomeland(client, config, options) {
 const schedules = new WeakMap();
 export async function runHomeland(client, config, options) {
   const settings = options.getSettings(), pref = settingsOf(options), now = clock(client);
-  if (!homelandEnabled(settings) || !Object.keys(HOMELAND_ACTIONS).some(key => pref[key]) || !options.enabled()) return [];
+  if (!homelandEnabled(settings) || !options.enabled()) return [];
   const signature = digest([pref, dayOf(now)]), previous = schedules.get(client);
   if (previous?.signature === signature && previous.next > now) return [];
   const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message,
     taskKey: entry.taskKey ?? 'homeland.enabled' }); };
-  const dailyOnly = !['submitOrders', 'unlockFloors', 'clean', 'tech', 'upgrade'].some(key => pref[key]);
-  const completion = scopeOf(options.player) + 'daily:' + dayOf(now) + ':' + digest([pref.freeStamina, pref.freeBox]);
-  if (dailyOnly && options.ledger.hasDailyCompletion(completion)) {
-    for (const kind of ['freeStamina', 'freeBox']) if (pref[kind])
-      report({ skipped: true, status: 'waiting', taskKey: 'homeland.' + kind,
-        message: '今日家园免费任务已完成，等待次日检查' });
-    return result;
-  }
   try {
     for (let i = 0; i < 20 && options.enabled() && homelandEnabled(options.getSettings()); i++) {
       const reason = available(client, config, options.player);
@@ -447,8 +509,8 @@ export async function runHomeland(client, config, options) {
       reconcile(options, state);
       const view = plan(config, state, { ...options, clientProtocol: client.protocol });
       const current = settingsOf(options);
-      const configuredKinds = ['freeStamina', 'freeBox', 'submitOrders', 'produceMaterials', 'takeWarehouse', 'mergeOrders',
-        'warehouseBuffer', 'upgrade', 'unlockFloors', 'clean', 'tech'].filter(kind => current[kind] === true);
+      const configuredKinds = ['freeStamina', 'freeBox', 'submitOrders', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech']
+        .filter(kind => current[kind] === true);
       const observeConfigured = () => {
         for (const kind of configuredKinds) {
           let rows = view.actions.filter(action => action.kind === kind);
@@ -480,22 +542,18 @@ export async function runHomeland(client, config, options) {
             message: detail.join('；') || `已检查${HOMELAND_ACTIONS[kind]}，当前没有待处理项目` });
         }
       };
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech'];
-      const candidates = view.actions.filter(action => current[action.kind] === true
+      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'takeChest', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech'];
+      const automaticKinds = new Set(['mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'takeChest']);
+      const candidates = view.actions.filter(action => (automaticKinds.has(action.kind) || current[action.kind] === true)
+        && (action.kind !== 'takeChest' || current.freeBox === true)
         && (action.kind !== 'produceMaterials' || current.submitOrders)
-        && (action.kind !== 'takeWarehouse' || current.submitOrders)
-        && (action.kind !== 'mergeOrders' || current.submitOrders)
-        && (action.kind !== 'warehouseBuffer' || current.submitOrders && current.takeWarehouse)
-        && (!action.forMerge || current.mergeOrders)
         && (action.kind !== 'upgrade' || action.expected.target <= current.targetLevel)
         && (action.kind !== 'tech' || action.expected.target <= current.targetTech));
       const action = candidates.filter(action => !action.reason).sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind)
         || Number(b.recipeStep || b.forMerge) - Number(a.recipeStep || a.forMerge))[0];
       if (!action) {
         const waiting = candidates.map(row => row.reason);
-        if (current.submitOrders && current.mergeOrders) waiting.push(...view.orders.map(row => row.synthesis?.reason));
-        if (dailyOnly && !view.pending.length && (!current.freeStamina || view.freeStaminaClaimed)
-          && (!current.freeBox || view.freeBoxClaimed)) options.ledger.markDailyCompletion(completion);
+        waiting.push(...view.orders.map(row => row.synthesis?.reason));
         observeConfigured();
         report({ skipped: true, status: view.pending.length ? 'pending' : 'waiting', message: view.pending.length
           ? '前次家园操作待确认' : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });

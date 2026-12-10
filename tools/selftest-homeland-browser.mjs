@@ -87,7 +87,7 @@ try {
   assert.equal(posts.length, 3);
   assert.equal(state.writes.filter(row => row.name === 'DualCombineMoveRequest').length, 1);
   assert(await panel.getByRole('button', { name: '提交订单', exact: true }).isEnabled());
-  console.log('通过：显示订单合成计划、手机布局、手动单步合成与双击防重，回读后可交单');
+  console.log('通过：显示自动订单合成计划、手机布局、手动单步合成与双击防重，回读后可交单');
 
   for (const width of [360, 320]) {
     await page.setViewportSize({ width, height: 900 });
@@ -109,10 +109,9 @@ try {
   assert.equal((await h.api('settings')).data.settings.homeland.freeStamina, false);
   assert.equal(posts.length, 3, '保存总开关不执行游戏操作');
   assert.doesNotMatch(await settings.textContent(), /尚未选择执行动作/);
-  for (const key of ['submitOrders', 'mergeOrders']) {
+  for (const key of ['submitOrders']) {
     await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
     const toggle = settings.locator('#config-field-homeland-' + key);
-    if (key === 'mergeOrders' && !await toggle.isVisible()) await settings.getByRole('button', { name: '自动提交工坊订单，展开下级设置' }).click();
     assert.equal(await toggle.getAttribute('aria-checked'), 'false');
     const [savedToggle] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings' && response.request().method() === 'POST'),
@@ -122,19 +121,9 @@ try {
     assert.equal((await h.api('settings')).data.settings.homeland[key], true);
   }
   assert.equal((await h.api('settings')).data.settings.homeland.takeWarehouse, false);
-  for (const key of ['takeWarehouse', 'warehouseBuffer']) {
-    await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
-    const toggle = settings.locator('#config-field-homeland-' + key);
-    if (!await toggle.isVisible()) await settings.getByRole('button', { name: '按订单需求自动合成，展开下级设置' }).click();
-    assert.equal(await toggle.getAttribute('aria-checked'), 'false');
-    const [savedToggle] = await Promise.all([
-      page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings' && response.request().method() === 'POST'),
-      toggle.click(),
-    ]);
-    assert.equal(savedToggle.status(), 200);
-    assert.equal((await h.api('settings')).data.settings.homeland[key], true);
-  }
-  assert.equal(posts.length, 3, '保存自动合成开关不立即执行游戏操作');
+  for (const key of ['mergeOrders', 'takeWarehouse', 'warehouseBuffer'])
+    assert.equal(await settings.locator('#config-field-homeland-' + key).count(), 0, `${key} 不提供独立设置`);
+  assert.equal(posts.length, 3, '保存订单开关不立即执行游戏操作');
   await page.setViewportSize({ width: 320, height: 900 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), '配置页不能横向溢出');
   await page.screenshot({ path: path.join(output, 'settings-320.png'), fullPage: true });
@@ -170,7 +159,7 @@ try {
   await panel.getByText(/工坊仓库 2 \/ 5/).waitFor();
   assert.equal(posts.length, 4);
   assert.equal(state.writes.filter(row => row.name === 'DualCombinePutToWarehouseRequest').length, 1);
-  console.log('通过：仓库中转开关保存、手机计划与容量展示、单步暂存和回读刷新');
+  console.log('通过：自动仓库周转计划、手机计划与容量展示、单步暂存和回读刷新');
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('通过：360/320 像素布局、家园配置保存且不连带开启细项、无页面脚本错误');
 } finally { if (browser) await browser.close(); await h.close(); }
