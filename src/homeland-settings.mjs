@@ -6,6 +6,7 @@ export const HOMELAND_DEFAULTS = {
 };
 export const HOMELAND_ACTIONS = {
   freeStamina: '领取每日免费体力', freeBox: '领取工坊免费宝箱', submitOrders: '提交工坊订单',
+  takeChest: '将工坊奖励区宝箱取到棋盘',
   produceMaterials: '生产工坊材料',
   mergeOrders: '合成订单所需物品',
   warehouseBuffer: '存入仓库腾出合成空位',

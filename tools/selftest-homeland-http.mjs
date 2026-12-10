@@ -11,6 +11,12 @@ try {
   denied(await h.api('homeland', undefined, null));
   denied(await h.api('homeland', undefined, 'offline'));
   const view = await read(); assert.equal(a.state.writes.length, 0);
+  a.state.chests = 1;
+  const chestView = await read();
+  assert.equal(chestView.actions.find(row => row.kind === 'takeChest')?.title, '将工坊奖励区宝箱取到棋盘');
+  assert(chestView.actions.every(row => typeof row.title === 'string'), '待领取宝箱的所有动作必须提供前端必需的标题');
+  assert.equal(a.state.writes.length, 0, '宝箱状态读取保持只读');
+  a.state.chests = 0;
   const tech = view.actions.find(row => row.kind === 'tech');
   denied(await h.api('homeland/action', body(tech), null));
   denied(await h.api('homeland/action', body(tech), 'offline'));

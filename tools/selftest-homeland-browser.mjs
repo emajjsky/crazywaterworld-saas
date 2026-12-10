@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core';
 import { createHomelandHarness } from './fixtures/homeland-console.mjs';
 
 const h = await createHomelandHarness({ http: true });
+h.fixtures.get('a').state.chests = 1;
 const output = path.resolve('output/playwright/homeland');
 fs.mkdirSync(output, { recursive: true });
 let browser;
