@@ -58,7 +58,8 @@ const assets = (config, value) => (value ?? []).map(([id, num]) => ({ id, num,
   name: config.materialName?.(id) && config.materialName(id) !== '未知材料' ? config.materialName(id) : pieceName(config, id) }));
 function pieces(value, label) {
   const rows = list(value, label).map(row => ({ uid: count(row.uid, label + '编号'), id: row.pieceCfgId,
-    produceLeft: count(row.produceLeft ?? 0, label + '剩余次数'), produceCdTs: count(row.produceCdTs ?? 0, label + '冷却时间') }));
+    produceLeft: toNumber(row.produceLeft ?? 0), produceCdTs: count(row.produceCdTs ?? 0, label + '冷却时间') }));
+  if (rows.some(row => !Number.isSafeInteger(row.produceLeft) || row.produceLeft < -1)) throw Error(label + '剩余次数无效');
   if (rows.some(row => !positive(row.uid) || typeof row.id !== 'string' || !row.id) || new Set(rows.map(row => row.uid)).size !== rows.length) throw Error(label + '编号无效');
   return rows;
 }

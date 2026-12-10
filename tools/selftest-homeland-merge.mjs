@@ -129,6 +129,11 @@ try {
     }
   });
   await test('开箱校验空位、剩余次数、冷却和陈旧计划，未知回执阻止重复点击', async () => {
+    const unlimited = setup(['钩1', null], [order('鱼4')]);
+    unlimited.state.cells[0].piece.produceLeft = -1;
+    const preview = await read(unlimited);
+    assert.equal(preview.production.producers[0].available, true);
+    assert.equal((await send(unlimited, preview.actions.find(row => row.kind === 'produceMaterials'))).status, 'confirmed');
     for (const gate of ['full', 'empty', 'cooldown']) {
       const f = setup(['体力箱1', gate === 'full' ? '鱼1' : null], []);
       Object.assign(f.state.cells[0].piece, { produceLeft: gate === 'empty' ? 0 : 5,
