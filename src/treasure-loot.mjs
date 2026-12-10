@@ -13,6 +13,9 @@ import {watchTreasureTravel,matchesFollowDeparture,matchesChaseDeparture,treasur
 import { matchesTreasureRewards, treasureRewardMissReason, treasureRewardPriority } from './treasure-reward-filter.mjs';
 import { emitDiagnostic } from './trace-log.mjs';
 import { inDailyWindows, nextDailyWindowStart } from './daily-time-windows.mjs';
+import { cityDistance } from './city-war.mjs';
+import { loadMapAsset } from './world.mjs';
+import { fleetAtHome } from './fleet-settlement.mjs';
 
 const rows = (config, name) => config?.tables?.[name]?.data ?? [];
 const integer = (value, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
@@ -36,7 +39,8 @@ function exactQuantity(value) {
   return amount >= 0n && amount <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(amount) : null;
 }
 
-export const treasureAutomationEnabled = settings => !!settings?.treasure?.enabled && (settings.treasure.autoJoin || settings.treasure.follow || settings.treasure.chase);
+export const treasureAutomationEnabled = settings => !!settings?.treasure?.enabled && (settings.treasure.autoJoin
+  || settings.treasure.follow || settings.treasure.chase || settings.treasure.migrateIdleFleets);
 const participationWait = (preferences, time) => inDailyWindows(preferences?.windows, time) ? '' :
   preferences.windows[0] === 'none' ? '未选择巨轮参与时段' : '当前不在巨轮参与时段（北京时间 ' + preferences.windows.join('、') + '）';
 
@@ -101,6 +105,91 @@ function treasureTypes(protocol, config) {
 const normalQualities = preferences => preferences?.qualities ?? ['ORANGE'];
 const waitingForTreasure = preferences => normalQualities(preferences).length
   ? '当前没有所选类型的货轮，保持等待' : '未勾选常规货轮类型，暂停普通派遣和跟随';
+
+function migrationTargets(config, scenarioId, world, map, guildIdx) {
+  const cities = rows(config, scenarioId + '_CityCfg'), own = (world?.cities ?? []).filter(city => city.guildIdx === guildIdx);
+  if (!Array.isArray(world?.cities) || !own.length) return { destinations: [], reason: '未同步己方城池归属' };
+  const landmarks = ['水都', '山景城'].map(name => cities.find(city => typeof city.name === 'string' && city.name.includes(name)));
+  if (landmarks.some(city => !city)) return { destinations: [], reason: '未同步水都或山景城地标配置' };
+  const destinations = [];
+  for (const landmark of landmarks) {
+    const nearest = own.map(city => ({ city, distance: cityDistance(map, landmark.id, city.id) }))
+      .filter(row => row.distance !== null).sort((a, b) => a.distance - b.distance || a.city.id - b.city.id)[0];
+    if (!nearest) return { destinations: [], reason: '地标或己方城池的地图坐标未同步' };
+    if (!destinations.some(row => row.cityId === nearest.city.id))
+      destinations.push({ cityId: nearest.city.id, name: nearest.city.name, landmark: landmark.name });
+  }
+  return { destinations, reason: '' };
+}
+
+function nearestMigrationTarget(fleet, destinations, map) {
+  if (!integer(fleet?.cityId, 1)) return null;
+  return destinations.map(destination => ({ ...destination, distance: cityDistance(map, fleet.cityId, destination.cityId) }))
+    .filter(destination => destination.distance !== null)
+    .sort((a, b) => a.distance - b.distance || a.cityId - b.cityId)[0] ?? null;
+}
+
+export async function migrateIdleTreasureFleets(client, config, player, preferences, ledger, { enabled, canUseFleet = () => true, mapLoader = loadMapAsset, getSettings }) {
+  const report = [], worldId = exactAutomationId(player.worldId), guildId = exactAutomationId(player.guildId);
+  const stop = () => !enabled() || !client.connected || getSettings().treasure !== preferences || !preferences.migrateIdleFleets;
+  if (!preferences.migrateIdleFleets) return report;
+  const scenarioId = player.scenarioId || 1, guildIdx = Number(BigInt(guildId) % 1000n);
+  const request = async name => {
+    if (!client.protocol?.[name + 'Request'] || !client.protocol?.[name + 'Response']) throw Error('当前协议缺少 ' + name + ' 请求');
+    return client.request(name + 'Request', {}, name + 'Response', 8000);
+  };
+  try {
+    if (!worldId || !guildId || !guildIdx) throw Error('无法确认迁移账号与联盟身份');
+    const [world, own, water, guild] = await Promise.all([
+      client.request('WorldInfoRequest', { screenCenter: { x: 0, y: 0 } }, 'WorldInfoResponse', 8000),
+      request('MyFleets'), request('OnWater'), request('GuildInfo'),
+    ]);
+    if (!Array.isArray(world?.cities) || exactAutomationId(guild?.guild?.guildId) !== guildId || exactAutomationId(player.guildId) !== guildId)
+      throw Error('联盟身份已变化，取消舰队迁移');
+    if (!Array.isArray(own?.fleets) || !Array.isArray(water?.building)) throw Error('舰队列表或舰队编队未完整同步');
+    const map = await mapLoader(scenarioId, config?.resources ?? null);
+    const selection = migrationTargets(config, scenarioId, world, map, guildIdx);
+    if (selection.reason) throw Error(selection.reason);
+    for (const buildingId of preferences.fleetIds ?? []) {
+      if (stop()) break;
+      const matches = own.fleets.filter(fleet => fleet.buildingId === buildingId);
+      if (matches.length !== 1) continue;
+      const fleet = matches[0];
+      const target = nearestMigrationTarget(fleet, selection.destinations, map);
+      if (!target || !fleetAtHome(fleet) || fleet.state !== 1 || fleet.treasureLootUid > 0 || fleet.chipWar?.rewardTs > 0)
+        continue;
+      if (fleet.cityId === target.cityId) continue;
+      const held = isFleetReserved(client, buildingId) || !canUseFleet(buildingId);
+      const uniqueKey = `cityWar:${worldId}:${fleetNumber(buildingId)}:landmark`;
+      const existing = ledger.keyRecords()[uniqueKey];
+      if (existing && !existing.confirmed && fleet.cityId === existing.details?.cityId && fleetAtHome(fleet))
+        ledger.resolveKey(uniqueKey, true);
+      if (ledger.keyRecords()[uniqueKey]?.confirmed) ledger.releaseCompletedKey(uniqueKey);
+      if (held || ledger.keyRecords()[uniqueKey]) continue;
+      const details = { kind: 'cityDispatch', manualCityMove: true, buildingId, cityId: target.cityId,
+        origin: fleet.cityId, cost: 0, role: 'defence', intent: 'relocate', sentAt: serverNow(client) };
+      const ticket = ledger.reserve({ manualCityDispatches: 1 }, {}, {}, { uniqueKey, details });
+      let entry;
+      try {
+        await client.sendWatch('MoveFleetsToCityRequest', { buildingId: [buildingId], cityId: target.cityId }, { window: 600,
+          beforeSend() { if (stop()) throw Object.assign(Error('设置或连接已变化，取消地标迁移'), { notSent: true, request: 'MoveFleetsToCityRequest' }); } });
+        const latest = await request('MyFleets');
+        const fresh = latest.fleets?.filter(row => row.buildingId === buildingId);
+        if (fresh?.length === 1 && ((fresh[0].state === 2 && fresh[0].targetCityId === target.cityId)
+          || fresh[0].cityId === target.cityId && fleetAtHome(fresh[0]))) {
+          ledger.confirm(ticket);
+          entry = { ok: true, status: 'confirmed', step: { label: `${buildingId}迁往${target.name}（${target.landmark}最近己城）` } };
+        } else entry = { ok: true, status: 'unknown', step: { label: `${buildingId}迁往${target.name}` }, note: '迁移结果待确认，保留舰队占用记录' };
+      } catch (error) {
+        if (error.notSent || error.prompt && error.request === 'MoveFleetsToCityRequest') {
+          ledger.cancel(ticket); entry = { ok: false, status: 'rejected', step: { label: `${buildingId}迁往${target.name}` }, error: error.message };
+        } else entry = { ok: false, status: 'unknown', step: { label: `${buildingId}迁往${target.name}` }, error: '迁移结果待确认，保留舰队占用记录' };
+      }
+      report.push(entry);
+    }
+  } catch (error) { report.push({ skipped: true, reason: error.message }); }
+  return report;
+}
 
 function fallbackState(snapshot, preferences) {
   const targetRewards = Math.min(preferences?.fallbackTargetRewards ?? 3, snapshot.rewardLimit);
@@ -579,13 +668,21 @@ function reconcileKeys(snapshot, ledger, baseline) {
 }
 
 export async function runTreasureLoot(client, protocol, config, player, { getSettings, ledger,
-  enabled = () => true, onStep, onNotes, reservedFleetIds = [], petrolCeiling = null, canUseFleet = () => true } = {}) {
+  enabled = () => true, onStep, onNotes, reservedFleetIds = [], petrolCeiling = null, canUseFleet = () => true, mapLoader = loadMapAsset } = {}) {
   if (!enabled() || !treasureAutomationEnabled(getSettings?.())) return { results: [], notes: [] };
   if (!ledger?.hasKey || !ledger?.reserve || !ledger?.keyRecords || !ledger?.releaseCompletedKey) throw new Error('缺少持久派遣记录，未执行巨轮出征');
   if (inFlight.has(client)) return { results: [], notes: ['巨轮检查正在进行，已合并本次检查'] };
   inFlight.add(client);
   const results = [];
   try {
+    const migrationPreferences = getSettings().treasure;
+    const migrations = await migrateIdleTreasureFleets(client, config, player, migrationPreferences, ledger,
+      { enabled, canUseFleet, mapLoader, getSettings });
+    for (const entry of migrations) {
+      results.push(entry); onStep?.({ ...entry, category: '地标迁移', taskKey: '万吨巨轮' });
+    }
+    if (migrations.some(entry => entry.status !== 'confirmed') && migrations.length) return { results, notes: [] };
+    if (migrations.length) await new Promise(resolve => setTimeout(resolve, 0));
     const baseline = ledger.keyRecords();
     const preferences = getSettings().treasure;
     const snapshot = await readTreasureLoot(client, protocol, config, player, { preferences, skipFullTargets: true });

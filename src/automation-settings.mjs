@@ -25,7 +25,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 75;
+export const SETTINGS_SCHEMA_VERSION = 77;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -105,7 +105,7 @@ export const DEFAULT_SETTINGS = {
   pirate: { enabled: false, windows: [] },
   pirateSweep: { types: ['1'], times1: -1, times2: 1, times3: 1 },
   pirateHunt: { enabled: false, maxFailures: 3, fleetIds: [], minDurabilityPercent: 80, checkEverySeconds: 15 },
-  treasure: { enabled: false, windows: [], largeShips: ['1', '2'], autoJoin: false, qualities: Object.keys(treasureQualityLabels), follow: false, followMode: 'trigger', fleetIds: [], followNames: [], followPlayerIds: [], avoidPlayerIds: [],
+  treasure: { enabled: false, windows: [], largeShips: ['1', '2'], autoJoin: false, migrateIdleFleets: false, qualities: Object.keys(treasureQualityLabels), follow: false, followMode: 'trigger', fleetIds: [], followNames: [], followPlayerIds: [], avoidPlayerIds: [],
     rewardItems: [], ...treasureRewardFilterDefaults, ...treasureChaseDefaults, avoidNames: [], allowHostile: false, minDurabilityPercent: 80,
     maxProgress: 90, personalProgressLimit: 20, dailyDispatchLimit: 0, checkEverySeconds: 15, participationMode: 'untilFull', repeatAttack: false,
     autoRepair: false, recallSilicon: false, recallLeadMinutes: 5,
@@ -174,7 +174,7 @@ const constraints = {
   'pet.levelUids': strings(),
   'forge.decomposeQualities': { ...strings(5), values: ['GREEN','BLUE','PURPLE','ORANGE','RED'] },
   'cargo.dailyLoadLimit': int(), 'pet.species': strings(), 'pet.quality': { kind: 'choice', values: ['BLUE', 'PURPLE', 'ORANGE', 'RED'] },
-  'homeland.keepCoins': int(), 'homeland.dailyCoinLimit': int(),
+  'homeland.keepCoins': int(), 'homeland.keepStamina': int(), 'homeland.dailyCoinLimit': int(),
   'homeland.targetLevel': int(1000, 1), 'homeland.targetTech': int(10000), 'homeland.checkEverySeconds': int(86400, 30),
   'museum.factorMode': { kind: 'choice', values: ['materials', 'recommended'] },
   'museum.fullRecommendedFactor': int(3, 1), 'museum.partialRecommendedFactor': int(3, 1), 'museum.noRecommendedFactor': int(3, 1),
@@ -556,7 +556,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (output.farm.customPlant && !output.farm.crops.length) errors['farm.crops'] = '启用自定义种植前，请至少添加一种作物';
   // An empty species selection pauses breeding, including migrated accounts
   // which must choose their spending targets in the unified configuration.
-  if (output.treasure.enabled && !output.treasure.autoJoin && !output.treasure.follow && !output.treasure.chase) errors['treasure.autoJoin'] = '请至少开启自动参加、跟随指定玩家或追杀';
+  if (output.treasure.enabled && !output.treasure.autoJoin && !output.treasure.follow && !output.treasure.chase && !output.treasure.migrateIdleFleets) errors['treasure.autoJoin'] = '请至少开启自动参加、跟随指定玩家、追杀或地标迁移';
   if (output.treasure.enabled && !output.treasure.fleetIds.length) errors['treasure.fleetIds'] = '请明确选择参与巨轮的舰队，空名单不会派遣';
   if (output.treasure.fallbackEnabled && !output.treasure.fallbackQualities.length) errors['treasure.fallbackQualities'] = '开启兜底前，请至少选择一种货轮';
   if (output.treasure.follow && !output.treasure.followNames.length && !output.treasure.followPlayerIds.length && !errors['treasure.followNames'] && !errors['treasure.followPlayerIds']) errors['treasure.followNames'] = '开启跟随前，请添加玩家完整昵称或角色ID';
@@ -831,6 +831,14 @@ settingsMigrations.set(72, settings => plain(settings?.homeland) && !Object.hasO
 settingsMigrations.set(73, settings => plain(settings?.homeland) && !Object.hasOwn(settings.homeland, 'warehouseBuffer')
   ? { ...settings, homeland: { ...settings.homeland, warehouseBuffer: false } } : settings);
 settingsMigrations.set(74, migrateVersion74Settings);
+settingsMigrations.set(75, settings => plain(settings?.homeland)
+  && (!Object.hasOwn(settings.homeland, 'keepStamina') || !Object.hasOwn(settings.homeland, 'produceMaterials'))
+  ? { ...settings, homeland: { ...settings.homeland,
+    ...(Object.hasOwn(settings.homeland, 'keepStamina') ? {} : { keepStamina: 0 }),
+    ...(Object.hasOwn(settings.homeland, 'produceMaterials') ? {} : { produceMaterials: false }),
+  } } : settings);
+settingsMigrations.set(76, settings => plain(settings?.treasure) && !Object.hasOwn(settings.treasure, 'migrateIdleFleets')
+  ? { ...settings, treasure: { ...settings.treasure, migrateIdleFleets: false } } : settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

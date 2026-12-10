@@ -34,7 +34,12 @@ function fixture() {
       FarmlandPlantCfg: [{ id: '小麦', time: 60, produceNum: 5, material: ['种子', 1] }],
       MuseumExpeditionStageCfg: [{ stageId: 1, exploreTime: 60 }],
       MuseumExploreTimeFactorCfg: [{ factor: 1, playerLevel: 1 }],
-      MuseumExpeditionTeamCfg: [{ teamCount: 1, playerLevel: 1 }] };
+      MuseumExpeditionTeamCfg: [{ teamCount: 1, playerLevel: 1 }],
+      HomelandLevelCfg: [{ level: 1, name: '家园', playerLevel: 1, capacity: 1 }],
+      HomelandTechCfg: [{ level: 1, homelandLevel: 1, unlockCost: ['家园币', 1], attr: ['生命', 1] }],
+      HomelandFloorCfg: [{ floor: 1, unlockLevel: 1, taskIds: [1] }],
+      HomelandCleanTaskCfg: [{ id: 1, cost: ['家园币', 1], rewards: [] }],
+      DualCombinePieceCfg: [{ pieceId: '鱼1', name: '鱼', level: 1 }] };
     for (const { id } of f.scenarios) {
       data[id + '_CityCfg'] = [{ id: 1, guildIndex: 7 }, { id: 2, guildIndex: 8 }];
       data[id + '_AttackCityConsumeCfg'] = [{ dist: 1, cost: f.revision * 0.4 }];
@@ -76,6 +81,20 @@ try {
     for (const value of ['0', '-1', '1.5', 'NaN', '1441']) assert.throws(() => policyFor({ CW_RESOURCE_UPDATE_MINUTES: value }));
     assert.throws(() => policyFor({ CW_RESOURCE_APP_VERSION: '../other' }));
     for (const value of ['0', '-1', '1.5', 'NaN', '10081']) assert.throws(() => policyFor({ CW_RESOURCE_MAX_AGE_MINUTES: value }));
+  });
+  await check('缺少家园配置表时拒绝启用不完整资源并保留有效版本', async () => {
+    const f = fixture(); process.env.CW_RESOURCE_DIR = f.root;
+    assert.equal((await f.updater.check()).status, 'updated');
+    const active = activeResources({ root: f.root });
+    f.revision = f.release = 2;
+    f.hook = (url, value) => url.includes('config_cn/import/')
+      ? new Response(JSON.stringify(value.filter(row => row[1] !== 'HomelandLevelCfg'))) : null;
+    const result = await f.updater.check();
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /HomelandLevelCfg/);
+    assert.equal(activeResources({ root: f.root }).generation, active.generation);
+    assert.equal(f.updater.view().ready, false);
+    await f.updater.stop();
   });
   await check('默认更新器每次发现客户端分支，切换后保存来源且无客户端时沿用已知分支', async () => {
     const f = fixture(); process.env.CW_RESOURCE_DIR = f.root;

@@ -365,7 +365,7 @@ export async function surveyWorld(client, protocol, { config = null, player = nu
   const [itemList, resourceList, resFields, fleets, capacityEffects] = await Promise.all([
     get('AllItemRequest'),
     ordersOnly ? null : get('AllResourceRequest'),
-    ordersOnly || buildingsView ? null : get('MyResFieldsRequest'),
+    ordersOnly ? null : get('MyResFieldsRequest'),
     ordersOnly || buildingsView ? null : get('MyFleetsRequest'),
     readCaps ? get('GameEffectRequest') : null,
   ]);

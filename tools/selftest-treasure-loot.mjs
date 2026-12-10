@@ -891,7 +891,7 @@ try {
       assert.equal((await api('巨轮乙', '/api/settings')).body.settings.treasure.followMode, 'trigger');
       const f = treasureFixture(), session = app.sessions.get('巨轮甲'); session.client = f.client; session.player = f.player; session.paused = false;
       const response = await api('巨轮甲', '/api/settings/preview', { settings: s, category: 'world' });
-      assert.equal(response.status, 200); assert.equal(response.body.scopeLabel, '万吨巨轮'); assert.equal(response.body.actions[0].kind, 'treasureDispatch');
+      assert.equal(response.status, 200, JSON.stringify(response.body)); assert.equal(response.body.scopeLabel, '万吨巨轮'); assert.equal(response.body.actions[0].kind, 'treasureDispatch');
       assert.deepEqual(f.client.writes, []); assert.equal(session.loop.running, false);
       const expectedAccounts = JSON.parse(original);
       expectedAccounts.accounts.find(account => account.id === '巨轮甲').automation.settingsConfigured = true;

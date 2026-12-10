@@ -14,6 +14,11 @@ export const GAMEPLAY_CONFIG_CONTRACTS = {
   MuseumExpeditionStageCfg: { stageId: count, exploreTime: positive },
   MuseumExploreTimeFactorCfg: { factor: positive, playerLevel: count },
   MuseumExpeditionTeamCfg: { teamCount: count, playerLevel: count },
+  HomelandLevelCfg: { level: count, name: text, playerLevel: count, capacity: count },
+  HomelandTechCfg: { level: positive, homelandLevel: positive, unlockCost: material, attr: value => Array.isArray(value) && value.length === 2 && text(value[0]) && Number.isFinite(value[1]) },
+  HomelandFloorCfg: { floor: positive, unlockLevel: positive, taskIds: value => Array.isArray(value) && value.every(count) },
+  HomelandCleanTaskCfg: { id: positive, cost: material, rewards: materials },
+  DualCombinePieceCfg: { pieceId: text, name: text, level: positive },
 };
 
 export function validateGameplayConfig(tables) {

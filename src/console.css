@@ -1103,3 +1103,10 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .wechat-qr { display:block; max-width:100%; width:256px; height:auto; margin:12px auto }
 .wechat-qr[hidden] { display:none }
 .wechat-flow { display:grid; gap:12px; min-width:0 }
+
+.resource-page-grid { display:grid; gap:12px }
+.resource-page-section { min-width:0; padding:16px; border:1px solid var(--border); border-radius:12px; background:var(--card); box-shadow:var(--shadow-sm) }
+.resource-page-section > header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px }
+.resource-page-section h2 { margin:0; font-size:1rem; font-weight:650 }
+.resource-page-section > header button { min-height:36px; padding:6px 12px; border:1px solid var(--border); border-radius:8px; background:var(--background); color:var(--foreground) }
+.resource-page-section .sea-records { margin-block:8px 0 }

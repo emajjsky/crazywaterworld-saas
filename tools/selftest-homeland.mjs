@@ -49,6 +49,21 @@ try {
     f.state.spent = 250; f.state.coins = 0;
     assert.equal((await execute(f, 'upgrade')).status, 'confirmed'); assert.equal(f.state.home.level, 3); assert.equal(f.state.coins, 0);
   });
+  await test('工坊体力保留值仅约束生产，允许生产后恰好保留阈值体力', async () => {
+    const f = h.fixture(); f.state.stamina = 181;
+    f.state.cells[2].state = 2; f.state.cells[2].piece = { uid: 3, pieceCfgId: '钩1' };
+    f.state.orders = [{ slot: 0, orderId: 99, reqs: [{ pieceCfgId: '鱼4', count: 1 }] }];
+    f.settings.homeland.keepStamina = 180;
+    const view = await read(f), production = view.actions.find(row => row.kind === 'produceMaterials');
+    assert.match(view.actions.find(row => row.kind === 'submitOrders').reason, /棋盘上物品不足/);
+    assert(production); assert.equal(production.reason, '');
+    const result = await execute(f, 'produceMaterials');
+    assert.equal(result.status, 'confirmed'); assert.match(result.message, /保留体力 180/);
+    assert.equal(f.state.stamina, 180);
+    f.state.cells.push({ cellId: 3, state: 2 });
+    const next = await read(f);
+    assert.match(next.actions.find(row => row.kind === 'produceMaterials').reason, /达到保留值/);
+  });
   await test('打扫独立消费且不增长升级计数，楼层达标才开放', async () => {
     const f = h.fixture(); assert.equal((await execute(f, 'clean')).status, 'confirmed');
     assert.equal(f.state.coins, 197); assert.equal(f.state.spent, 100);

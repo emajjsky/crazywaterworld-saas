@@ -832,9 +832,9 @@ try {
       expected.guildShip.checkEverySeconds = 60;
       expected.afk = { claimIntervalHours: 0 };
       expected.seasonMerit = { enabled: false, targetRank: 0, leadMinutes: 0 };
-      expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false, mergeOrders: false, warehouseBuffer: false,
+      expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false, produceMaterials: false, mergeOrders: false, warehouseBuffer: false,
         takeWarehouse: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
-        keepCoins: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };
+        keepCoins: 0, keepStamina: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };
       expected.schedule.afkUpgrade = false;
       Object.assign(expected.weeklyActivity, { antiqueRecruitTickets: false, antiqueTicketLimit: 0 });
       expected.museum.targetFragments = [];
@@ -845,6 +845,7 @@ try {
       expected.alliance.memberIds = [];
       for (const group of ['alliance', 'pirate', 'worldBoss']) expected[group].windows = [];
       expected.treasure.largeShips = ['1', '2'];
+      expected.treasure.migrateIdleFleets = false;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
       const entry = { settingsVersion: document.version, revision: 7, settings: document.settings };
@@ -952,7 +953,7 @@ try {
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 75);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 77);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

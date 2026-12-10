@@ -50,6 +50,13 @@ export function createHomelandClient(protocol, id = 1, shared) {
     return protocol[name].decode(protocol[name].encode(value).finish());
   };
   function apply(name, body) {
+    if (name === 'DualCombineProduceRequest') {
+      const producer = state.cells.find(row => row.cellId === body.cellId);
+      const output = state.cells.find(row => row.state === 2 && !row.piece);
+      assert(producer?.piece && output); state.stamina--;
+      output.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: '鱼2' };
+      return { cellId: body.cellId, newPiece: output, produceCell: producer };
+    }
     if (name === 'DualCombineBuyStaminaRequest') { assert.equal(body.isDailyFree, true); state.lastFree = Math.floor((Date.now() + client.serverClockOffsetMs) / 1000); state.stamina += 100; return { lastFreeStaminaTime: state.lastFree, buyStaminaTimes: 0 }; }
     if (name === 'BuyShopProductRequest') { assert.deepEqual({ type: body.type, id: body.id, num: body.num }, { type: 15, id: 3, num: 1 }); state.bought++; return {}; }
     if (name === 'HomelandTechUpRequest') { state.home.techLevel++; state.coins -= 50; state.spent += 50; return {}; }
@@ -101,7 +108,7 @@ export function createHomelandClient(protocol, id = 1, shared) {
   };
   client.request = async (name, body, response, timeout, beforeSend) => {
     state.calls.push(name); round(name, body);
-    if (['DualCombineBuyStaminaRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
+    if (['DualCombineBuyStaminaRequest', 'DualCombineProduceRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
     await state.beforeRead?.(name);
     let value;
     if (name === 'HomelandRequest') value = state.home;

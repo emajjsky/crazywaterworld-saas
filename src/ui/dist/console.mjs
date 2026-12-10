@@ -341,14 +341,14 @@ var LOG_GROUPS = {
 
 // src/ui/layout.tsx
 var tabs = [
+  ["account", "\u8D26\u53F7", "\u8D26\u53F7", CircleUserRound],
   ["overview", "\u603B\u89C8", "\u603B\u89C8", LayoutDashboard],
   ["settings", "\u6302\u673A\u914D\u7F6E", "\u914D\u7F6E", Settings2],
   ["manual", "\u5EFA\u7B51\u4E00\u89C8", "\u5EFA\u7B51", Building2],
   ["stages", "\u6311\u6218", "\u6311\u6218", Swords],
   ["lineups", "\u9635\u5BB9", "\u9635\u5BB9", UsersRound],
   ["activities", "\u6D3B\u52A8", "\u6D3B\u52A8", CalendarDays],
-  ["resources", "\u6742\u9879", "\u6742\u9879", Boxes],
-  ["account", "\u8D26\u53F7", "\u8D26\u53F7", CircleUserRound]
+  ["resources", "\u6742\u9879", "\u6742\u9879", Boxes]
 ];
 var themes = [["system", "\u8DDF\u968F\u7CFB\u7EDF", Monitor], ["light", "\u767D\u5929", Sun], ["dark", "\u9ED1\u591C", Moon]];
 function chrome() {

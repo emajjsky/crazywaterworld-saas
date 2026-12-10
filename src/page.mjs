@@ -53,7 +53,7 @@ export const PAGE = `<!doctype html>
 ${chrome()}
 <div class="deck"><main>
   <nav id="resource-tabs" class="resource-tabs" aria-label="杂项分类" hidden>
-    <button type="button" data-resource-tab="guild">联盟</button><button type="button" data-resource-tab="inventory">仓库</button><button type="button" data-resource-tab="heroes">装备与徽章</button>
+    <button type="button" data-resource-tab="resource">资源</button><button type="button" data-resource-tab="guild">联盟</button><button type="button" data-resource-tab="inventory">仓库</button><button type="button" data-resource-tab="heroes">装备与徽章</button>
     <button type="button" data-resource-tab="giftcodes">礼包兑换</button>
     <button type="button" data-resource-tab="dailies">日常任务</button>
     <button type="button" data-resource-tab="shops">商店</button>
@@ -83,6 +83,13 @@ ${chrome()}
 
   <section id="tab-inventory" class="hidden">
     ${inventoryPage()}
+  </section>
+
+  <section id="tab-resource" class="hidden" aria-label="资源">
+    <div class="resource-page-grid">
+      <section class="resource-page-section"><header><h2>采集进度</h2><button type="button" id="resource-page-refresh">刷新资源</button></header><p id="resource-page-status" class="dim" role="status">连接账号后读取采集状态</p><div id="resource-page-gathering" /></section>
+      <section class="resource-page-section"><header><h2>资源仓位</h2></header><p id="resource-page-capacity" class="dim" /><div id="resource-page-stock" /></section>
+    </div>
   </section>
 
   <section id="tab-heroes" class="hidden" aria-label="装备与徽章">
@@ -2198,6 +2205,7 @@ function renderOrderProgress(progress) {
 function renderWorld(data) {
   stateActions.setGameData(current, 'world', data);
   lastWorldData = data;
+  renderResourcePage(data);
   orderClockOffset=Number.isFinite(data.serverNow)?data.serverNow*1000-Date.now():0;
   $('world-view').textContent = '';
   const recipes = new Map((data.recipes || []).map(recipe => [recipe.productId, recipe]));
@@ -2277,12 +2285,45 @@ function renderWorld(data) {
   if (!$('tab-inventory').classList.contains('hidden')) renderInventory(data.stock);
 }
 
+function renderResourcePage(data) {
+  const status = $('resource-page-status');
+  if (!data) {
+    status.textContent = current ? '正在读取资源状态' : '请先选择账号';
+    return;
+  }
+  status.textContent = '最近读取 ' + when(data.serverNow * 1000);
+  const gathering = clear($('resource-page-gathering'));
+  const harvests = (data.farms ?? []).map(plot => [
+    plot.displayName || plot.plot,
+    plot.productName || plot.productId || '未种植',
+    plot.state === 'growing' && plot.ripeTime > 0
+      ? worldProductionTimer(plot.ripeTime, '已成熟', '生长中 · 剩余 ')
+      : plot.status || '等待采集',
+  ]);
+  if (harvests.length) gathering.append(table(['农田', '作物', '进度'], harvests, 'sea-records'));
+  const fields = data.resFields?.rows ?? [];
+  if (fields.length) gathering.append(table(['采集资源', '位置', '等级与时产'], fields.map(field => [
+    field.product || field.name,
+    field.cityName + ' · 地块 ' + field.grid,
+    (field.level ? 'Lv.' + field.level + ' · ' : '') + (field.perHour == null ? '时产待同步' : fmt(field.perHour) + ' / 小时'),
+  ]), 'sea-records'));
+  if (!harvests.length && !fields.length) gathering.append(el('p', 'dim', '当前没有正在进行的采集任务。'));
+  const capacity = [];
+  if (Number.isSafeInteger(data.rawMaterialCap) && data.rawMaterialCap > 0) capacity.push('原料单项上限 ' + fmt(data.rawMaterialCap));
+  if (data.resFields) capacity.push('资源田 ' + (data.resFields.fields?.length ?? 0) + ' / ' + (data.resFields.maxNum ?? '未同步') + ' 块');
+  $('resource-page-capacity').textContent = capacity.join(' · ') || '仓位容量尚未同步';
+  const stock = clear($('resource-page-stock'));
+  if (data.stock?.length) stock.append(table(['资源', '库存', '仓位'], data.stock.map(row => [row.name || row.id, fmt(row.num), Number.isSafeInteger(row.cap) && row.cap > 0 ? fmt(row.num) + ' / ' + fmt(row.cap) : '容量待同步']), 'sea-records'));
+  if (!data.stock?.length) stock.append(el('p', 'dim', '当前没有已同步的加工品库存。'));
+}
+
 let worldVersion = 0, worldRead = null, displayedWorldAccount;
+document.getElementById('resource-page-refresh').onclick = () => refreshManualWorld(true);
 let displayedWorldProductionRevision = null, nextWorldRefresh = 0;
 const recentWorldUpdates = new Map();
 function refreshChangedManualWorld() {
   if (document.hidden || $('modal').open || worldRead || !current || snapshot.paused || disconnected.has(current)
-    || $('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')
+    || $('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden') && $('tab-resource').classList.contains('hidden')
     || Date.now() < nextWorldRefresh) return;
   if (displayedWorldAccount !== current || !lastWorldData
     || displayedWorldProductionRevision !== (snapshot.productionRevision ?? 0)) return refreshManualWorld(true);
@@ -2308,7 +2349,7 @@ async function loadManualProductionPlan() {
 }
 
 function refreshManualWorld(force = false) {
-  if ($('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')) {
+  if ($('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden') && $('tab-resource').classList.contains('hidden')) {
     if (force) { worldVersion++; worldRead = null; }
     return;
   }
@@ -3207,6 +3248,7 @@ function activateConsolePage(button, resource = selectedResource) {
       }
       refreshManualWorld();
     }
+    if (isResource && resource === 'resource') refreshManualWorld();
     if (target === 'lineups') { void refreshSavedLineups(); syncGameLineupPage(true); }
     if (button.dataset.tab === 'account') {
       renderAccounts();

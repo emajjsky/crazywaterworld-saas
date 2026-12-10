@@ -9,6 +9,7 @@ const COIN = '家园币', SHOP = 15;
 const requests = {
   freeStamina: ['DualCombineBuyStaminaRequest', 'DualCombineBuyStaminaResponse'],
   freeBox: ['BuyShopProductRequest'], submitOrders: ['DualCombineSubmitOrderRequest'],
+  produceMaterials: ['DualCombineProduceRequest', 'DualCombineProduceResponse'],
   takeWarehouse: ['DualCombineTakeFromWarehouseRequest', 'DualCombineTakeFromWarehouseResponse'],
   mergeOrders: ['DualCombineMoveRequest', 'DualCombineMoveResponse'],
   warehouseBuffer: ['DualCombinePutToWarehouseRequest', 'DualCombinePutToWarehouseResponse'],
@@ -141,6 +142,11 @@ function businessConfirmed(expected, state) {
       // Expiration alone is not a receipt: the submitted ingredients must also be gone.
       return expected.ingredients.every(({ uids, num }) => uids.filter(uid => !current.has(uid)).length >= num);
     }
+    case 'produceMaterials': {
+      const produced = state.cells.some(cell => cell.state === 2 && cell.piece
+        && !expected.beforeUids.includes(cell.piece.uid));
+      return state.stamina < expected.staminaBefore && produced;
+    }
     default: return false;
   }
 }
@@ -177,6 +183,7 @@ function plan(config, state, options) {
       if (state.coins - coinCost < pref.keepCoins) reason ||= '家园币不足或低于保留量';
       if (used + coinCost > pref.dailyCoinLimit) reason ||= '今日家园币预算不足';
     }
+    if (kind === 'produceMaterials' && state.stamina <= pref.keepStamina) reason ||= '工坊体力不足，已达到保留值';
     if (requests[kind].some(name => !options.protocol?.[name] && !options.clientProtocol?.[name])) reason ||= '当前协议缺少此操作';
     if (kind === 'warehouseBuffer' && [...requests.takeWarehouse, ...requests.mergeOrders].some(name => !options.protocol?.[name] && !options.clientProtocol?.[name]))
       reason ||= '当前协议缺少后续取料或合成操作';
@@ -256,6 +263,18 @@ function plan(config, state, options) {
         { ...evidence, from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
     }
   }
+  const needsProduction = orders.some(order => !order.ready && order.requirements.some(row =>
+    row.board + row.warehouse < row.num));
+  if (needsProduction && state.emptyCells > 0) {
+    const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
+    const producers = state.cells.filter(cell => cell.state === 2 && cell.piece
+      && table(config, 'DualCombinePieceCfg').find(row => row.pieceId === cell.piece.id)?.type === '生产器');
+    for (const cell of producers) {
+      const target = digest([cell.cellId, state.stamina, beforeUids, state.emptyCells]);
+      add('produceMaterials', target, { cellId: cell.cellId }, '生产工坊材料', 0, '',
+        { staminaBefore: state.stamina, beforeUids, producerCellId: cell.cellId });
+    }
+  }
   if (next) add('upgrade', next.level, {}, `家园 ${state.level} → ${next.level} 级`, 0,
     state.level === 0 ? '请先在游戏完成家园开启引导' : conditions.filter(row => !row.met).map(row => `${row.label} ${row.have}/${row.need}`).join('；'));
   const floors = table(config, 'HomelandFloorCfg').map(row => {
@@ -316,6 +335,7 @@ export async function executeHomeland(client, config, options) {
     && (action.kind !== 'warehouseBuffer' || settingsOf(options).warehouseBuffer && settingsOf(options).takeWarehouse)
     && (!options.automatic || homelandEnabled(options.getSettings())
     && settingsOf(options)[action.kind] === true
+    && (action.kind !== 'produceMaterials' || settingsOf(options).submitOrders === true)
     && (action.kind !== 'takeWarehouse' || settingsOf(options).submitOrders === true)
     && (action.kind !== 'mergeOrders' || settingsOf(options).submitOrders === true)
     && (action.kind !== 'warehouseBuffer' || settingsOf(options).submitOrders === true)
@@ -358,7 +378,16 @@ export async function executeHomeland(client, config, options) {
     const after = await snapshot(client, config, { ...options, enabled: active });
     if (!fullyConfirmed(action.expected, after)) throw Error('等待游戏回读确认进度与库存');
     ledger.confirm(hold);
-    const result = { status: 'confirmed', ok: true, message: action.detail + '，已确认', label: action.detail };
+    let message = action.detail + '，已确认';
+    if (action.kind === 'produceMaterials') {
+      const piece = after.cells.find(cell => cell.state === 2 && cell.piece
+        && !action.expected.beforeUids.includes(cell.piece.uid))?.piece;
+      if (piece) {
+        const name = pieceName(config, piece.id), change = state.stamina - after.stamina;
+        message = `家园工坊已生产材料（${name}），体力 ${state.stamina}→${after.stamina}（-${change}），保留体力 ${settingsOf(options).keepStamina}`;
+      }
+    }
+    const result = { status: 'confirmed', ok: true, message, label: message };
     try { await options.guard.after(step, ticket, result); } catch { /* A failed observer cannot undo confirmed business and inventory evidence. */ }
     return result;
   } catch (error) {
@@ -388,8 +417,9 @@ export async function runHomeland(client, config, options) {
       reconcile(options, state);
       const view = plan(config, state, { ...options, clientProtocol: client.protocol });
       const current = settingsOf(options);
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'upgrade', 'unlockFloors', 'clean', 'tech'];
+      const priority = ['freeStamina', 'freeBox', 'mergeOrders', 'produceMaterials', 'submitOrders', 'warehouseBuffer', 'takeWarehouse', 'upgrade', 'unlockFloors', 'clean', 'tech'];
       const candidates = view.actions.filter(action => current[action.kind] === true
+        && (action.kind !== 'produceMaterials' || current.submitOrders)
         && (action.kind !== 'takeWarehouse' || current.submitOrders)
         && (action.kind !== 'mergeOrders' || current.submitOrders)
         && (action.kind !== 'warehouseBuffer' || current.submitOrders && current.takeWarehouse)

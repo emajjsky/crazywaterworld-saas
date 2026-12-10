@@ -398,7 +398,7 @@ try {
       assert.deepEqual((await api('货轮筛选乙', '/api/settings')).body.settings.treasure.qualities, ['ORANGE', 'PURPLE', 'BLUE']);
       const f = treasureCycleFixture(), session = app.sessions.get('货轮筛选甲'); small(f); session.client = f.client; session.player = f.player; session.paused = false;
       let view = await api('货轮筛选甲', '/api/settings/preview', { settings: s, category: 'world' });
-      assert.equal(view.status, 200); assert(view.body.actions.some(a => a.kind === 'treasureDispatch'), JSON.stringify(view.body));
+      assert.equal(view.status, 200, JSON.stringify(view.body)); assert(view.body.actions.some(a => a.kind === 'treasureDispatch'), JSON.stringify(view.body));
       s.treasure.qualities = ['ORANGE']; view = await api('货轮筛选甲', '/api/settings/preview', { settings: s, category: 'world' });
       assert.equal(view.status, 200); assert.equal(view.body.actions.length, 0); assert.equal(session.loop.running, false); assert.deepEqual(f.client.writes, []);
     } finally { await app.close(); }

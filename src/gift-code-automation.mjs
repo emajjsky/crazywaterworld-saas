@@ -35,6 +35,9 @@ export function createGiftCodeAutomation({ library, accounts, targetFor, refresh
         });
         job.done.then(() => {
           const batch = job.rows.filter(row => row.batch === job.rows[0]?.batch);
+          const count = status => batch.filter(row => row.status === status).length;
+          target.report?.('自动兑换完成：成功 ' + count('success') + '，已兑换 ' + count('used')
+            + '，拒绝 ' + count('rejected') + '，待确认 ' + count('unknown') + '，未发送 ' + count('skipped'));
           if (batch.some(row => row.status === 'skipped' || row.promptName === 'GIFT_CODE_TOO_MANY_REQUESTS' || row.detail === '请求过于频繁')) {
             // A removed account must not be recreated by a late job completion.
             if (accounts().some(latest => latest.id === account.id)) library.retry(account.id, key);

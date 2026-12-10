@@ -2323,6 +2323,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         ...row, name: displayMaterial(config, row.id), sources: config?.materialSources(row.id), icon: materialIcon(row.id),
       })),
     };
+    if (!plan && survey.resFields) {
+      let guilds = null;
+      try { guilds = (await instance.request('AllGuildAbstractionRequest', {}, 'AllGuildAbstractionResponse')).guilds; }
+      catch { /* 资源田产量仍可显示，联盟等级暂时标为未同步。 */ }
+      const rows = resourceFieldRows(config, session.player, survey.resFields, guilds);
+      result.resFields = { ...survey.resFields, rows, totals: resourceFieldTotals(survey.resFields, rows) };
+    }
     if (plan) {
       let map = null, mapError;
       try {
@@ -3991,7 +3998,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const results=startGiftCodeBatch(targets,payload.library===true?null:payload.codes).map((result,index)=>({...result,...targets[index]}));
         const started=results.filter(result=>result.accepted);
         if(!started.length)throw Error(results.map(result=>result.title+'：'+result.error).join('；'));
-        for(const {done,session} of started)done.then(()=>emit(session,'info','礼包兑换完成，请查看账号结果汇总'),()=>emit(session,'error','礼包兑换中断，请核对游戏内奖励'));
+        for (const { done, session, id } of started) done.then(() => {
+          const rows = giftCodeStatus(id).rows, batch = rows.filter(row => row.batch === rows[0]?.batch);
+          const count = status => batch.filter(row => row.status === status).length;
+          emit(session, 'info', '礼包兑换 · 成功 ' + count('success') + '，已兑换 ' + count('used')
+            + '，拒绝 ' + count('rejected') + '，待确认 ' + count('unknown') + '，未发送 ' + count('skipped'));
+        }, () => emit(session, 'error', '礼包兑换中断，请核对游戏内奖励'));
         if(started.length>1)Promise.allSettled(started.map(result=>result.done)).then(()=>emit(null,'info','批量礼包兑换结束：共 '+started.length+' 个账号，请查看账号结果汇总'));
         json({accepted:started.length,results:results.map(({id,title,accepted,error})=>({id,title,accepted,error}))});return;
       }
@@ -6112,7 +6124,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function giftCodeTarget(account) {
     const id = account.id, session = sessionFor(id), generation = session.generation;
-    return { id, session, title: describeAccount(account).title, blocked: session.paused ? '账号已暂停托管' : '', dispatch: (action, { shouldStart } = {}) => {
+    return { id, session, title: describeAccount(account).title, blocked: session.paused ? '账号已暂停托管' : '',
+      report: message => emit(session, 'info', '礼包兑换 · ' + message),
+      dispatch: (action, { shouldStart } = {}) => {
       const latest = loadStore().accounts.find(item => item.id === id);
       if (!latest || session.generation !== generation || session.paused) throw Error('原账号连接已变化');
       return progressionJob(session, latest, 'gift-code-redeem', null, action, { shouldStart });

@@ -268,6 +268,7 @@ const extra = [
   'tools/selftest-sixteen-comments.mjs',
   'tools/selftest-target-limits.mjs',
   'tools/selftest-treasure-cycle.mjs',
+  'tools/selftest-treasure-migration.mjs',
   'tools/selftest-treasure-follow-repeat.mjs',
   'tools/selftest-treasure-speed.mjs',
   'tools/selftest-treasure-loot.mjs',

@@ -59,7 +59,7 @@ function quantity(value) {
   return n >= 0n && n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : null;
 }
 
-function cityDistance(map, sourceCityId, targetCityId) {
+export function cityDistance(map, sourceCityId, targetCityId) {
   if (![map?.width, map?.tileWidth, map?.tileHeight].every(n => typeof n === 'number' && n > 0 && Number.isFinite(n))) return null;
   const from = map.cityInfo?.[sourceCityId]?.gridIdx, to = map.cityInfo?.[targetCityId]?.gridIdx;
   if (!integer(from) || !integer(to)) return null;

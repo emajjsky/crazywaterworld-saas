@@ -12,11 +12,11 @@ import { LOG_GROUPS } from "../log-categories.mjs"
 
 // 手机底栏使用短名。
 const tabs = [
+  ["account", "账号", "账号", CircleUserRound],
   ["overview", "总览", "总览", LayoutDashboard],
   ["settings", "挂机配置", "配置", Settings2], ["manual", "建筑一览", "建筑", Building2],
   ["stages", "挑战", "挑战", Swords], ["lineups", "阵容", "阵容", UsersRound],
   ["activities", "活动", "活动", CalendarDays], ["resources", "杂项", "杂项", Boxes],
-  ["account", "账号", "账号", CircleUserRound],
 ] as const
 
 const themes = [["system", "跟随系统", Monitor], ["light", "白天", Sun], ["dark", "黑夜", Moon]] as const
