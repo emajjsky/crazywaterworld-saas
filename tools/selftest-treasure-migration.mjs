@@ -4,7 +4,7 @@ import { migrateIdleTreasureFleets } from '../src/treasure-loot.mjs';
 
 const player = { playerId: '1001', guildId: '2007', worldId: 3001001, scenarioId: 1 };
 const cities = [
-  { id: 1, name: '水都', guildIndex: 0 }, { id: 2, name: '山景城', guildIndex: 0 },
+  { id: 1, name: '水之都', guildIndex: 0 }, { id: 2, name: '山景城', guildIndex: 0 },
   { id: 10, name: '南港', guildIndex: 7 }, { id: 11, name: '北港', guildIndex: 7 },
 ];
 const config = { tables: { '1_CityCfg': { data: cities } } };

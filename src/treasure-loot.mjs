@@ -109,15 +109,15 @@ const waitingForTreasure = preferences => normalQualities(preferences).length
 function migrationTargets(config, scenarioId, world, map, guildIdx) {
   const cities = rows(config, scenarioId + '_CityCfg'), own = (world?.cities ?? []).filter(city => city.guildIdx === guildIdx);
   if (!Array.isArray(world?.cities) || !own.length) return { destinations: [], reason: '未同步己方城池归属' };
-  const landmarks = ['水都', '山景城'].map(name => cities.find(city => typeof city.name === 'string' && city.name.includes(name)));
-  if (landmarks.some(city => !city)) return { destinations: [], reason: '未同步水都或山景城地标配置' };
+  const landmarks = cities.filter(city => ['水都', '水之都', '山景城'].includes(city.name));
+  if (!landmarks.length) return { destinations: [], reason: '当前场景未同步水都或山景城地标配置' };
   const destinations = [];
   for (const landmark of landmarks) {
     const nearest = own.map(city => ({ city, distance: cityDistance(map, landmark.id, city.id) }))
       .filter(row => row.distance !== null).sort((a, b) => a.distance - b.distance || a.city.id - b.city.id)[0];
     if (!nearest) return { destinations: [], reason: '地标或己方城池的地图坐标未同步' };
     if (!destinations.some(row => row.cityId === nearest.city.id))
-      destinations.push({ cityId: nearest.city.id, name: nearest.city.name, landmark: landmark.name });
+      destinations.push({ cityId: nearest.city.id, name: cities.find(city => city.id === nearest.city.id)?.name ?? '城池 ' + nearest.city.id, landmark: landmark.name });
   }
   return { destinations, reason: '' };
 }
@@ -131,15 +131,19 @@ function nearestMigrationTarget(fleet, destinations, map) {
 
 export async function migrateIdleTreasureFleets(client, config, player, preferences, ledger, { enabled, canUseFleet = () => true, mapLoader = loadMapAsset, getSettings }) {
   const report = [], worldId = exactAutomationId(player.worldId), guildId = exactAutomationId(player.guildId);
-  const stop = () => !enabled() || !client.connected || getSettings().treasure !== preferences || !preferences.migrateIdleFleets;
+  const playerId = exactAutomationId(player.playerId), epoch = client.connectionEpoch, scenarioId = player.scenarioId || 1;
+  const stop = () => !enabled() || !client.connected || getSettings().treasure !== preferences || !preferences.migrateIdleFleets
+    || epoch !== client.connectionEpoch || exactAutomationId(player.playerId) !== playerId
+    || exactAutomationId(player.guildId) !== guildId || exactAutomationId(player.worldId) !== worldId || (player.scenarioId || 1) !== scenarioId;
   if (!preferences.migrateIdleFleets) return report;
-  const scenarioId = player.scenarioId || 1, guildIdx = Number(BigInt(guildId) % 1000n);
+  const guildIdx = guildId ? Number(BigInt(guildId) % 1000n) : 0;
   const request = async name => {
     if (!client.protocol?.[name + 'Request'] || !client.protocol?.[name + 'Response']) throw Error('当前协议缺少 ' + name + ' 请求');
     return client.request(name + 'Request', {}, name + 'Response', 8000);
   };
   try {
-    if (!worldId || !guildId || !guildIdx) throw Error('无法确认迁移账号与联盟身份');
+    if (!worldId || !playerId || !guildIdx) throw Error('无法确认迁移账号与联盟身份');
+    if (!client.protocol?.MoveFleetsToCityRequest) throw Error('当前协议不支持城池迁移');
     const [world, own, water, guild] = await Promise.all([
       client.request('WorldInfoRequest', { screenCenter: { x: 0, y: 0 } }, 'WorldInfoResponse', 8000),
       request('MyFleets'), request('OnWater'), request('GuildInfo'),
@@ -156,7 +160,8 @@ export async function migrateIdleTreasureFleets(client, config, player, preferen
       if (matches.length !== 1) continue;
       const fleet = matches[0];
       const target = nearestMigrationTarget(fleet, selection.destinations, map);
-      if (!target || !fleetAtHome(fleet) || fleet.state !== 1 || fleet.treasureLootUid > 0 || fleet.chipWar?.rewardTs > 0)
+      if (!target || !fleetAtHome(fleet) || fleet.targetCityId > 0 || fleet.targetGridIdx > 0
+        || fleet.owner && exactAutomationId(fleet.owner.playerId) !== playerId)
         continue;
       if (fleet.cityId === target.cityId) continue;
       const held = isFleetReserved(client, buildingId) || !canUseFleet(buildingId);
@@ -172,10 +177,10 @@ export async function migrateIdleTreasureFleets(client, config, player, preferen
       let entry;
       try {
         await client.sendWatch('MoveFleetsToCityRequest', { buildingId: [buildingId], cityId: target.cityId }, { window: 600,
-          beforeSend() { if (stop()) throw Object.assign(Error('设置或连接已变化，取消地标迁移'), { notSent: true, request: 'MoveFleetsToCityRequest' }); } });
+          beforeSend() { if (stop() || !canUseFleet(buildingId)) throw Object.assign(Error('设置、连接或舰队占用已变化，取消地标迁移'), { notSent: true, request: 'MoveFleetsToCityRequest' }); } });
         const latest = await request('MyFleets');
         const fresh = latest.fleets?.filter(row => row.buildingId === buildingId);
-        if (fresh?.length === 1 && ((fresh[0].state === 2 && fresh[0].targetCityId === target.cityId)
+        if (!stop() && fresh?.length === 1 && ((fresh[0].state === 2 && fresh[0].targetCityId === target.cityId)
           || fresh[0].cityId === target.cityId && fleetAtHome(fresh[0]))) {
           ledger.confirm(ticket);
           entry = { ok: true, status: 'confirmed', step: { label: `${buildingId}迁往${target.name}（${target.landmark}最近己城）` } };
@@ -681,8 +686,7 @@ export async function runTreasureLoot(client, protocol, config, player, { getSet
     for (const entry of migrations) {
       results.push(entry); onStep?.({ ...entry, category: '地标迁移', taskKey: '万吨巨轮' });
     }
-    if (migrations.some(entry => entry.status !== 'confirmed') && migrations.length) return { results, notes: [] };
-    if (migrations.length) await new Promise(resolve => setTimeout(resolve, 0));
+    if (migrations.some(entry => entry.status === 'unknown')) return { results, notes: [] };
     const baseline = ledger.keyRecords();
     const preferences = getSettings().treasure;
     const snapshot = await readTreasureLoot(client, protocol, config, player, { preferences, skipFullTargets: true });
@@ -820,7 +824,7 @@ export async function runTreasureLoot(client, protocol, config, player, { getSet
       }
     }
     const quotaComplete = !snapshot.reason && !snapshot.rewardStatusReason && preferences === getSettings().treasure &&
-      preferences.participationMode === 'untilFull' && !preferences.chase && !preferences.recallSilicon &&
+      preferences.participationMode === 'untilFull' && !preferences.chase && !preferences.recallSilicon && !preferences.migrateIdleFleets &&
       snapshot.todayRewardTimes >= snapshot.rewardLimit && dayNumber(snapshot.now) === dayNumber(serverNow(client)) &&
       preferences.fleetIds.every(id => {
         const fleet = snapshot.fleets.find(row => row.buildingId === id);

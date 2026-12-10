@@ -22,6 +22,7 @@ export const homelandTables = {
     { floor: 2, unlockLevel: 3, taskIds: [3] },
   ],
   HomelandCleanTaskCfg: [1, 2, 3].map(id => ({ id, cost: ['家园币', id + 2], rewards: [['藏品券', 1]] })),
+  DualCombineProduceCfg: [{ produceid: '钩1', cost: 1 }],
   DualCombinePieceCfg: [
     ...[1, 2, 3, 4].map(level => ({ pieceId: '鱼' + level, pieceGroup: '鱼', type: level < 3 ? '普通' : '产品',
       name: ['鱼', '生鱼片', '鱼饼', '鱼丸'][level - 1], level, nextId: level < 4 ? '鱼' + (level + 1) : '', price: level })),

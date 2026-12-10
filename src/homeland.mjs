@@ -145,7 +145,7 @@ function businessConfirmed(expected, state) {
     case 'produceMaterials': {
       const produced = state.cells.some(cell => cell.state === 2 && cell.piece
         && !expected.beforeUids.includes(cell.piece.uid));
-      return state.stamina < expected.staminaBefore && produced;
+      return state.stamina <= expected.staminaBefore - expected.staminaCost && produced;
     }
     default: return false;
   }
@@ -183,7 +183,7 @@ function plan(config, state, options) {
       if (state.coins - coinCost < pref.keepCoins) reason ||= '家园币不足或低于保留量';
       if (used + coinCost > pref.dailyCoinLimit) reason ||= '今日家园币预算不足';
     }
-    if (kind === 'produceMaterials' && state.stamina <= pref.keepStamina) reason ||= '工坊体力不足，已达到保留值';
+    if (kind === 'produceMaterials' && state.stamina - evidence.staminaCost < pref.keepStamina) reason ||= '工坊体力不足，已达到保留值';
     if (requests[kind].some(name => !options.protocol?.[name] && !options.clientProtocol?.[name])) reason ||= '当前协议缺少此操作';
     if (kind === 'warehouseBuffer' && [...requests.takeWarehouse, ...requests.mergeOrders].some(name => !options.protocol?.[name] && !options.clientProtocol?.[name]))
       reason ||= '当前协议缺少后续取料或合成操作';
@@ -263,16 +263,18 @@ function plan(config, state, options) {
         { ...evidence, from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
     }
   }
-  const needsProduction = orders.some(order => !order.ready && order.requirements.some(row =>
+  const needsProduction = orders.some(order => (!order.expiresAt || order.expiresAt > state.now) && !order.ready && order.requirements.some(row =>
     row.board + row.warehouse < row.num));
   if (needsProduction && state.emptyCells > 0) {
     const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
     const producers = state.cells.filter(cell => cell.state === 2 && cell.piece
       && table(config, 'DualCombinePieceCfg').find(row => row.pieceId === cell.piece.id)?.type === '生产器');
     for (const cell of producers) {
+      const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === cell.piece.id);
+      if (!Number.isSafeInteger(quote?.cost) || quote.cost <= 0) continue;
       const target = digest([cell.cellId, state.stamina, beforeUids, state.emptyCells]);
       add('produceMaterials', target, { cellId: cell.cellId }, '生产工坊材料', 0, '',
-        { staminaBefore: state.stamina, beforeUids, producerCellId: cell.cellId });
+        { staminaBefore: state.stamina, staminaCost: quote.cost, beforeUids, producerCellId: cell.cellId });
     }
   }
   if (next) add('upgrade', next.level, {}, `家园 ${state.level} → ${next.level} 级`, 0,
@@ -359,6 +361,7 @@ export async function executeHomeland(client, config, options) {
     const beforeSend = () => {
       const latest = settingsOf(options);
       if (!permitted() || (action.expected.day !== undefined && dayOf(clock(client)) !== action.expected.day)
+        || (action.kind === 'produceMaterials' && final.stamina - action.expected.staminaCost < latest.keepStamina)
         || (action.coinCost && (final.coins - action.coinCost < latest.keepCoins
           || ledger.snapshot().counters.homelandCoins > latest.dailyCoinLimit))) throw Object.assign(Error('开关、预算、日期或连接已变化'), { notSent: true });
       if (['submitOrders', 'mergeOrders', 'takeWarehouse', 'warehouseBuffer'].includes(action.kind)) {
@@ -417,7 +420,7 @@ export async function runHomeland(client, config, options) {
       reconcile(options, state);
       const view = plan(config, state, { ...options, clientProtocol: client.protocol });
       const current = settingsOf(options);
-      const priority = ['freeStamina', 'freeBox', 'mergeOrders', 'produceMaterials', 'submitOrders', 'warehouseBuffer', 'takeWarehouse', 'upgrade', 'unlockFloors', 'clean', 'tech'];
+      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'warehouseBuffer', 'takeWarehouse', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech'];
       const candidates = view.actions.filter(action => current[action.kind] === true
         && (action.kind !== 'produceMaterials' || current.submitOrders)
         && (action.kind !== 'takeWarehouse' || current.submitOrders)
