@@ -64,7 +64,7 @@ try {
     throw '上传部署归档失败。'
   }
 
-  $deployCommand = "set -e; tar -xf $remoteArchive -C /opt/crazywaterworld; rm -f $remoteArchive; cd /opt/crazywaterworld; npm ci --no-audit --no-fund; cd gateway; npm ci --no-audit --no-fund; cd ..; npm run build:ui; systemctl restart crazywaterworld-gateway; test `$(systemctl is-active crazywaterworld-gateway) = active; test `$(curl --max-time 15 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/platform/login) = 200; test `$(curl --max-time 15 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:9080/platform/admin) = 302; sha256sum src/homeland.mjs src/world.mjs src/ui/dist/client/console-client.js; ls -lh $backup"
+  $deployCommand = "set -e; tar -xf $remoteArchive -C /opt/crazywaterworld; rm -f $remoteArchive; cd /opt/crazywaterworld; npm ci --no-audit --no-fund; cd gateway; npm ci --no-audit --no-fund; cd ..; npm run build:ui; systemctl restart crazywaterworld-gateway; test `$(systemctl is-active crazywaterworld-gateway) = active; test `$(curl --retry 20 --retry-connrefused --retry-delay 2 --retry-max-time 60 --max-time 15 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/platform/login) = 200; test `$(curl --retry 20 --retry-connrefused --retry-delay 2 --retry-max-time 60 --max-time 15 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:9080/platform/admin) = 302; sha256sum src/homeland.mjs src/world.mjs src/ui/dist/client/console-client.js; ls -lh $backup"
   & ssh.exe @sshArguments "root@$HostAddress" $deployCommand
   if ($LASTEXITCODE -ne 0) {
     throw '部署、网关重启或本机健康检查失败，请检查京东云网关日志。'
