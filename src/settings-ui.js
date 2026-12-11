@@ -690,6 +690,11 @@ function configSet(key, value) {
   if (key === 'farm.plantMode') {
     draft.farm.plantingEnabled = true;
     if (value !== 'native') draft.farm.seedFactory = true;
+    if (value === 'custom') {
+      const configured = new Set(draft.farm.crops.map(crop => crop.id));
+      draft.farm.crops.push(...(configEditor.data?.catalog?.crops ?? [])
+        .filter(crop => !configured.has(crop.value)).map(crop => ({ id: crop.value, target: 50 })));
+    }
   }
   if (key === 'farm.plantingEnabled' && value && draft.farm.plantMode !== 'native') draft.farm.seedFactory = true;
   if (key === 'farm.autoPlant' || key === 'farm.customPlant') {
@@ -713,6 +718,7 @@ function configSet(key, value) {
   }
   configRenderUsage();
   if (key === 'factory.demandPriority') for (const widget of configEditor.widgets.values()) widget.refresh?.();
+  if (key === 'farm.plantMode') configEditor.widgets.get('farm.crops')?.refresh?.();
   if (hadPreview || $('config-preview-result').childNodes.length) clear($('config-preview-result')).append(el('p', 'config-help', '草稿已更改，请重新预览计划。'));
   configUpdateVisibility();
   configEditor.saveRetries = 0;
@@ -1944,6 +1950,16 @@ async function configLoad(force = false) {
     configEditor.playerData = null; configEditor.playerRequest = null; configEditor.playerError = ''; configEditor.worldPlayers = {};
     $('config-account-name').textContent = (accounts.find(row => row.id === account)?.title || '当前账号') + '的挂机配置';
     configRender(); configCompatibilityMessage(data);
+    if (configEditor.draft.farm.plantingEnabled && configEditor.draft.farm.plantMode === 'custom') {
+      const availableCrops = data.catalog?.crops ?? [];
+      const configuredCrops = new Set(configEditor.draft.farm.crops.map(crop => crop.id));
+      const missingCrops = availableCrops.filter(crop => !configuredCrops.has(crop.value));
+      if (missingCrops.length) {
+        const crops = configEditor.draft.farm.crops.map(crop => ({ ...crop, target: crop.target || 50 }));
+        crops.push(...missingCrops.map(crop => ({ id: crop.value, target: 50 })));
+        configSet('farm.crops', crops);
+      }
+    }
     return data;
   } catch (error) { if (account === current && version === configEditor.serial) configMessage(error.message, 'error'); }
   finally {
@@ -2799,10 +2815,16 @@ function configCropEditor(spec, id) {
     const available = options.filter(item => !values.some(row => row.id === item.value));
     const blank = el('option', '', available.length ? '选择作物' : '已添加全部作物'); blank.value = ''; select.append(blank);
     for (const item of available) { const option = el('option', '', item.label); option.value = item.value; select.append(option); }
-    const button = configButton('添加作物', () => { if (select.value) { configSet(spec.key, [...configGet(spec.key), { id: select.value, target: 0 }]); paint(); } }); button.disabled = true;
+    const button = configButton('添加作物', () => { if (select.value) { configSet(spec.key, [...configGet(spec.key), { id: select.value, target: 50 }]); paint(); } }); button.disabled = true;
     select.disabled = !available.length; select.onchange = () => { button.disabled = !select.value; };
-    add.append(select, button); root.append(list, add);
+    const fillAll = configButton('全部作物设为50件', () => {
+      configSet(spec.key, options.map(item => ({ id: item.value, target: 50 })));
+      paint();
+    });
+    fillAll.disabled = !options.length;
+    add.append(select, button, fillAll); root.append(list, add);
   }
+  root.refresh = paint;
   paint(); return root;
 }
 

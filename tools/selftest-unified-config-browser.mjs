@@ -27,6 +27,7 @@ fs.writeFileSync(process.env.CW_CONFIG_PACK, JSON.stringify([[1, 'HeroCfg', { da
   [4, 'BuildingCfg', { data: [{ buildingType: '精铁厂', name: '冶炼厂' }, { buildingType: '海水厂', name: '海水提取厂' }] }],
   [5, 'BuildingUpgradeCfg', { data: [{ buildingType: '精铁厂', product: [['精铁', 1]] }] }],
   [6, 'ItemJumpCfg', { data: [{ id: '耐火砖', accessList: ['折扣商店'] }] }],
+  [13, 'FarmlandPlantCfg', { data: ['橡胶', '小麦', '玉米'].map(id => ({ id, material: [id + '种子', 1], time: 60, produceNum: 5 })) }],
   [9, 'BuildingProduceCfg', { data: [...['耐火砖','高温合金','精铁'].map(itemId => ({ itemId,buildType:'精铁厂',unlockLevel:1,produceTime:20,costItem:[] })),
     {itemId:'淡水',buildType:'海水厂',unlockLevel:1,produceTime:5,costItem:[]}] }],
   [7, 'TrialRaidCfg', { data: ['英雄经验副本', '强化石副本', '海兽经验副本'].map((title, i) => ({ raidId: i + 1, title })) }],
@@ -101,6 +102,48 @@ try {
   assert(Math.abs(tabBounds.x - toolbarBounds.x) < 1, '桌面分类标签与账号信息左对齐');
   await page.screenshot({ path: path.join(output, 'config-navigation-desktop.png'), animations: 'disabled',
     clip: { x: toolbarBounds.x, y: toolbarBounds.y, width: toolbarBounds.width, height: tabBounds.y + tabBounds.height - toolbarBounds.y + 8 } });
+  {
+    await group('farm');
+    const farm = page.locator('#config-group-farm');
+    await farm.getByRole('switch', { name: '开启种植', exact: true }).click();
+    await saved();
+    await farm.getByRole('button', { name: '开启种植，展开下级设置', exact: true }).click();
+    await farm.locator('#config-field-farm-plantMode input[type="radio"][value="custom"]').evaluate(input => input.click());
+    await saved();
+    const modeDisclosure = farm.getByRole('button', { name: '种植模式，展开下级设置', exact: true });
+    if (await modeDisclosure.count()) await modeDisclosure.click();
+    const cropRows = () => farm.locator('#config-field-farm-crops .config-order-row');
+    const savedCrops = loadAutomationSettings('config-a').settings.farm.crops;
+    assert.deepEqual(savedCrops, ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 50 })));
+    assert.equal(await cropRows().count(), 3, await farm.innerText());
+    await cropRows().nth(0).getByRole('spinbutton', { name: '橡胶备货数量' }).fill('12');
+    await saved();
+    await cropRows().nth(2).getByRole('button', { name: '移除作物玉米', exact: true }).click();
+    await saved();
+    await cropRows().nth(1).getByRole('button', { name: '移除作物小麦', exact: true }).click();
+    await saved();
+    await farm.locator('#config-field-farm-plantMode input[type="radio"][value="demand"]').evaluate(input => input.click());
+    await saved();
+    await farm.locator('#config-field-farm-plantMode input[type="radio"][value="custom"]').evaluate(input => input.click());
+    await saved();
+    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops,
+      [{ id: '橡胶', target: 12 }, { id: '小麦', target: 50 }, { id: '玉米', target: 50 }]);
+    await farm.getByRole('button', { name: '全部作物设为50件', exact: true }).click();
+    await saved();
+    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops, ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 50 })));
+    await page.reload(); await openConfig(); await group('farm');
+    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops, savedCrops);
+    console.log('通过：选择自定义种植时自动填入全部作物且默认50件，支持一键重置全部水位并保存');
+  }
+  {
+    const entry = loadAutomationSettings('config-a');
+    entry.settings.farm.crops = [{ id: '橡胶', target: 0 }];
+    saveAutomationSettings('config-a', entry.settings, { revision: entry.revision });
+    await page.reload(); await openConfig(); await group('farm');
+    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops,
+      ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 50 })));
+    console.log('通过：旧自定义配置载入时补齐全部作物并将缺省水位补到50件');
+  }
   {
     await group('rewards');
     const rewards = page.locator('#config-group-rewards');
