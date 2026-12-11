@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createWechatQrSession } from './wechat/qr-session.mjs';
+import { requestHttpsResponse } from './wechat/https-transport.mjs';
 import { getWechatLoginCode } from './wechat/code-client.mjs';
 import { createWechatDevice } from './wechat/device.mjs';
 import { exchangeWechatGameCode, WECHAT_GAME_APPID } from './wechat/game-auth.mjs';
@@ -26,7 +27,7 @@ function abortable(promise, signal) {
 // authorization cookies, login buffer, protocol keys and wx.login code stay in
 // memory and are released as soon as the exchange ends or the user cancels.
 export function createWechatLogin({ createQr = createWechatQrSession, getCode = nativeLoginCode,
-  exchange = exchangeWechatGameCode, fetcher = fetch, now = Date.now, startTimeoutMs = 60000,
+  exchange = exchangeWechatGameCode, fetcher = requestHttpsResponse, now = Date.now, startTimeoutMs = 60000,
   authorizationTimeoutMs = 120000, capturedTimeoutMs = 600000, pollDelayMs = 250, onEvent } = {}) {
   let current = null, closed = false;
   const snapshot = s => ({ id: s?.id ?? null, phase: s?.phase ?? 'cancelled', qrImage: s?.qrImage ?? null,

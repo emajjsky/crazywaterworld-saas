@@ -2,6 +2,7 @@
 // YYB-Go-Enhanced v0.3.10 (9d5e2bd), internal/qr/qr.go. Other providers omitted.
 import { createHash, randomUUID } from 'node:crypto';
 import { createWechatHttp, throwIfAborted, withAbort } from './http.mjs';
+import { requestHttpsResponse } from './https-transport.mjs';
 import { fetchWechatLoginBuffer } from './login-buffer.mjs';
 
 const CALLBACK = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth';
@@ -34,7 +35,7 @@ function imageMime(bytes) {
   throw Error('微信二维码图片无效，请检查网络后重试');
 }
 
-export async function createWechatQrSession({ fetcher = fetch, signal, now = Date.now, timeoutMs = 20000, pollTimeoutMs = 35000, ttlMs = 300000, authorizationTimeoutMs = 120000 } = {}) {
+export async function createWechatQrSession({ fetcher = requestHttpsResponse, signal, now = Date.now, timeoutMs = 20000, pollTimeoutMs = 35000, ttlMs = 300000, authorizationTimeoutMs = 120000 } = {}) {
   throwIfAborted(signal);
   if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > 300000) throw Error('二维码有效期设置无效');
   if (!Number.isSafeInteger(authorizationTimeoutMs) || authorizationTimeoutMs < 1 || authorizationTimeoutMs > 120000) throw Error('微信授权有效期设置无效');

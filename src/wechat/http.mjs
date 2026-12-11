@@ -1,4 +1,5 @@
 // In-process transport for the WeChat/YYB QR handshake. No cookies are persisted.
+import { requestHttpsResponse } from './https-transport.mjs';
 const HOSTS = new Set(['open.weixin.qq.com', 'long.open.weixin.qq.com', 'yybadaccess.3g.qq.com']);
 const cookieName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const cookieValue = /^[\x21-\x7e]*$/;
@@ -33,7 +34,7 @@ function responseCookies(headers) {
   return String(headers.get('set-cookie') || '').split(/,(?=\s*[!#$%&'*+.^_`|~0-9A-Za-z-]+=)/).filter(Boolean);
 }
 
-export function createWechatHttp({ fetcher = fetch, now = Date.now } = {}) {
+export function createWechatHttp({ fetcher = requestHttpsResponse, now = Date.now } = {}) {
   const jar = new Map();
   function remember(url, headers) {
     const accepted = [];
