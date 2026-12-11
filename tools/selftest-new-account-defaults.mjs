@@ -62,7 +62,9 @@ function enabledFields(value, prefix = '') {
 }
 function assertEnabledSettings(settings, allowed = []) {
   // 装备、海商和巨轮的默认子选项均受各自的总开关控制。
-  assert.deepEqual(enabledFields(settings).sort(), ['ads.noPrivilege', 'forge.collect', 'forge.craft', 'merchant.knownPortChains', 'treasure.outboundSpeedUp', ...allowed].sort());
+  assert.deepEqual(enabledFields(settings).sort(), ['ads.noPrivilege', 'forge.collect', 'forge.craft',
+    'homeland.autoMerge', 'homeland.useStaminaBottles', 'homeland.workshopEnabled',
+    'merchant.knownPortChains', 'treasure.outboundSpeedUp', ...allowed].sort());
   assert.equal(settings.merchant.enabled, false);
   assert.equal(settings.forge.enabled, false);
   assert.equal(settings.forge.nativeAuto, false);

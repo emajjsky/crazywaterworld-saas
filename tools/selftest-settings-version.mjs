@@ -834,7 +834,11 @@ try {
       expected.seasonMerit = { enabled: false, targetRank: 0, leadMinutes: 0 };
       expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false, produceMaterials: false, mergeOrders: false, warehouseBuffer: false,
         takeWarehouse: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
+        workshopEnabled: true, autoMerge: true, useStaminaBottles: true, coinRewardLevel: 5,
+        buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0, buyFurniture: false,
+        furniturePriceOrder: 'highFirst', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
         keepCoins: 0, keepStamina: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };
+      expected.cityWar.followAssembly = false;
       expected.schedule.afkUpgrade = false;
       Object.assign(expected.weeklyActivity, { antiqueRecruitTickets: false, antiqueTicketLimit: 0 });
       expected.museum.targetFragments = [];
@@ -847,6 +851,7 @@ try {
       expected.treasure.largeShips = ['1', '2'];
       expected.treasure.migrateIdleFleets = false;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
+      Object.assign(expected.farm, { plantingEnabled: false, plantMode: 'demand', seedFactory: false, speedUpSources: [] });
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
       const entry = { settingsVersion: document.version, revision: 7, settings: document.settings };
       fs.writeFileSync(file, JSON.stringify({ version: document.version, accounts: { merchant: entry, other: entry } }));
@@ -953,7 +958,7 @@ try {
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 77);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 79);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

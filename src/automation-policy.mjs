@@ -10,6 +10,7 @@ import { captureSpendOperation } from './spend-evidence.mjs';
 import { createOperationLog } from './operation-log.mjs';
 import { activityTaskEnabled, activityProductionEnabled } from './activity-automation.mjs';
 import { residentMaterialReasons, residentMaterialRule, hasResidentMaterialRules } from './resident-materials.mjs';
+import { farmPlantMode, farmUsesManualPlanting, farmUsesNativePlanting } from './farm-settings.mjs';
 
 export class AutomationSkip extends Error {
   constructor(message) { super(message); this.code = 'AUTOMATION_SKIP'; }
@@ -33,9 +34,34 @@ export function automationWireId(value) {
 const gatherTasks = new Set(['autoFish', 'autoDive', 'autoSalvage', 'floaters', 'antiqueFloaters', 'fishEnhance', 'diveEnhance', 'salvageEnhance', 'diveKey']);
 const museumActions = new Set(['museumCollect', 'museumExplore', 'museumRevenue', 'museumAchievement', 'museumComplete', 'museumStart', 'museumGuide', 'museumExhibition', 'museumKeyword', 'museumCaseUnlock', 'museumCaseFinish']);
 
-export function worldPreferenceEnabled(settings, kind) {
+function farmSeedSupplyAllowed(settings, step, config) {
+  if (!step?.farmSeedSupply || !settings?.loop?.world || !settings.farm?.enabled || !farmUsesManualPlanting(settings.farm)
+    || !settings.farm.seedFactory) return false;
+  const cropIds = Array.isArray(step.farmSeedSupply.cropIds) ? new Set(step.farmSeedSupply.cropIds) : new Set();
+  if (!cropIds.size) return false;
+  const crops = config?.tables?.FarmlandPlantCfg?.data ?? [];
+  const selected = crops.filter(crop => cropIds.has(crop.id) && Array.isArray(crop.material) && crop.material[0]
+    && (farmPlantMode(settings.farm) !== 'custom' || settings.farm.crops.some(row => row.id === crop.id && row.target > 0)));
+  if (!selected.length) return false;
+  const seedIds = new Set(selected.map(crop => crop.material[0]));
+  const typeFor = buildingId => config?.tables?.BuildingUnlockCfg?.data?.find(row => row.buildingId === buildingId)?.buildingType
+    ?? (config?.tables?.BuildingCfg?.data ?? []).map(row => row.buildingType).filter(type => buildingId.endsWith(type))
+      .sort((a, b) => b.length - a.length)[0];
+  const buildingId = step.body?.buildingId;
+  if (typeof buildingId !== 'string' || typeFor(buildingId) !== '种子厂'
+    || settings.factory?.blockedCollectionTypes?.includes('种子厂')) return false;
+  if (step.request === 'StartFactoryProduceRequest') return seedIds.has(step.body.productId)
+    && (config?.tables?.BuildingProduceCfg?.data ?? []).some(row => row.itemId === step.body.productId
+      && row.buildType === '种子厂');
+  if (step.request === 'GainFactoryProduceRequest') return Array.isArray(step.expectedGains) && step.expectedGains.length > 0
+    && step.expectedGains.every(item => seedIds.has(item.id) && Number.isSafeInteger(item.num) && item.num > 0);
+  return false;
+}
+
+export function worldPreferenceEnabled(settings, kind, step = null, config = null) {
   if (!settings) return true;
   if (!activityTaskEnabled(settings, kind)) return false;
+  if (step?.farmSeedSupply) return farmSeedSupplyAllowed(settings, step, config);
   if (museumActions.has(kind) && settings.museum?.runEnabled === false) return false;
   if (['museumComplete', 'museumStart', 'museumGuide'].includes(kind) && !settings.museum?.enabled) return false;
   if (kind === 'museumRevenue' && !settings.museum?.revenue || kind === 'museumAchievement' && !settings.museum?.achievements) return false;
@@ -95,7 +121,9 @@ export function nativePreferenceEnabled(settings, key) {
     adSpeedUpProduce: () => settings.loop.world && settings.factory.enabled,
     adSpeedUpBuilding: () => settings.loop.world && settings.building.enabled,
     adSpeedUpMuseum: () => settings.loop.world,
-    speedUp: () => settings.loop.world && ((settings.building.enabled && settings.building.speedUp) || (settings.factory.enabled && (settings.factory.speedUp || settings.factory.speedUpSources.length)) || (settings.farm.enabled && settings.farm.speedUp)),
+    speedUp: () => settings.loop.world && ((settings.building.enabled && settings.building.speedUp)
+      || (settings.factory.enabled && (settings.factory.speedUp || settings.factory.speedUpSources.length))
+      || (settings.farm.enabled && (settings.farm.speedUp || settings.farm.speedUpSources.length))),
     paidGold: () => settings.loop.dailies && settings.gold.enabled,
     freeGold: () => settings.loop.dailies && settings.dailies.enabled,
     freeRecruit: () => settings.loop.dailies && settings.dailies.enabled,
@@ -135,7 +163,8 @@ export function factoryItemSpeedEnabled(factory, productId) {
 
 export function worldActionAllowed(settings, step, config) {
   if (!settings) return !step.refillRule && !step.queueReplan && !step.materialRule;
-  if (!worldPreferenceEnabled(settings, step.kind)) return false;
+  if (step.farmSeedSupply) return farmSeedSupplyAllowed(settings, step, config);
+  if (!worldPreferenceEnabled(settings, step.kind, step, config)) return false;
   if (step.kind === 'denyOrder') {
     if (step.materialRule === 'blockedMaterials') return step.requirements.some(item => settings.resident.blockedMaterials.includes(item.id));
     return step.materialRule ? settings.resident[step.materialRule] === true : settings.resident.reroll;
@@ -164,8 +193,11 @@ export function worldActionAllowed(settings, step, config) {
     if (step.factoryStrategy === 'nativeSimulation' && step.simulatedTargetsKey !== JSON.stringify(settings.factory.simulatedTargets ?? [])) return false;
   }
   if (step.request === 'FarmHarvestRequest') return settings.farm.enabled && settings.farm.harvest;
-  if (step.request === 'FarmPlantRequest') return settings.farm.enabled && (settings.farm.autoPlant || settings.farm.customPlant);
-  if (step.request === 'FarmSpeedUpRequest') return settings.farm.enabled && settings.farm.speedUp;
+  if (step.request === 'SetAutoFarmingRequest') return settings.farm.enabled
+    && (step.body?.isOn === true ? farmUsesNativePlanting(settings.farm) : !farmUsesNativePlanting(settings.farm));
+  if (step.request === 'FarmPlantRequest') return settings.farm.enabled && farmUsesManualPlanting(settings.farm);
+  if (step.request === 'FarmSpeedUpRequest') return settings.farm.enabled && (settings.farm.speedUp
+    || step.demandSources?.some(source => settings.farm.speedUpSources.includes(source) && activityProductionEnabled(settings, source)));
   return true;
 }
 
@@ -256,7 +288,7 @@ export function createActionGuard(client, getSettings, ledger, { enabled = () =>
     record.log.phase(confirmed ? 'confirmed' : 'unknown', confirmed ? 'confirmed' : 'pending', { reason: outcome?.reason });
   };
   return {
-    async before(step, { waterSnapshot } = {}) {
+    async before(step, { waterSnapshot, reservation } = {}) {
       let settings = getSettings?.();
       const planting = step.request === 'FarmPlantRequest';
       const exploring = step.request === 'MuseumStartExploreRequest';
@@ -273,7 +305,7 @@ export function createActionGuard(client, getSettings, ledger, { enabled = () =>
       // Legacy callers without detailed settings still share resource barriers.
       if (!settings && !costs.size && !step.factoryBatch && !producing) return null;
       if (!enabled()) throw new AutomationSkip('操作已暂停');
-      if (!worldPreferenceEnabled(settings, step.kind)) throw new AutomationSkip('对应设置已关闭');
+      if (!worldPreferenceEnabled(settings, step.kind, step, config)) throw new AutomationSkip('对应设置已关闭');
       if (settings && step.setting) {
         const [group, key] = step.setting.split('.');
         if (!settings[group]?.[key] || (step.scope === 'base' && !settings.loop.world)) throw new AutomationSkip('对应设置已关闭');
@@ -336,7 +368,7 @@ export function createActionGuard(client, getSettings, ledger, { enabled = () =>
           if (goldState) settleGoldSpendState(player, goldState, actualGold);
         }
         settings = getSettings?.() ?? settings;
-        if (!worldPreferenceEnabled(settings, step.kind)) throw new AutomationSkip('对应设置已关闭');
+        if (!worldPreferenceEnabled(settings, step.kind, step, config)) throw new AutomationSkip('对应设置已关闭');
         if (settings && step.setting) {
           const [group, key] = step.setting.split('.');
           if (!settings[group]?.[key] || (step.scope === 'base' && !settings.loop.world)) throw new AutomationSkip('对应设置已关闭');
@@ -355,7 +387,7 @@ export function createActionGuard(client, getSettings, ledger, { enabled = () =>
       let ticket = null;
       if (settings && Object.values(counters).some(Boolean)) {
         if (!ledger) throw new AutomationSkip('无法记录当日用量，已跳过本次消费');
-        let options;
+        let options = reservation;
         if (step.kind === 'paidGold') {
           if (step.body?.times !== counters.goldPaidTimes) throw new AutomationSkip('付费点金请求次数与预留次数不符');
           options = { paidGold: { paidBefore: step.verify?.paidBefore, resetTime: step.verify?.resetTime, account } };

@@ -33,8 +33,7 @@ function nativeCommissionQuota(config, player) {
   return integer(effect[1]) ? effect[1] : null;
 }
 
-function targetPreferences(preferences, role, fleetId) {
-  const strategy = cityWarFleetStrategy(preferences, fleetId);
+function targetPreferences(strategy, role) {
   if (role !== 'defence') return strategy;
   return {
     targetMode: strategy.defenceTargetMode,
@@ -46,8 +45,10 @@ function targetPreferences(preferences, role, fleetId) {
 export function cityWarTargetSelected(preferences, target, fleetId) {
   // 地图单城预览取参与舰队的并集；逐队派遣与预留必须传入实际舰队编号。
   if (fleetId === undefined) return (preferences.fleetIds ?? []).some(id => cityWarTargetSelected(preferences, target, id));
+  const strategy = cityWarFleetStrategy(preferences, fleetId);
+  if (strategy.followAssembly) return target.assemble === true;
   if (fleetRole(preferences, fleetId) !== targetRole(target)) return false;
-  const selected = targetPreferences(preferences, targetRole(target), fleetId);
+  const selected = targetPreferences(strategy, targetRole(target));
   return selected.targetMode === 'alliance' || selected.cityRefs.includes(target.ref);
 }
 
@@ -212,8 +213,8 @@ export async function readCityWar(client, protocol, config, player, preferences,
 
 // 防守队从开战起交给工具，避免原生委任把它派往联盟集结的敌城。
 // 进攻队按全局设置等待 VIP 额度（-1）、直接接管（0）或先用指定次数。
-function nativeState(fleet, snapshot, p) {
-  const mode = fleetRole(p, fleet.buildingId) === 'defence' ? 0 : (p?.nativeCommissionLimit ?? -1);
+function nativeState(fleet, snapshot, p, role) {
+  const mode = role === 'defence' ? 0 : (p?.nativeCommissionLimit ?? -1);
   if (snapshot.nativeLimit === 0) return { mode, target: 0, close: false, off: false };
   if (mode === 0) return { mode, target: 0, close: true, off: fleet.autoFight?.isOn !== false };
   if (!integer(snapshot.nativeLimit)) return { mode, reason: '无法确认账号委任额度' };
@@ -293,11 +294,16 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
   const currentKeys = Object.entries(keys).filter(([key, value]) => key.startsWith('cityWar:' + snapshot.worldId + ':') && !value.expired);
   for (const [, record] of currentKeys) if (!record.confirmed && record.details?.buildingId) plan.reservedFleetIds.push(record.details.buildingId);
   if (!p) return plan;
+  const assembly = snapshot.targets.find(target => target.assemble === true);
+  const nativeByFleet = new Map();
   for (const id of p.fleetIds) {
     const fleet = snapshot.fleets.find(row => row.buildingId === id);
     if (!fleet) continue;
-    const native = nativeState(fleet, snapshot, p);
-    plan.fleets.push({ buildingId: id, role: fleetRole(p, id), name: nameOf(id), state: fleetStateName(fleet), used: fleet.autoFight?.todayTimes ?? null,
+    const strategy = cityWarFleetStrategy(p, id);
+    const role = strategy.followAssembly && assembly ? targetRole(assembly) : fleetRole(p, id);
+    const native = nativeState(fleet, snapshot, p, role);
+    if (!strategy.followAssembly || assembly) nativeByFleet.set(id, native);
+    plan.fleets.push({ buildingId: id, role, name: nameOf(id), state: fleetStateName(fleet), used: fleet.autoFight?.todayTimes ?? null,
       limit: snapshot.nativeLimit, nativeMode: native.mode, nativeTarget: native.target ?? null,
       durability: fleet.durability, maxDura: fleet.maxDura, reason: fleetGate(fleet, snapshot, native) });
   }
@@ -310,14 +316,15 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
   plan.reservedFleetIds.push(...cityWarReservedFleets(snapshot, settings));
   plan.reservedFleetIds = [...new Set(plan.reservedFleetIds)];
   for (const id of p.fleetIds) {
-    const fleet = snapshot.fleets.find(row => row.buildingId === id), native = fleet ? nativeState(fleet, snapshot, p) : null;
+    const native = nativeByFleet.get(id);
     if (native?.close && native.off) plan.nativeOffFleetIds.push(id);
   }
   if (plan.nativeOffFleetIds.length) plan.notes.push('发送前关闭所选舰队的原生委任：' + plan.nativeOffFleetIds.map(nameOf).join('、'));
   const targetTotal = target => integer(target.alliedCount) && integer(target.transitCount) ? target.alliedCount + target.transitCount : null;
   const fleetChoices = new Map();
   for (const view of plan.fleets) {
-    const preferences = targetPreferences(p, view.role, view.buildingId);
+    const strategy = cityWarFleetStrategy(p, view.buildingId);
+    const preferences = strategy.followAssembly ? { targetPriority: 'original' } : targetPreferences(strategy, view.role);
     const selected = snapshot.targets.filter(target => cityWarTargetSelected(p, target, view.buildingId));
     const fewest = preferences.targetPriority === 'fewestAllied';
     for (const target of selected) {
@@ -325,7 +332,7 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
     }
     const candidates = selected.filter(target => !fewest || targetTotal(target) !== null);
     fleetChoices.set(view.buildingId, { preferences, candidates });
-    if (!candidates.length) view.reason ||= selected.length ? '等待确认目标城市的本盟队数' :
+    if (!candidates.length) view.reason ||= strategy.followAssembly ? '等待联盟设置有效集结城市' : selected.length ? '等待确认目标城市的本盟队数' :
       '没有符合选择的' + (view.role === 'defence' ? '本盟受宣战防守城市' : '本盟进攻宣战目标');
   }
   // 本轮已安排的舰队计入总数，但不再重复计算已同步在途舰队；在途数量已在读取时汇总。
@@ -392,7 +399,7 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
       kind = 'cityRepair'; request = 'RepairFleetRequest'; body = { buildingId: id };
     } else { cost = target.petrol; kind = 'cityDispatch'; request = 'MoveFleetsToCityRequest'; body = { buildingId: [id], cityId: target.id }; }
     if (cost > 0 && fuel < cost) { wait(`${needsRepair ? '维修' : '出征'}汽油不足，需要 ${cost}，可用 ${fuel}`); continue; }
-    plan.actions.push({ kind, request, body, buildingId: id, cityId: target.id, role: view.role, cost,
+    plan.actions.push({ kind, request, body, buildingId: id, cityId: target.id, role: targetRole(target), cost,
       uniqueKey: keyOf(snapshot.worldId, id), beforeDurability: fleet.durability,
       label: view.name + (kind === 'cityRepair' ? '维修后继续' + roleName(view.role) : '接续' + roleName(view.role) + target.name), costs: cost ? [{ id: '汽油', num: cost }] : [] });
     fuel -= cost;

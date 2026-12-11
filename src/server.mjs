@@ -3043,18 +3043,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (category === 'homeland') {
           const client = session.client, player = session.player, generation = session.generation;
           const enabled = () => session.client === client && session.player === player && generation === session.generation && client.connected && !session.paused;
-          const view = await readJob(session, () => readHomeland(client, config, { player, enabled, settings, ledger: usageFor(session) }), { recoverFormation: false });
+          const view = await readJob(session, () => readHomeland(client, config, { player, enabled, settings, automaticPreview: true, ledger: usageFor(session) }), { recoverFormation: false });
           const notes = [], actions = [];
           if (!view.available) notes.push(view.reason);
           else {
             notes.push(`家园 ${view.level} 级，科技 ${view.techLevel} 级；家园币 ${view.coins}，累计消费 ${view.spent}。`);
             if (!settings.loop.world || !settings.homeland.enabled) notes.push('基地执行总开关或家园总开关未开启');
             else for (const action of view.actions) {
-              if (!['mergeOrders', 'takeWarehouse', 'warehouseBuffer', 'takeChest'].includes(action.kind)
-                && !settings.homeland[action.kind]) continue;
-              if (action.kind === 'tech' && view.techLevel >= settings.homeland.targetTech || action.kind === 'upgrade' && view.level >= settings.homeland.targetLevel) continue;
               if (action.reason) notes.push(action.detail + '：' + action.reason);
-              else actions.push({ label: action.detail, kind: 'homeland', costs: action.coinCost ? [{ name: '家园币', num: action.coinCost }] : [] });
+              else actions.push({ label: action.detail, kind: 'homeland', costs: action.coinCost ? [{ name: '家园币', num: action.coinCost }]
+                : action.rubyCost ? [{ name: '钻石', num: action.rubyCost }] : [] });
             }
             if (settings.loop.world && settings.homeland.enabled)
               for (const order of view.orders) {

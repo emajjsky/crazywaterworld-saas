@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { SETTINGS_SCHEMA_VERSION, defaultSettings, validateSettings, saveAutomationSettings, loadAutomationSettings, exportAutomationSettings, importAutomationSettings, createUsageLedger, beijingDay, nativeTaskValues, applyNativeTask, settingsFromNative, settingsUiRules } from '../src/automation-settings.mjs';
-import { createActionGuard, budgetPreview, exactAutomationId, automationWireId } from '../src/automation-policy.mjs';
+import { createActionGuard, budgetPreview, exactAutomationId, automationWireId, worldActionAllowed } from '../src/automation-policy.mjs';
 import { planWorld, runWorld } from '../src/world.mjs';
 import { planBaseAutomation, runBaseAutomation, watchBasePushes, gameSeason, previewNativeAutomation } from '../src/base-automation.mjs';
 import { planHeroes } from '../src/heroes.mjs';
@@ -26,10 +26,11 @@ const check = async (name, action) => {
 };
 const table = data => ({ data });
 const config = { tables: {
-  BuildingCfg: table([{ buildingType: '食品厂', name: '食品厂' }, { buildingType: '仓库', name: '仓库' }, { buildingType: '农田', name: '农田' }]),
+  BuildingCfg: table([{ buildingType: '食品厂', name: '食品厂' }, { buildingType: '种子厂', name: '种子厂' }, { buildingType: '仓库', name: '仓库' }, { buildingType: '农田', name: '农田' }]),
   BuildingUnlockCfg: table([{ buildingId: '2仓库', buildingType: '仓库', playerLevel: 1, curPeople: 0, condition: [], consume: [['建筑蓝图', 3]] }]),
   BuildingUpgradeCfg: table([{ buildingType: '仓库', level: 1, effect: [] }, { buildingType: '仓库', level: 2, playerLevel: 1, curPeople: 0, condition: [], effect: [], consume: [['建筑蓝图', 3]], costTime: 30 }]),
-  BuildingProduceCfg: table([{ itemId: '产品甲', buildType: '食品厂', unlockLevel: 1, costItem: [['木材', 1]], produceTime: 60 }, { itemId: '产品乙', buildType: '食品厂', unlockLevel: 1, costItem: [['木材', 1]], produceTime: 100 }]),
+  BuildingProduceCfg: table([{ itemId: '产品甲', buildType: '食品厂', unlockLevel: 1, costItem: [['木材', 1]], produceTime: 60 }, { itemId: '产品乙', buildType: '食品厂', unlockLevel: 1, costItem: [['木材', 1]], produceTime: 100 },
+    { itemId: '小麦种子', buildType: '种子厂', unlockLevel: 1, costItem: [['木材', 1]], produceTime: 30 }]),
   FarmlandPlantCfg: table([{ id: '小麦', material: ['小麦种子', 1], time: 60, produceNum: 5 }, { id: '玉米', material: ['玉米种子', 1], time: 90, produceNum: 5 }]),
   MuseumExploreTimeFactorCfg: table([{ factor: 1, playerLevel: 1 }, { factor: 2, playerLevel: 30 }, { factor: 3, playerLevel: 40 }]),
   MuseumExpeditionStageCfg: table([{ stageId: 1, areaLevelReq: [], name: '灯塔' }, { stageId: 2, areaLevelReq: [], name: '图书馆' }]),
@@ -779,6 +780,69 @@ try {
     settings.farm.harvest = true; assert.ok(planWorld(state, { config, settings }).actions.some(a => a.request === 'FarmHarvestRequest'));
   });
 
+  await check('自定义种植先覆盖全部作物的10%目标，再按共享顺序补齐', () => {
+    const settings = quiet();
+    Object.assign(settings.farm, { enabled: true, plantingEnabled: true, plantMode: 'custom', crops: [
+      { id: '小麦', target: 10 }, { id: '玉米', target: 10 },
+    ] });
+    const state = survey({ 小麦种子: 2, 玉米种子: 2 }, [
+      building('农田', { buildingId: '1农田' }), building('农田', { buildingId: '2农田' }),
+      building('农田', { buildingId: '3农田' }),
+    ]);
+    const planted = planWorld(state, { config, settings }).actions.filter(action => action.request === 'FarmPlantRequest');
+    assert.deepEqual(planted.map(action => action.body.args[0].productId), ['小麦', '玉米', '小麦']);
+  });
+
+  await check('农田缺种子时只临时安排种子厂，并能单独收取急需种子', () => {
+    const settings = quiet();
+    Object.assign(settings.farm, { enabled: true, plantingEnabled: true, plantMode: 'custom', seedFactory: true,
+      crops: [{ id: '小麦', target: 5 }] });
+    settings.factory.enabled = false;
+    settings.factory.disabledTypes = ['种子厂'];
+    const factory = building('种子厂', { buildingId: '2种子厂', factory: { autoProductId: null, factoryQ: [], finishedProducts: [] } });
+    const state = survey({ 木材: 2 }, [building('农田'), factory]);
+    const plan = planWorld(state, { config, settings });
+    const supply = plan.actions.find(action => action.farmSeedSupply);
+    assert.equal(supply.request, 'StartFactoryProduceRequest');
+    assert.deepEqual(supply.farmSeedSupply.cropIds, ['小麦']);
+    assert.equal(worldActionAllowed(settings, supply, config), true, '农田的临时补种子不依赖工厂总开关或工厂禁用名单');
+    assert.equal(plan.actions.some(action => action.request === 'FarmPlantRequest'), false);
+
+    factory.factory.finishedProducts = [{ id: '小麦种子', num: 1 }];
+    const collectPlan = planWorld(state, { config, settings });
+    const collect = collectPlan.actions.find(action => action.farmSeedSupply?.cropIds.includes('小麦'));
+    assert.equal(collect.request, 'GainFactoryProduceRequest');
+    assert.equal(worldActionAllowed(settings, collect, config), true);
+  });
+
+  await check('需求种植会把在田作物计入缺口，来源催熟也能独立生效', () => {
+    const settings = quiet();
+    Object.assign(settings.farm, { enabled: true, plantingEnabled: true, plantMode: 'demand', speedUp: false,
+      speedUpSources: ['merchant'] });
+    settings.factory.demandPriority = ['merchant'];
+    settings.weekOrder.enabled = true;
+    const growing = building('农田', { buildingId: '1农田', farm: { productId: '小麦', plantTime: 10000, ripeTime: 20000 } });
+    const empty = building('农田', { buildingId: '2农田' });
+    const state = survey({ 小麦种子: 1, 加速器: 3 }, [growing, empty]);
+    const demand = [{ source: 'merchant', requirements: [{ id: '小麦', num: 10 }] }];
+    const actions = planWorld(state, { config, settings, extraDemand: demand }).actions;
+    assert.ok(actions.some(action => action.request === 'FarmPlantRequest' && action.body.args[0].buildingId === '2农田'));
+    const speed = actions.find(action => action.request === 'FarmSpeedUpRequest');
+    assert.deepEqual(speed.demandSources, ['merchant']);
+    assert.equal(worldActionAllowed(settings, speed, config), true);
+
+    settings.farm.plantMode = 'native';
+    state.autoFarming = false;
+    const native = planWorld(state, { config, settings }).actions.find(action => action.request === 'SetAutoFarmingRequest');
+    assert.deepEqual(native.body, { isOn: true });
+    assert.equal(worldActionAllowed(settings, native, config), true);
+    settings.farm.plantingEnabled = false;
+    state.autoFarming = true;
+    const disabled = planWorld(state, { config, settings }).actions.find(action => action.request === 'SetAutoFarmingRequest');
+    assert.deepEqual(disabled.body, { isOn: false });
+    assert.equal(worldActionAllowed(settings, disabled, config), true);
+  });
+
   await check('博物馆地图、实际解锁倍数、指南累计上限与事件白名单', () => {
     const settings = quiet(); settings.museum.enabled = true; settings.museum.factor = 3; settings.museum.maps = ['2'];
     const state = survey({ 产品甲: 20, 博物馆加速: 10, 人气币: 1000, 建筑蓝图: 20 });
@@ -1111,7 +1175,7 @@ try {
       Object.assign(a.settings.treasure, { followMode: 'eachTime', marchSpeedUp: true, marchTargetSeconds: 90, dailyDiamondLimit: 180,
         fallbackEnabled: true, fallbackAfter: '23:10', fallbackTargetRewards: 2,
         fallbackQualities: ['BLUE'], fallbackMediumRewardPriority: rewardIds, fallbackSmallRewardPriority: [...rewardIds].reverse() });
-      const save = await api('qa-a', '/api/settings', { settings: a.settings, revision: a.revision, baseRevision: a.baseRevision }); assert.equal(save.status, 200); assert.equal(save.body.revision, 1);
+      const save = await api('qa-a', '/api/settings', { settings: a.settings, revision: a.revision, baseRevision: a.baseRevision }); assert.equal(save.status, 200, JSON.stringify(save.body)); assert.equal(save.body.revision, 1);
       assert.deepEqual((await api('qa-a', '/api/settings')).body.settings.treasure, a.settings.treasure);
       const expectedAccounts = JSON.parse(before);
       expectedAccounts.accounts.find(account => account.id === 'qa-a').automation.settingsConfigured = true;
@@ -1133,7 +1197,7 @@ try {
       const session = app.sessions.get('qa-a'); const queries = []; session.paused = false; session.player = { level: 36 };
       session.client = { connected: true, stop() {}, async request(name) { queries.push(name); if (name === 'AllHeroRequest') return { heroes: [{ heroId: '兰博', level: 180, star: 20 }] }; if (name === 'AllItemRequest') return { items: [] }; throw new Error('英雄预览不应读取其他模块'); } };
       const heroPreview = await api('qa-a', '/api/settings/preview', { settings: save.body.settings, category: 'heroes' });
-      assert.equal(heroPreview.status, 200); assert.equal(heroPreview.body.scopeLabel, '英雄养成'); assert.equal(heroPreview.body.counts.heroes, 1); assert.deepEqual(queries, ['AllHeroRequest']);
+      assert.equal(heroPreview.status, 200, JSON.stringify(heroPreview.body)); assert.equal(heroPreview.body.scopeLabel, '英雄养成'); assert.equal(heroPreview.body.counts.heroes, 1); assert.deepEqual(queries, ['AllHeroRequest']);
       assert.deepEqual(heroPreview.body.actions, [], '空名单预览不安排养成或读取材料');
     } finally { await app.close(); }
   });

@@ -22,8 +22,15 @@ export const homelandTables = {
     { floor: 2, unlockLevel: 3, taskIds: [3] },
   ],
   HomelandCleanTaskCfg: [1, 2, 3].map(id => ({ id, cost: ['家园币', id + 2], rewards: [['藏品券', 1]] })),
-  DualCombineProduceCfg: [{ produceid: '钩1', cost: 1 },
+  DualCombineProduceCfg: [{ produceid: '钩1', cost: 1, libId: '测试钩' },
     ...['体力箱1', '存钱罐1', '宝箱1'].map(produceid => ({ produceid, cost: 0, count: 5, cd: 0 }))],
+  DualCombineProduceLibCfg: [{ libId: '测试钩', pieceId: '鱼2', weight: 100 }],
+  DualCombineStaminaBuyCfg: [1, 2, 3].map(buyCount => ({ buyCount, price: ['RUBY', buyCount * 100] })),
+  DualCombineShopItemCfg: [{ shelfId: 1, isRefresh: '否' }],
+  HomelandFurnitureCfg: [{ id: 30001, furnitureId: '木地板', type: '地面', name: '木地板' },
+    { id: 40001, furnitureId: '铁皮墙', type: '墙面', name: '铁皮墙面' }],
+  HomelandShopCfg: [{ id: 1, furnitureId: '木地板', unlockLevel: 1, price: ['家园币', 20] },
+    { id: 2, furnitureId: '铁皮墙', unlockLevel: 1, price: ['家园币', 40] }],
   DualCombinePieceCfg: [
     ...[1, 2, 3, 4].map(level => ({ pieceId: '鱼' + level, pieceGroup: '鱼', type: level < 3 ? '普通' : '产品',
       name: ['鱼', '生鱼片', '鱼饼', '鱼丸'][level - 1], level, nextId: level < 4 ? '鱼' + (level + 1) : '', price: level })),
@@ -77,8 +84,42 @@ export function createHomelandClient(protocol, id = 1, shared) {
       delete cell.piece;
       return { cell };
     }
-    if (name === 'DualCombineBuyStaminaRequest') { assert.equal(body.isDailyFree, true); state.lastFree = Math.floor((Date.now() + client.serverClockOffsetMs) / 1000); state.stamina += 100; return { lastFreeStaminaTime: state.lastFree, buyStaminaTimes: 0 }; }
-    if (name === 'BuyShopProductRequest') { assert.deepEqual({ type: body.type, id: body.id, num: body.num }, { type: 15, id: 3, num: 1 }); state.bought++; state.chests++; return {}; }
+    if (name === 'DualCombineBuyStaminaRequest') {
+      if (body.isDailyFree) state.lastFree = Math.floor((Date.now() + client.serverClockOffsetMs) / 1000);
+      else {
+        state.boughtStamina = (state.boughtStamina ?? 0) + 1;
+        state.diamonds = (state.diamonds ?? 1000) - state.boughtStamina * 100;
+      }
+      state.stamina += 100;
+      return { lastFreeStaminaTime: state.lastFree, buyStaminaTimes: state.boughtStamina ?? 0 };
+    }
+    if (name === 'BuyShopProductRequest') {
+      assert.equal(body.type, 15); assert.equal(body.num, 1);
+      if (body.id === 3) state.bought++;
+      else {
+        const product = state.products.find(row => row.id === body.id);
+        assert(product?.price.id === 'RUBY'); product.buyTimes++;
+        state.diamonds = (state.diamonds ?? 1000) - product.price.num;
+      }
+      state.chests++;
+      return {};
+    }
+    if (name === 'HomelandShopBuyRequest') {
+      const product = state.furnitureShop.find(row => row.id === body.id);
+      assert.equal(body.num, 1);
+      product.buyTimes++;
+      state.furnitureStock ??= {};
+      state.furnitureStock[product.asset.id] = (state.furnitureStock[product.asset.id] ?? 0) + 1;
+      state.coins -= product.price.num; state.spent += product.price.num;
+      return {};
+    }
+    if (name === 'HomelandPutRequest') {
+      const { ornaId, floor, pos, fromFloor } = body;
+      assert.equal(fromFloor, 0); assert.equal(pos, 0);
+      const orna = { ornaId, floor, pos, index: state.home.orna.length + 1 };
+      state.home.orna.push(orna);
+      return { orna };
+    }
     if (name === 'HomelandTechUpRequest') { state.home.techLevel++; state.coins -= 50; state.spent += 50; return {}; }
     if (name === 'HomelandLevelUpRequest') { state.home.level++; return {}; }
     if (name === 'HomelandUnlockRequest') { state.home.floor = body.floor; return {}; }
@@ -135,16 +176,19 @@ export function createHomelandClient(protocol, id = 1, shared) {
   };
   client.request = async (name, body, response, timeout, beforeSend) => {
     state.calls.push(name); round(name, body);
-    if (['DualCombineBuyStaminaRequest', 'DualCombineProduceRequest', 'DualCombineUsePieceRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
+    if (['DualCombineBuyStaminaRequest', 'DualCombineProduceRequest', 'DualCombineUsePieceRequest', 'DualCombineTakeFromWarehouseRequest',
+      'DualCombinePutToWarehouseRequest', 'DualCombineMoveRequest', 'HomelandPutRequest'].includes(name)) return round(response, await write(name, body, beforeSend));
     if (name === 'DualCombineTakeFromChestRequest') return write(name, body, beforeSend);
     await state.beforeRead?.(name);
     let value;
     if (name === 'HomelandRequest') value = state.home;
-    else if (name === 'DualCombineInfoRequest') value = { cells: state.cells, warehouse: { pieces: state.warehouse, warehouseCap: state.warehouseCapacity, buyTimes: 0 }, orders: state.orders, lastFreeStaminaTime: state.lastFree, chestCount: state.chests, buyStaminaTimes: 0 };
+    else if (name === 'DualCombineInfoRequest') value = { cells: state.cells, warehouse: { pieces: state.warehouse, warehouseCap: state.warehouseCapacity, buyTimes: 0 }, orders: state.orders, lastFreeStaminaTime: state.lastFree, chestCount: state.chests, buyStaminaTimes: state.boughtStamina ?? 0 };
     else if (name === 'CounterInfoRequest') value = { counters: [{ type: 'HOMELAND_COIN', num: state.spent }] };
     else if (name === 'AllHeroRequest') value = { heroes: [{ heroId: '测试英雄', star: 5 }] };
-    else if (name === 'AllResourceRequest') value = { list: [1, 3, 4, 5, 6, 7, 8].map(res => ({ res, amount: res === 8 ? state.stamina : 1000 })) };
-    else if (name === 'AllItemRequest') value = { items: [{ itemId: '家园币', num: state.staleCoins ?? state.coins }] };
+    else if (name === 'AllResourceRequest') value = { list: [1, 3, 4, 5, 6, 7, 8].map(res => ({ res, amount: res === 8 ? state.stamina : res === 4 ? state.diamonds ?? 1000 : 1000 })) };
+    else if (name === 'AllItemRequest') value = { items: [{ itemId: '家园币', num: state.staleCoins ?? state.coins },
+      ...Object.entries(state.furnitureStock ?? {}).map(([itemId, num]) => ({ itemId, num }))] };
+    else if (name === 'HomelandShopRequest') value = { product: state.furnitureShop ?? [] };
     else if (name === 'ShopInfoRequest') { assert.equal(body.type, 15); value = { product: state.products ?? [{ id: 1, price: { id: 'RUBY', num: 50 }, limitBuyTimes: 1 }, { id: 3, price: null, buyTimes: state.bought, limitBuyTimes: 1 }] }; }
     else throw Error('意外读取 ' + name);
     return round(response, value);

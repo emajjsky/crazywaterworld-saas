@@ -296,6 +296,7 @@ export async function runLoop(client, protocol, {
         .some(member => member && !member.isNpc && (p.chasePlayerIds?.length || p.chaseNames.includes(member.name))))) treasureScan.invalidate();
     }
     if (name === 'SCWarDeclaration' || name === 'SCCityWarTime') { recallStarts.cityWar = null; cityWarScan.invalidate(); }
+    if (name === 'SCAssembleCity') cityWarScan.invalidate();
     if (name === 'SCCityWarTime' || name === 'SCDailyTaskReset') {
       rewards?.clearTask('worldOnlineRewards');
       if (isEnabled?.('worldOnlineRewards')) scheduler.wake();
@@ -489,7 +490,7 @@ export async function runLoop(client, protocol, {
       summarizeTrialChecks(rewards, key, raids);
     };
     const allowDaily = (id, action) => !(getSettings() && action.request === 'ClickGoldRequest' && !action.body.free) && enabled(dailyTaskKey(id, action));
-    const allowWorld = kind => enabled(worldTaskKey(kind));
+    const allowWorld = (kind, step) => step?.farmSeedSupply ? enabled('farm') : enabled(worldTaskKey(kind));
     const active = key => !!isEnabled && selected(key) && runtimeActive();
     const aliases = { festivalActiveRewards:['festivalActive'], battleReportRewards:['campaignReports'],
       weekSupplyFree:['weekChipFree','weekUniqueFree'],

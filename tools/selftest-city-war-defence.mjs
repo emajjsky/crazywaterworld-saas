@@ -68,6 +68,39 @@ function multipleTargetsFixture() {
 const independentStrategy = changes => ({ targetMode: 'alliance', targetPriority: 'fewestAllied', cityRefs: [],
   defenceTargetMode: 'alliance', defenceTargetPriority: 'fewestAllied', defenceCityRefs: [], ...changes });
 
+await check('全局与独立集结策略按有效集结城实际职责执行，队数缺失时仍可派遣', async () => {
+  const { f, settings } = multipleTargetsFixture();
+  Object.assign(settings.cityWar, { followAssembly: true, reserveDuringWar: true, targetMode: 'selected', cityRefs: [] });
+  settings.cityWar.fleetStrategies = {
+    '2远征船': independentStrategy({ strategyMode: 'custom', followAssembly: false, defenceTargetMode: 'selected', defenceCityRefs: ['1:3'] }),
+  };
+  f.state.war.assembleCityId = 5;
+  const snapshot = await read(f, settings);
+  snapshot.targets.find(row => row.id === 5).alliedCount = null;
+  assert.deepEqual(planCityWar(snapshot, settings).actions.map(row => [row.cityId, row.role]), [[5, 'defence'], [3, 'defence']]);
+  f.state.war.assembleCityId = 0;
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['2远征船']);
+  settings.cityWar.followAssembly = false;
+  settings.cityWar.fleetStrategies['2远征船'].followAssembly = true;
+  f.state.war.assembleCityId = 2;
+  assert.deepEqual((await plan(f, settings)).actions.map(row => [row.cityId, row.role]), [[2, 'attack']]);
+  f.state.war.assembleCityId = 999;
+  assert.deepEqual((await plan(f, settings)).actions, []);
+});
+await check('联盟在发送前切换集结城，旧派遣失效并于下一轮前往新集结城', async () => {
+  const { f, settings } = multipleTargetsFixture();
+  Object.assign(settings.cityWar, { fleetIds: ['1远征船'], defenceFleetIds: [], followAssembly: true, nativeCommissionLimit: 0 });
+  f.state.war.assembleCityId = 2;
+  let reads = 0;
+  f.beforeRead = name => {
+    if (name === 'WarDeclarationRequest' && ++reads === 2) f.state.war.assembleCityId = 4;
+  };
+  assert.deepEqual((await run(f, settings)).results, []);
+  assert.equal(f.client.writes.length, 0);
+  const result = await run(f, settings);
+  assert.equal(result.results[0].step.cityId, 4);
+});
+
 await check('跟随全局的舰队实时采用全局目标，独立舰队保持原目标，切回独立恢复缓存策略', async () => {
   const { f, settings } = multipleTargetsFixture();
   Object.assign(settings.cityWar, { defenceFleetIds: [], targetMode: 'selected', cityRefs: ['1:4'] });

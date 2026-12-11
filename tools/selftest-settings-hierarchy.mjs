@@ -310,7 +310,7 @@ test('所有显式父项位于同组，字段无重复且依赖无环', () => {
   }
   const fields = new Map([...f.groups.flatMap(group => group.fields), ...f.merchantFields].map(field => [field.key, field]));
   for (const [child, parent] of [
-    ['farm.crops', 'farm.customPlant'], ['pet.quality', 'pet.breed'],
+    ['farm.plantMode', 'farm.plantingEnabled'], ['farm.crops', 'farm.plantMode'], ['pet.quality', 'pet.breed'],
     ['forge.universalReserve', 'forge.universal'], ['museum.matchedFactor', 'museum.materialFactor'],
     ['merchant.pointerDailyDiamondLimit', 'merchant.autoBuyPointers'],
     ['silicon.fleets.0.huntPlayers', 'silicon.fleets.0.huntEnabled'],

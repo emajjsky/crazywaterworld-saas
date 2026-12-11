@@ -128,7 +128,7 @@ try {
 
   await check('模块下方保留执行细项、资源权限、策略与预算', () => {
     const details = ['building.collect', 'building.upgrade', 'factory.produce', 'factory.demandFirst',
-      'farm.harvest', 'farm.autoPlant', 'farm.customPlant', 'gather.fishing', 'gather.keyOpen',
+      'farm.harvest', 'farm.plantingEnabled', 'farm.seedFactory', 'farm.speedUp', 'gather.fishing', 'gather.keyOpen',
       'museum.enabled', 'museum.unlockCases', 'museum.upgrade', 'museum.revenue', 'museum.achievements', 'museum.display', 'radar.enabled', 'radar.repairIdle',
       'homeland.freeStamina', 'homeland.freeBox', 'homeland.submitOrders', 'homeland.unlockFloors', 'homeland.clean', 'homeland.tech', 'homeland.upgrade',
       'heroes.level', 'heroes.star', 'heroes.skill', 'heroes.universal', 'resources.allowDiamonds',
@@ -138,6 +138,9 @@ try {
       assert(!idleFields.has(key), key + ' 不属于挂机主控');
       assert.equal(configFields.find(field => field.key === key)?.kind, 'switch', key + ' 仍能在配置中编辑');
     }
+    assert.equal(configFields.find(field => field.key === 'farm.plantMode')?.kind, 'radio', '农田模式由统一选项控制');
+    assert.equal(configFields.find(field => field.key === 'farm.crops')?.kind, 'crops', '农田目标仍可排序配置');
+    assert.equal(configFields.find(field => field.key === 'farm.speedUpSources')?.kind, 'farmSources', '农田催熟来源共用工厂需求顺序');
     for (const key of ['homeland.mergeOrders', 'homeland.takeWarehouse', 'homeland.warehouseBuffer'])
       assert.equal(configFields.some(field => field.key === key), false, key + ' 不提供独立配置开关');
     for (const key of ['building.maxUpgrades', 'factory.keepStock', 'farm.crops', 'gather.targetLevel',
@@ -213,7 +216,7 @@ if (rewardPageGates.has(field.key)) {
     const original = defaultSettings();
     original.building.collect = false; original.building.upgrade = true; original.building.maxUpgrades = 7;
     original.factory.produce = false; original.factory.keepStock = 321;
-    original.farm.harvest = false; original.farm.autoPlant = false; original.farm.customPlant = true;
+    original.farm.harvest = false; original.farm.plantingEnabled = true; original.farm.plantMode = 'custom'; original.farm.seedFactory = true;
     original.farm.crops = [{ id: '小麦', target: 73 }];
     original.gather.fishing = true; original.gather.diving = false; original.gather.targetLevel = 5;
     original.museum.enabled = true; original.museum.upgrade = false; original.museum.factor = 3;
@@ -251,7 +254,7 @@ if (rewardPageGates.has(field.key)) {
     const { saveStore } = await import('../src/accounts.mjs');
     saveStore({ version: 1, activeId: 'switch-a', accounts: ['switch-a', 'switch-b'].map(id => ({ id, label: '开关测试', url: 'ws://127.0.0.1:1', login: {}, automation: { paused: true } })) });
     const initial = defaultSettings();
-    initial.farm.enabled = true; initial.farm.autoPlant = false; initial.farm.customPlant = true;
+    initial.farm.enabled = true; initial.farm.plantingEnabled = true; initial.farm.plantMode = 'custom'; initial.farm.seedFactory = true;
     initial.farm.crops = [{ id: '小麦', target: 73 }]; initial.building.maxUpgrades = 7;
     initial.museum.enabled = true; initial.museum.upgrade = false; initial.factory.keepStock = 123;
     initial.heroes.level = false; initial.heroes.star = true; initial.heroes.skill = false;

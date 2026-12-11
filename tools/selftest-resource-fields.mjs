@@ -519,6 +519,14 @@ try {
     assert.deepEqual(t.f.client.writes.map(w => w.body.resFieldGridIdx), [20, 10]);
     assert.equal(t.f.state.fields.length, 1);
   });
+  await test('符合战力和配额的高级换田优先于较低级的空位补田', async () => {
+    const t = replacing(); t.f.state.maxNum = 2;
+    t.f.state.mapFields.push({ gridIdx: 24, cityId: 2, resType: 2 });
+    Object.assign(automatic(t), { allocationMode: 'quota', quotas: { fuel: 1, seeds: 1, tech: 0 } });
+    assert.match((await previewResourceFieldPlan(t.f.client, t.f.protocol, t.f.config, t.f.player, t.options)).actions[0].label, /替换旧田 20/);
+    await run(t);
+    assert.deepEqual(t.f.client.writes.map(w => w.body.resFieldGridIdx), [20, 10]);
+  });
   await test('配额超过总容量且无多占类型时不为其他类型来回换田，同级也不换', async () => {
     const t = replacing(); t.f.state.fields = [{ gridIdx: 10, cityId: 1, type: 3 }];
     t.f.state.mapFields.push({ gridIdx: 13, cityId: 1, resType: 3 });

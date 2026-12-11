@@ -320,10 +320,16 @@ const configGroups = [
   ] },
   { id: 'farm', title: '农田', category: 'base', fields: [
     configField('farm.enabled', '总开关'), configField('farm.harvest', '自动收割'),
-    configField('farm.autoPlant', '自动种植', 'switch', { help: '按需求与现有种子安排作物；与自定义种植互斥，也可都关闭。' }),
-    configField('farm.customPlant', '自定义种植', 'switch', { help: '开启后按下方顺序与水位种植，并暂停游戏内的自动种植。' }),
-    configField('farm.crops', '种植优先级与备货水位', 'crops', { parent: 'farm.customPlant', wide: true, when: d => d.farm.customPlant, help: '从上向下补足所需作物，计入田间预计产量。水位 0 表示不备货。' }),
+    configField('farm.plantingEnabled', '开启种植', 'switch', { help: '关闭后停止自动播种，但保留作物顺序、水位和种子厂设置。' }),
+    configField('farm.plantMode', '种植模式', 'radio', { parent: 'farm.plantingEnabled', options: [
+      ['demand', '按需求优先级种植'], ['custom', '自定义种植'], ['native', '游戏原生自动种植'],
+    ], help: '按需求模式只种当前有效任务缺少的作物。自定义模式按作物顺序先补各自目标的 10%，再补到完整目标。游戏原生模式使用 VIP6 自动种植。' }),
+    configField('farm.seedFactory', '缺种子时启用选种厂', 'switch', { parent: 'farm.plantingEnabled',
+      when: d => d.farm.plantMode !== 'native', help: '只为当前实际播种缺口临时安排种子厂，不需要开启工厂总开关；不会日常备货。可借用已在工厂设置中禁用的种子厂。' }),
+    configField('farm.crops', '种植优先级与备货水位', 'crops', { parent: 'farm.plantMode', wide: true, when: d => d.farm.plantingEnabled && d.farm.plantMode === 'custom', help: '按列表顺序处理作物，先分别达到目标数量的 10%，再补足各自完整目标。水位 0 表示不种植该作物。' }),
     configField('farm.speedUp', '自动加速', 'switch', { help: '只催熟仍有需求的作物，遵守公共加速器保留量。' }),
+    configField('farm.speedUpSources', '农田催熟需求来源', 'farmSources', { parent: 'farm.enabled', wide: true, catalog: 'demandSources',
+      help: '来源和优先顺序与工厂需求共用；勾选某来源后，只会催熟仍满足该来源需求的在田作物。' }),
   ] },
   { id: 'gather', title: '采集', category: 'base', fields: [
     configField('gather.enabled', '采集总开关'),
@@ -381,19 +387,30 @@ const configGroups = [
   ] },
   { id: 'homeland', title: '家园', category: 'base', fields: [
     configField('homeland.enabled', '家园总开关', 'switch', { help: '同时受基地执行总开关控制。手动查看与操作在杂项 → 家园。' }),
-    configField('homeland.freeStamina', '领取每日免费工坊体力'),
-    configField('homeland.freeBox', '领取工坊免费宝箱', 'switch', { help: '只领取价格确认为免费的每日商品，宝箱进入工坊奖励区。' }),
-    configField('homeland.submitOrders', '自动提交工坊订单', 'switch', { help: '棋盘物品齐备后自动提交订单；挂机会自动整理棋盘、合成订单物品并按需使用仓库。' }),
-    configField('homeland.produceMaterials', '缺料时生产工坊材料', 'switch', { parent: 'homeland.submitOrders', help: '订单缺少材料、棋盘有空位且存在生产器时，自动生产材料；每次消耗 1 点工坊体力，并遵守下方保留体力阈值。' }),
+    configField('homeland.workshopEnabled', '工坊总开关', 'switch', { collapsible: false, help: '暂停工坊订单、生产、合成、仓库和商店动作。' }),
+    configField('homeland.autoMerge', '自动合成', 'switch', { parent: 'homeland.workshopEnabled', help: '优先合成订单所需物品、解锁半格并升级生产器。没有高阶需求时，主产物合到 5 级，副产物和水合到 3 级。' }),
+    configField('homeland.useStaminaBottles', '自动使用满级体力瓶', 'switch', { parent: 'homeland.workshopEnabled', help: '工坊体力低于 200 时，每次使用一份，再读取最新体力。' }),
+    configField('homeland.coinRewardLevel', '自动使用家园币道具的最低等级', 'number', { parent: 'homeland.workshopEnabled', help: '0 表示关闭。默认达到 5 级后自动领取。' }),
+    configField('homeland.freeStamina', '领取每日免费工坊体力', 'switch', { parent: 'homeland.workshopEnabled' }),
+    configField('homeland.freeBox', '领取工坊免费宝箱', 'switch', { parent: 'homeland.workshopEnabled', help: '领取每日免费商品，棋盘有空位时自动取出并开箱。' }),
+    configField('homeland.submitOrders', '自动提交工坊订单', 'switch', { parent: 'homeland.workshopEnabled', help: '棋盘物品齐备后自动交单，仓库中的订单成品会按需取回。' }),
+    configField('homeland.produceMaterials', '缺料时生产工坊材料', 'switch', { parent: 'homeland.workshopEnabled', help: '棋盘有空位时，为缺料订单或半格解锁生产对应材料。生产时遵守工坊体力保留值。' }),
+    configField('homeland.buyWorkshopSupplies', '自动购买钻石物品', 'switch', { parent: 'homeland.workshopEnabled', help: '购买时使用基础设置中的钻石额度和保留规则。' }),
+    configField('homeland.dailyPaidStamina', '额外体力每日次数', 'number', { parent: 'homeland.buyWorkshopSupplies', help: '0 表示不购买。每日累计次数以游戏为准，包含手动购买。' }),
+    configField('homeland.dailyStaminaBoxes', '体力箱每日次数', 'number', { parent: 'homeland.buyWorkshopSupplies', help: '0 表示不购买。按工坊每日货架的实时价格和购买次数执行。' }),
     configField('homeland.unlockFloors', '自动开放楼层'),
     configField('homeland.clean', '自动打扫', 'switch', { help: '打扫消耗家园币，计入本工具每日预算，不计入游戏的累计消费升级条件。' }),
     configField('homeland.tech', '按顺序升级科技'),
     configField('homeland.targetTech', '科技目标等级', 'number', { parent: 'homeland.tech', help: '达到目标后停止；科技按游戏既定顺序升级。' }),
     configField('homeland.upgrade', '条件达标后升级家园'),
     configField('homeland.targetLevel', '家园目标等级', 'number', { parent: 'homeland.upgrade' }),
+    configField('homeland.buyFurniture', '自动购买家园家具', 'switch', { help: '按家园装饰商店的实时库存、报价和解锁条件购买，计入每日家园币预算。' }),
+    configField('homeland.furniturePriceOrder', '家具购买顺序', 'choice', { parent: 'homeland.buyFurniture', options: [['highFirst', '价格从高到低'], ['lowFirst', '价格从低到高']] }),
+    configField('homeland.autoDecorate', '自动铺设地板和墙面', 'switch', { help: '使用已拥有的装饰，铺设到打扫完成且对应位置空闲的楼层。' }),
+    configField('homeland.coinPriority', '家园成长与消费优先级', 'sortableOrder', { wide: true, options: [['upgrade', '升级家园'], ['tech', '科技升级'], ['buyFurniture', '购买家具']] }),
     configField('homeland.keepCoins', '保留家园币', 'number'),
     configField('homeland.keepStamina', '保留工坊体力', 'number', { help: '自动生产材料前会检查当前体力；当前体力不高于此值时暂停生产。设为 180 时仅在体力高于 180 时生产，且每次生产后至少保留 180。' }),
-    configField('homeland.dailyCoinLimit', '每日家园币上限', 'number', { help: '手动和自动打扫、科技共用此预算。0 禁止花费家园币；免费领取和达标升级仍可执行。重启或保存配置不会清零。' }),
+    configField('homeland.dailyCoinLimit', '每日家园币上限', 'number', { help: '打扫、科技和家具购买共用此预算。设置为 0 时暂停家园币消费。重启或保存配置不会清零。' }),
     configField('homeland.checkEverySeconds', '检查间隔', 'number', { unit: '秒', help: '至少 30 秒，每轮最多执行 20 个动作。结果待确认时暂停后续家园操作。' }),
   ] },
   { id: 'museum', title: '博物馆探宝', category: 'base', fields: [
@@ -533,6 +550,7 @@ const configGroups = [
     configField('cityWar.defenceTargetMode', '防守目标来源', 'choice', { options: [['alliance', '跟随联盟有效防守目标'], ['selected', '只选择指定城市']], help: '防守队使用本组目标来源、城市和优先策略，可与进攻队分别选择自动选城或指定城市。目标须为正在受宣战且当前属于本盟的城市。' }),
     configField('cityWar.defenceTargetPriority', '防守目标优先', 'choice', { options: [['fewestAllied', '按队数与距离选择'], ['original', '沿用集结／指定城市顺序']], help: '按守方队列、本盟正在交战和已同步在途舰队总数选城，本轮安排也计入。守方队列采用服务器计数，可能包含城防 NPC。以队数最少的城为基准，相差 0–9 队时选较近目标，差 10 队及以上时优先队列较少的城。数量无法确认时跳过。防守己城行军汽油为 0，远近按实际距离比较，发送前重新核对。' }),
     configField('cityWar.defenceCityRefs', '指定防守城市', 'multi', { parent: 'cityWar.defenceTargetMode', catalog: 'cityTargets', empty: '请选择当前场景的防守城市', when: d => d.cityWar.defenceTargetMode === 'selected', help: '防守队在本名单内选择有效目标。启用队数与距离优先时按上述规则排序，勾选顺序用于同条件时的次序。场景不匹配、未受宣战或城市归属不符合防守职责时跳过，没有有效目标时等待。' }),
+    configField('cityWar.followAssembly', '跟随集结', 'switch', { help: '开启后只前往联盟当前的有效集结城，按该城的实际攻守身份执行。没有有效集结时等待，派遣仍遵守原生委任接管条件。' }),
     configField('cityWar.autoRepair', '耐久不足时维修', 'switch', { help: '仅正常维修；按服务器返回的完整维修报价核对实际汽油库存，维修完成后再出战。' }),
     configField('cityWar.repairBelowPercent', '低于此耐久比例先维修', 'number', { unit: '%', help: '还须达到游戏配置的城战基础耐久门槛；实际扣除随交战对象变化，不保证每场只扣基础值。已在行军、战斗、维修、驻外或其他任务中的舰队不被抢占。' }),
     configField('cityWar.recallSilicon', '城战开战前召回硅矿舰队', 'switch', { help: '按服务器城战开战时间召回本玩法选中且正在采矿的舰队。首次采集完成后可撤回，提前窗口内暂停这些舰队自动占矿。' }),
@@ -626,12 +644,13 @@ const configGroups = [
 const worldFirst = ['cityWar','treasure','silicon','resourceFields'];
 configGroups.sort((a,b)=>(worldFirst.includes(a.id)?worldFirst.indexOf(a.id):3)-(worldFirst.includes(b.id)?worldFirst.indexOf(b.id):3));
 // 全局攻守策略与逐队编辑共用字段定义；独立策略切回全局时保留原值。
-const cityWarStrategyKeys = ['targetMode','targetPriority','cityRefs','defenceTargetMode','defenceTargetPriority','defenceCityRefs'];
+const cityWarStrategyKeys = ['followAssembly','targetMode','targetPriority','cityRefs','defenceTargetMode','defenceTargetPriority','defenceCityRefs'];
 const cityWarGroup = configGroups.find(group => group.id === 'cityWar');
 const cityWarStrategyFields = cityWarGroup.fields.filter(field => cityWarStrategyKeys.includes(field.key.split('.')[1]));
 cityWarGroup.fields = [
   ...cityWarGroup.fields.filter(field => !cityWarStrategyFields.includes(field)),
-  ...cityWarStrategyFields.map(field => ({ ...field, parent: undefined, section: '全局策略', startCollapsed: true })),
+  ...cityWarStrategyFields.map(field => ({ ...field, parent: undefined, section: '全局策略', startCollapsed: true,
+    when: field.key === 'cityWar.followAssembly' ? undefined : draft => !draft.cityWar.followAssembly && (!field.when || field.when(draft)) })),
 ];
 
 function configGet(key) {
@@ -666,8 +685,23 @@ function configSet(key, value) {
   }
   if (key === 'heroes.heroIds' && value.length) draft.heroes.needsSelection = false;
   if (key === 'factory.demandPriority') draft.factory.speedUpSources = draft.factory.speedUpSources.filter(source => value.includes(source));
-  if (key === 'farm.autoPlant' && value) draft.farm.customPlant = false;
-  if (key === 'farm.customPlant' && value) draft.farm.autoPlant = false;
+  if (key === 'factory.demandPriority') draft.farm.speedUpSources = draft.farm.speedUpSources.filter(source => value.includes(source));
+  if (key === 'farm.plantMode') {
+    draft.farm.plantingEnabled = true;
+    if (value !== 'native') draft.farm.seedFactory = true;
+  }
+  if (key === 'farm.plantingEnabled' && value && draft.farm.plantMode !== 'native') draft.farm.seedFactory = true;
+  if (key === 'farm.autoPlant' || key === 'farm.customPlant') {
+    if (value) {
+      draft.farm.plantMode = key === 'farm.customPlant' ? 'custom' : 'demand';
+      draft.farm.plantingEnabled = true;
+      if (draft.farm.plantMode !== 'native') draft.farm.seedFactory = true;
+    } else if (!draft.farm.autoPlant && !draft.farm.customPlant) draft.farm.plantingEnabled = false;
+  }
+  if (key.startsWith('farm.') && !['farm.crops', 'farm.seedFactory', 'farm.speedUpSources', 'farm.speedUp', 'farm.enabled', 'farm.harvest'].includes(key)) {
+    draft.farm.autoPlant = draft.farm.plantingEnabled && draft.farm.plantMode === 'demand';
+    draft.farm.customPlant = draft.farm.plantingEnabled && draft.farm.plantMode === 'custom';
+  }
   configEditor.draft = draft;
   // 编辑后允许重新校验，但保留上次提示直到新结果返回，避免无关输入使错误区反复显隐。
   // 改回已保存值不会再次提交，应立即清理；版本冲突仍保留。
@@ -677,6 +711,7 @@ function configSet(key, value) {
     if (!Object.keys(configEditor.errors).length) configMessage('');
   }
   configRenderUsage();
+  if (key === 'factory.demandPriority') for (const widget of configEditor.widgets.values()) widget.refresh?.();
   if (hadPreview || $('config-preview-result').childNodes.length) clear($('config-preview-result')).append(el('p', 'config-help', '草稿已更改，请重新预览计划。'));
   configUpdateVisibility();
   configEditor.saveRetries = 0;
@@ -1299,6 +1334,8 @@ function configRenderField(spec) {
     control = configPriorityEditor(spec, id); box.append(control);
   } else if (spec.kind === 'crops') {
     control = configCropEditor(spec, id); box.append(control);
+  } else if (spec.kind === 'farmSources') {
+    control = configFarmSourcesEditor(spec, id); box.append(control);
   } else if (spec.kind === 'refillRules') {
     control = configRefillRules(spec, id); box.append(control);
   }
@@ -1307,7 +1344,8 @@ function configRenderField(spec) {
     control.setAttribute('aria-describedby', (spec.help ? id + '-help ' : '') + id + '-error');
   }
   box.append(error); row.append(name, box);
-  const widget = { row, node: row, control, error, spec, clearError() { error.hidden = true; error.textContent = ''; control?.removeAttribute('aria-invalid'); } };
+  const widget = { row, node: row, control, error, spec, refresh: control?.refresh,
+    clearError() { error.hidden = true; error.textContent = ''; control?.removeAttribute('aria-invalid'); } };
   if (spec.kind === 'players') widget.nameHistory = control.nameHistory;
   if (spec.moduleControl) {
     widget.moduleNote = el('span', 'config-help'); widget.moduleNote.hidden = true;
@@ -1451,10 +1489,11 @@ function configSortableOrder(spec, id) {
   const root = el('div', 'config-dispatch-order'); root.id = id;
   root.setAttribute('role', 'group'); root.setAttribute('aria-label', spec.label);
   const factory = spec.key === 'factory.demandPriority';
+  const demandOrder = factory || spec.key === 'farm.speedUpSources';
   const hint = el('p', 'config-help', '拖动左侧手柄调整顺序，也可使用上移、下移按钮。');
   const list = el('div'); list.setAttribute('role', 'list');
   const status = el('span', 'sr-only'); status.setAttribute('role', 'status');
-  const add = factory ? el('div', 'config-add') : null;
+  const add = spec.key === 'factory.demandPriority' ? el('div', 'config-add') : null;
   const labels = new Map(spec.options ?? (configEditor.data.catalog?.[spec.catalog] ?? []).map(item => [item.value, item.label]));
   const owner = configEditor.owner;
   const editable = () => owner === current && configEditor.owner === owner && (!configEditor.busy || factory && configEditor.saving) && !configEditor.loading
@@ -1477,8 +1516,8 @@ function configSortableOrder(spec, id) {
     drag.cancel(); clear(list);
     const values = configGet(spec.key);
     values.forEach((value, index) => {
-      const row = el('div', (factory ? 'config-demand-row' : 'config-dispatch-row') + ' config-dispatch-sortable');
-      if (factory) row.dataset.demandSource = value;
+      const row = el('div', (demandOrder ? 'config-demand-row' : 'config-dispatch-row') + ' config-dispatch-sortable');
+      if (demandOrder) row.dataset.demandSource = value;
       else row.dataset.dispatch = value;
       row.setAttribute('role', 'listitem');
       const label = labels.get(value) || value;
@@ -1491,7 +1530,7 @@ function configSortableOrder(spec, id) {
         if (to !== null) { event.preventDefault(); drag.cancel(); move(value, to); }
       };
       const actions = el('div', 'config-order-tools');
-      if (factory) {
+      if (spec.key === 'factory.demandPriority') {
         const speed = el('label', 'config-option'), check = el('input');
         check.type = 'checkbox'; check.checked = configGet('factory.speedUpSources').includes(value);
         check.setAttribute('aria-label', label + '工厂加速');
@@ -1506,7 +1545,7 @@ function configSortableOrder(spec, id) {
         button.disabled = index + offset < 0 || index + offset >= values.length;
         button.setAttribute('aria-label', label + text); actions.append(button);
       }
-      if (factory) {
+      if (spec.key === 'factory.demandPriority') {
         const remove = configButton('移除', () => {
           if (editable()) commit(configGet(spec.key).filter(source => source !== value));
         }, 'remove');
@@ -1947,7 +1986,7 @@ function configErrors(error, { focus = true } = {}) {
   configMessage(error.fields?.revision ? '配置已在其他页面更新。刷新页面可读取最新配置，本页未保存的更改会被丢弃。' : error.message, 'error');
   let first;
   for (const [key, text] of Object.entries(configEditor.errors)) {
-    const lookup = key === 'factory.speedUpSources' ? 'factory.demandPriority' : key;
+    const lookup = ['factory.speedUpSources', 'farm.speedUpSources'].includes(key) ? 'factory.demandPriority' : key;
     const widget = configEditor.widgets.get(lookup);
     if (!widget) continue;
     widget.row.hidden = false; widget.error.textContent = text; widget.error.hidden = false; widget.control?.setAttribute('aria-invalid', 'true');configRevealSection(widget); first ??= widget;
@@ -2308,7 +2347,8 @@ function configCityWarRoles(spec, id) {
         help: template.help?.replaceAll('本组', '本队').replaceAll('进攻队', '本队进攻时').replaceAll('防守队', '本队防守时'),
         when: draft => {
           const isDefence = (draft.cityWar.defenceFleetIds ?? []).includes(buildingId);
-          return configGet(mode.key) === 'custom' && defence === isDefence && (!cityList || configGet(prefix + (defence ? 'defenceTargetMode' : 'targetMode')) === 'selected');
+          return configGet(mode.key) === 'custom' && (field === 'followAssembly' || (!configGet(prefix + 'followAssembly')
+            && defence === isDefence && (!cityList || configGet(prefix + (defence ? 'defenceTargetMode' : 'targetMode')) === 'selected')));
         } };
     });
     configRenderFields([mode, ...fields], panel);
@@ -2763,6 +2803,43 @@ function configCropEditor(spec, id) {
     add.append(select, button); root.append(list, add);
   }
   paint(); return root;
+}
+
+function configFarmSourcesEditor(spec, id) {
+  const root = el('div', 'config-order-list'); root.id = id; root.tabIndex = -1;
+  root.setAttribute('role', 'group'); root.setAttribute('aria-label', spec.label);
+  function paint() {
+    clear(root);
+    const sources = configGet('factory.demandPriority');
+    const labels = new Map((configEditor.data.catalog?.[spec.catalog] ?? []).map(item => [item.value, item.label]));
+    sources.forEach((value, index) => {
+      const label = labels.get(value) || value, row = el('div', 'config-demand-row');
+      row.dataset.demandSource = value; row.setAttribute('role', 'listitem');
+      const checkbox = el('label', 'config-option'), input = el('input');
+      input.type = 'checkbox'; input.checked = configGet(spec.key).includes(value);
+      input.setAttribute('aria-label', label + '农田催熟');
+      input.onchange = () => {
+        const selected = configGet(spec.key);
+        configSet(spec.key, input.checked ? [...selected, value] : selected.filter(source => source !== value));
+      };
+      checkbox.append(input, el('span', '', '农田催熟'));
+      const actions = el('div', 'config-order-tools');
+      for (const [offset, text] of [[-1, '上移'], [1, '下移']]) {
+        const button = configButton(text, () => {
+          const next = [...configGet('factory.demandPriority')];
+          const other = index + offset;
+          if (other < 0 || other >= next.length) return;
+          [next[index], next[other]] = [next[other], next[index]];
+          configSet('factory.demandPriority', next); paint();
+        });
+        button.disabled = index + offset < 0 || index + offset >= sources.length;
+        button.setAttribute('aria-label', label + text); actions.append(button);
+      }
+      row.append(el('span', 'config-order-num', String(index + 1)), el('span', 'config-order-name', label), checkbox, actions);
+      root.append(row);
+    });
+  }
+  paint(); root.refresh = paint; return root;
 }
 
 function configSave(event, { automatic = false } = {}) {

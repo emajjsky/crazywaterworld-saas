@@ -19,7 +19,8 @@ try {
   await test('旧设置迁移后家园保持关闭，严格验证预算与间隔', async () => {
     const old = defaultSettings(); delete old.homeland;
     const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 71, settings: old });
-    for (const [key, value] of Object.entries(migrated.homeland)) if (typeof value === 'boolean') assert.equal(value, false, key);
+    for (const [key, value] of Object.entries(migrated.homeland)) if (typeof value === 'boolean')
+      assert.equal(value, ['workshopEnabled', 'autoMerge', 'useStaminaBottles'].includes(key), key);
     const invalid = defaultSettings(); invalid.homeland.checkEverySeconds = 1; assert.throws(() => validateSettings(invalid));
     invalid.homeland.checkEverySeconds = 30; invalid.homeland.dailyCoinLimit = -1; assert.throws(() => validateSettings(invalid));
   });
@@ -69,6 +70,60 @@ try {
     assert.equal(f.state.coins, 197); assert.equal(f.state.spent, 100);
     assert((await read(f)).actions.find(row => row.kind === 'unlockFloors').reason);
     f.state.home.level = 3; assert.equal((await execute(f, 'unlockFloors')).status, 'confirmed'); assert.equal(f.state.home.floor, 2);
+  });
+  await test('旧生产账本在体力恢复后按产物核对，错误产物不确认也不重发', async () => {
+    const f = h.fixture();
+    f.state.cells[2] = { cellId: 2, state: 2, piece: { uid: 3, pieceCfgId: '钩1' } };
+    f.state.cells.push({ cellId: 8, state: 1, piece: { uid: 8, pieceCfgId: '鱼1' } });
+    f.state.orders = [{ slot: 0, orderId: 99, reqs: [{ pieceCfgId: '鱼4', count: 1 }] }];
+    f.state.drop = 'DualCombineProduceRequest';
+    assert.equal((await execute(f, 'produceMaterials')).status, 'pending');
+    const [key, record] = Object.entries(f.ledger.keyRecords())[0];
+    const { expected } = record.details;
+    for (const field of ['producerUid', 'producerId', 'producerLeft', 'beforeWarehouseUids']) delete expected[field];
+    f.ledger.updateKeyDetails(key, record.details);
+    f.state.stamina = 200;
+    f.state.cells[1].piece = { uid: 12, pieceCfgId: '金币5' };
+    assert.match((await read(f)).pending[0], /生产器（格子 2）/);
+    f.state.cells[1].piece.pieceCfgId = '鱼2';
+    assert.deepEqual((await read(f)).pending, []);
+    f.state.drop = null;
+    assert.equal((await execute(f, 'freeStamina')).status, 'confirmed');
+    assert.equal(f.ledger.keyRecords()[key].confirmed, true);
+    assert.equal(f.state.writes.filter(row => row.name === 'DualCombineProduceRequest').length, 1);
+  });
+  await test('工坊钻石购买读取手动次数、共用日限并对未知结果持久防重', async () => {
+    const f = h.fixture();
+    Object.assign(f.settings.homeland, { buyWorkshopSupplies: true, dailyPaidStamina: 2, dailyStaminaBoxes: 1 });
+    Object.assign(f.settings.resources, { allowDiamonds: true, diamondDailyLimit: 300, diamondThreshold: 200 });
+    f.state.boughtStamina = 1;
+    f.state.products = [{ id: 1, asset: { id: '体力箱1', num: 1 }, price: { type: 1, id: 'RUBY', num: 100 },
+      discount: 100, buyTimes: 0, limitBuyTimes: 1 }];
+    assert.equal((await execute(f, 'paidStaminaBox')).status, 'confirmed');
+    f.state.drop = 'DualCombineBuyStaminaRequest';
+    assert.equal((await execute(f, 'paidStamina')).status, 'pending');
+    assert.equal(f.ledger.pendingCounters().diamonds, 200);
+    assert.equal((await read(f)).actions.find(row => row.kind === 'paidStamina').rubyCost, 200);
+    assert.equal(f.state.writes.length, 2);
+    f.state.boughtStamina = 2;
+    assert.deepEqual((await read(f)).pending, []);
+    f.state.drop = null;
+    assert.equal((await execute(f, 'freeStamina')).status, 'confirmed');
+    assert.equal(f.ledger.snapshot().counters.diamonds, 300);
+    assert.equal(f.ledger.pendingCounters().diamonds, undefined);
+  });
+  await test('家具按已保存的价格顺序购买，已清理楼层仅铺设空闲的地板和墙面', async () => {
+    const f = h.fixture();
+    Object.assign(f.settings.homeland, { enabled: true, workshopEnabled: false, buyFurniture: true, autoDecorate: true });
+    f.state.home.task = [1, 2];
+    f.state.furnitureShop = [['木地板', 20], ['铁皮墙', 40]].map(([id, num], index) => ({
+      id: index + 1, asset: { id, num: 1 }, price: { id: '家园币', num }, buyTimes: 0, limitBuyTimes: 1,
+    }));
+    await runHomeland(f.client, h.config, f.options);
+    assert.deepEqual(f.state.writes.filter(row => row.name === 'HomelandShopBuyRequest').map(row => row.body.id), [2, 1]);
+    assert.deepEqual(f.state.home.orna.map(row => row.ornaId), [30001, 40001]);
+    assert.equal(f.ledger.snapshot().counters.homelandCoins, 60);
+    assert.equal((await read(f)).actions.some(row => row.kind === 'autoDecorate'), false);
   });
   await test('现货交单与仓库取出不会消费锁定物品，不同批次同一订单仍可完成', async () => {
     const f = h.fixture(); assert.equal((await execute(f, 'submitOrders')).status, 'confirmed');

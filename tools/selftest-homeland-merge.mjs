@@ -30,7 +30,7 @@ try {
       f.state.cells = [cell(7, '鱼1'), cell(13, '鱼1', targetState)];
       const action = await mergeAction(f);
       assert.equal(action.orderSlot, null);
-      assert.match(action.detail, /整理棋盘/);
+      assert.match(action.detail, targetState === 1 ? /解锁半格/ : /整理棋盘/);
       assert.equal((await send(f, action)).status, 'confirmed');
       const move = f.state.writes.find(row => row.name === 'DualCombineMoveRequest');
       assert.equal(move.body.fromCellId, 7);
@@ -50,6 +50,22 @@ try {
     assert.equal(importAutomationSettings(exportAutomationSettings(migrated)).homeland.mergeOrders, true);
     migrated.homeland.mergeOrders = 'true'; assert.throws(() => importAutomationSettings(exportAutomationSettings(migrated)));
     await run(f); assert.equal(f.state.orders.length, 0);
+  });
+  await test('资源链保留闲置高阶材料，半格和缺料订单仍可突破合成上限', async () => {
+    const config = structuredClone({ tables: h.config.tables });
+    const recipes = config.tables.DualCombinePieceCfg.data;
+    recipes.find(row => row.pieceId === '鱼4').nextId = '鱼5';
+    recipes.push({ pieceId: '鱼5', pieceGroup: '鱼', type: '产品', level: 5, nextId: '鱼6', name: '鱼五' },
+      { pieceId: '鱼6', pieceGroup: '鱼', type: '产品', level: 6, nextId: '', name: '鱼六' });
+    config.tables.DualCombineProduceCfg.data[0].group = '鱼';
+    const f = setup(['鱼5', '鱼5', null], []);
+    const plan = () => readHomeland(f.client, config, f.options);
+    assert.equal((await plan()).actions.some(row => row.kind === 'mergeOrders'), false);
+    f.state.cells[1].state = 1;
+    assert.match((await plan()).actions.find(row => row.kind === 'mergeOrders').detail, /解锁半格/);
+    f.state.cells[1].state = 2;
+    f.state.orders = [order('鱼6')];
+    assert.match((await plan()).actions.find(row => row.kind === 'mergeOrders').detail, /用于订单/);
   });
   await test('真实协议多级合成后自动交单，兼容保留源 UID、目标 UID 和新 UID', async () => {
     for (const uid of ['source', 'target', 'new']) {

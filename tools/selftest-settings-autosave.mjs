@@ -642,7 +642,7 @@ const conditionalCases = [
   ['防守目标来源', {'cityWar.fleetIds':['1远征船'],'cityWar.defenceFleetIds':['1远征船'],'cityWar.enabled':true}, 'cityWar.defenceTargetMode', 'selected', 'cityWar.defenceCityRefs'],
   ['巨轮跟随', {}, 'treasure.follow', true, 'treasure.followNames'],
   ['巨轮兜底', {'treasure.fallbackQualities':[]}, 'treasure.fallbackEnabled', true, 'treasure.fallbackQualities'],
-  ['自定义种植', {'farm.autoPlant':false}, 'farm.customPlant', true, 'farm.crops'],
+  ['自定义种植', {'farm.plantMode':'demand'}, 'farm.plantMode', 'custom', 'farm.crops'],
   ['海兽放生', {'pet.releaseQualities':[]}, 'pet.release', true, 'pet.releaseQualities'],
   ['装备分解', {'forge.decomposeQualities':[]}, 'forge.decompose', true, 'forge.decomposeQualities'],
   ['藏品激活', {'antique.activate':false,'antique.activateQualities':[]}, 'antique.activate', true, 'antique.activateQualities'],

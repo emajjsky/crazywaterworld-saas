@@ -1,5 +1,5 @@
 // 每支舰队可跟随全局攻守目标或使用独立策略；切回全局时仍保留独立值。
-export const CITY_WAR_STRATEGY_FIELDS = ['targetMode', 'targetPriority', 'cityRefs',
+export const CITY_WAR_STRATEGY_FIELDS = ['followAssembly', 'targetMode', 'targetPriority', 'cityRefs',
   'defenceTargetMode', 'defenceTargetPriority', 'defenceCityRefs'];
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const fleetId = value => typeof value === 'string' && value.length <= 120 && /^[1-9]\d*远征船$/.test(value);
@@ -13,6 +13,7 @@ export function cityWarUsesGlobalStrategy(preferences, id) {
 export function cityWarFleetStrategy(preferences, id) {
   if (!cityWarUsesGlobalStrategy(preferences, id)) return structuredClone(preferences.fleetStrategies[id]);
   return {
+    followAssembly: preferences?.followAssembly === true,
     targetMode: preferences?.targetMode ?? 'alliance',
     targetPriority: preferences?.targetPriority ?? 'fewestAllied',
     cityRefs: [...(preferences?.cityRefs ?? [])],
@@ -42,8 +43,12 @@ export function validateCityWarFleetStrategies(value, errors, catalog) {
     }
     for (const key of CITY_WAR_STRATEGY_FIELDS) {
       const path = prefix + '.' + key, field = item[key];
-      if (!Object.hasOwn(item, key)) { errors[path] = '缺少此设置项'; continue; }
-      if (key.endsWith('Mode')) {
+      if (key === 'followAssembly') {
+        if (Object.hasOwn(item, key) && typeof field !== 'boolean') errors[path] = '请选择开启或关闭';
+        else row[key] = field === true;
+      } else if (!Object.hasOwn(item, key)) {
+        errors[path] = '缺少此设置项';
+      } else if (key.endsWith('Mode')) {
         if (!['alliance', 'selected'].includes(field)) errors[path] = '请选择有效的目标来源';
         else row[key] = field;
       } else if (key.endsWith('Priority')) {
@@ -53,7 +58,7 @@ export function validateCityWarFleetStrategies(value, errors, catalog) {
         errors[path] = '城市选项必须为不重复的有效场景和城市编号列表';
       } else {
         row[key] = [...field];
-        if (item.strategyMode !== 'global' && allowedCities && field.some(ref => !allowedCities.has(ref))) errors[path] = '包含当前游戏配置中不存在的选项，请重新选择';
+        if (item.strategyMode !== 'global' && item.followAssembly !== true && allowedCities && field.some(ref => !allowedCities.has(ref))) errors[path] = '包含当前游戏配置中不存在的选项，请重新选择';
       }
     }
     output[id] = row;

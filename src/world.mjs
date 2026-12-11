@@ -26,6 +26,7 @@ import { cropRelatedMaterialIds, residentMaterialRule } from './resident-materia
 import { readWeekOrder } from './activities.mjs';
 import { RESOURCE, displayMaterial } from './config.mjs';
 import { captureFarmMaterialState, farmInventory, settleFarmMaterialState } from './farm-planting.mjs';
+import { farmPlantMode, farmUsesManualPlanting, farmUsesNativePlanting } from './farm-settings.mjs';
 import { runFactoryProductionBatch, confirmFactoryProductionBeforeHarvest, prepareFactoryInterruption } from './factory-production.mjs';
 import { factoryIncomingStock, resolveFactoryRefills, refillGoal, refillHistoryFor, refillRecipe, planFactoryRefill, readyRefillUnits } from './factory-refill.mjs';
 export { factoryIncomingStock };
@@ -707,6 +708,7 @@ export function planWorld(survey, {
   const actions = [];
   const notes = [];
   const reserved = new Map();
+  const farmSeedNeeds = new Map();
   const orderDecisions = [];
   const dueHarvest = new Map();
   const markHarvest = (id, num) => dueHarvest.set(id, (dueHarvest.get(id) ?? 0) + num);
@@ -1156,6 +1158,15 @@ export function planWorld(survey, {
     ...activityOrders.filter(order => !skippedActivityOrders.has(order)),
   ], demandPriority, { settings, eligibility: productionEligibility, selectedOrders, speedQuota, queueClaims,
     onSkip: (record, blockers) => notes.push(skipReason(blockers)) }) : null;
+  for (const crop of rowsOf(config, 'FarmlandPlantCfg')) {
+    const cropNeed = detailedNeeds?.get(crop.id), seedNeed = detailedNeeds?.get(crop.material?.[0]);
+    if (cropNeed?.num > 0 && seedNeed?.num > 0) {
+      const seedPlan = settings?.farm.seedFactory ? '（农田缺种子时可临时生产）'
+        : settings?.factory.cooperateNative ? '（已允许调整原生自动目标）' : '（原生协同尚未开启）';
+      notes.push('生产依赖：缺' + name(crop.id) + ' ' + cropNeed.num + ' → 缺' + name(crop.material[0])
+        + ' ' + seedNeed.num + ' → 种子厂按需求补产' + seedPlan);
+    }
+  }
   const productionNeeded = id => (detailedNeeds?.get(id)?.num ?? 0) > 0 && (settings?.factory.demandFirst ||
     detailedNeeds.get(id).sources.some(source => independentSources.includes(source)));
   const incoming = factoryIncomingStock(survey.factories);
@@ -1193,11 +1204,13 @@ export function planWorld(survey, {
   const assignedInputs = row => factoryInputs.get(demandPriority[itemOrderRank(row.itemId)]);
   const recipeFree = (row, id) => Math.max(0, free(id) + (assignedInputs(row)?.get(id) ?? 0)
     - (recipeRank(row) >= petRank ? feedStock.get(id) ?? 0 : 0));
-  if(detailedNeeds)for(const crop of rowsOf(config,'FarmlandPlantCfg')) {const need=detailedNeeds.get(crop.id),seed=detailedNeeds.get(crop.material?.[0]);if(need?.num>0 && seed?.num>0)notes.push('生产依赖：缺'+name(crop.id)+' '+need.num+' → 缺'+name(crop.material[0])+' '+seed.num+' → 种子厂按需求补产'+(settings.factory.cooperateNative?'（已允许调整原生自动目标）':'（原生协同尚未开启）'));}
-  if (enabled('farm') && settings && survey.autoFarming && (settings.farm.customPlant || !settings.farm.autoPlant)) {
-    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: false }, label: '暂停游戏内自动种植，应用当前种植设置' });
+  if (enabled('farm') && settings && survey.autoFarming && !farmUsesNativePlanting(settings.farm)) {
+    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: false }, label: '关闭游戏原生自动种植，切换到当前农田设置' });
   }
-  if (enabled('farm') && !survey.autoFarming && (!settings || settings.farm.autoPlant || settings.farm.customPlant)) {
+  if (enabled('farm') && settings && !survey.autoFarming && farmUsesNativePlanting(settings.farm)) {
+    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: true }, label: '开启游戏原生自动种植' });
+  }
+  if (enabled('farm') && (!settings || farmUsesManualPlanting(settings.farm)) && (!survey.autoFarming || !settings)) {
     const crops = rowsOf(config, 'FarmlandPlantCfg');
     const planted = new Map();
     const plots = survey.buildings.filter(b => b.type === '农田' && b.level > 0 && !b.buildStartTime && !b.buildFinishTime);
@@ -1206,30 +1219,65 @@ export function planWorld(survey, {
       if (!crop) continue;
       planted.set(crop.id, (planted.get(crop.id) ?? 0) + crop.produceNum);
     }
-    const custom = settings?.farm.customPlant ? new Map(settings.farm.crops.map((row, priority) => [row.id, { ...row, priority }])) : null;
-    const shortage = id => Math.max(0, (custom ? (custom.get(id)?.target ?? 0) - have(id) : settings ? detailedNeeds.get(id)?.num ?? 0 : (weeklyGap.get(id) ?? 0) + (demand.get(id) ?? 0)) - (planted.get(id) ?? 0));
-    const projected = id => have(id) + (planted.get(id) ?? 0);
-    for (const crop of crops) {
-      if (shortage(crop.id) > 0 && free(crop.material[0]) < crop.material[1])
-        notes.push(name(crop.id) + ' 订单缺 ' + shortage(crop.id) + '，种植需要' + name(crop.material[0]));
-    }
-    for (const b of plots.filter(b => !b.farm?.productId)) {
+    const custom = settings && farmPlantMode(settings.farm) === 'custom'
+      ? new Map(settings.farm.crops.map((row, priority) => [row.id, { ...row, priority }])) : null;
+    const plannedFarmOutput = new Map();
+    const shortage = id => Math.max(0, custom
+      ? (custom.get(id)?.target ?? 0) - have(id) - (planted.get(id) ?? 0) - (plannedFarmOutput.get(id) ?? 0)
+      : settings ? (detailedNeeds?.get(id)?.num ?? 0) - (plannedFarmOutput.get(id) ?? 0)
+        : (weeklyGap.get(id) ?? 0) + (demand.get(id) ?? 0) - (planted.get(id) ?? 0) - (plannedFarmOutput.get(id) ?? 0));
+    const projected = id => have(id) + (planted.get(id) ?? 0) + (plannedFarmOutput.get(id) ?? 0);
+    const emptyPlots = plots.filter(b => !b.farm?.productId && !survey.factoryInsertions?.[b.buildingId]?.jobs?.length);
+    const customTenPercentTarget = id => {
+      const target = custom.get(id)?.target ?? 0;
+      return target > 0 ? Math.min(target, Math.max(1, Math.ceil(target * 0.1))) : 0;
+    };
+    const customFirstPhasePending = () => custom && [...custom].some(([id, row]) => row.target > 0
+      && projected(id) < customTenPercentTarget(id));
+    const farmSeedNeed = (crop, amount) => {
+      const seedId = crop.material?.[0], seedCount = crop.material?.[1];
+      if (!settings || !seedId || !Number.isSafeInteger(seedCount) || seedCount <= 0) return;
+      const current = farmSeedNeeds.get(seedId) ?? { num: 0, cropIds: new Set() };
+      current.num += amount;
+      current.cropIds.add(crop.id);
+      farmSeedNeeds.set(seedId, current);
+    };
+    for (const b of emptyPlots) {
       if (survey.factoryInsertions?.[b.buildingId]?.jobs?.length) continue;
-      const choices = crops.filter(r => free(r.material[0]) >= r.material[1]
-        && projected(r.id) < survey.stockCap * 5 && (custom ? custom.has(r.id) && shortage(r.id) > 0 : settings || !weeklyGap.has(r.id) || shortage(r.id) > 0));
-      choices.sort((a, b) => (custom ? custom.get(a.id).priority - custom.get(b.id).priority : 0)
-        || shortage(b.id) - shortage(a.id) || projected(a.id) - projected(b.id) || a.time - b.time);
-      const crop = choices[0];
-      if (!crop) continue;
-      reserve(crop.material[0], crop.material[1]);
-      const need = shortage(crop.id);
-      planted.set(crop.id, (planted.get(crop.id) ?? 0) + crop.produceNum);
-      actions.push({ kind: 'farm', request: 'FarmPlantRequest', response: 'OkResponse',
-        body: { args: [{ buildingId: b.buildingId, productId: crop.id }] },
-        costs: [{ id: crop.material[0], num: crop.material[1] }],
-        ...(!custom && need ? { demandSources: detailedNeeds?.get(crop.id)?.sources ?? [] } : {}),
-        label: '农田播种 ' + name(crop.id) + (need ? '（订单缺 ' + need + '）' : ''),
-      });
+      const blockedForPlot = new Set();
+      while (true) {
+        const firstPhase = customFirstPhasePending();
+        const choices = crops.filter(crop => {
+          if (!crop.material?.[0] || !Number.isSafeInteger(crop.material[1]) || crop.material[1] <= 0
+            || !Number.isSafeInteger(crop.produceNum) || crop.produceNum <= 0 || blockedForPlot.has(crop.id)
+            || projected(crop.id) >= survey.stockCap * 5) return false;
+          if (custom) {
+            const row = custom.get(crop.id);
+            const target = firstPhase ? customTenPercentTarget(crop.id) : row?.target ?? 0;
+            return !!row && target > 0 && projected(crop.id) < target;
+          }
+          return settings ? shortage(crop.id) > 0 : !weeklyGap.has(crop.id) || shortage(crop.id) > 0;
+        });
+        choices.sort((a, b) => (custom ? custom.get(a.id).priority - custom.get(b.id).priority : 0)
+          || shortage(b.id) - shortage(a.id) || projected(a.id) - projected(b.id) || a.time - b.time);
+        const crop = choices[0];
+        if (!crop) break;
+        if (free(crop.material[0]) < crop.material[1]) {
+          farmSeedNeed(crop, crop.material[1]);
+          blockedForPlot.add(crop.id);
+          continue;
+        }
+        reserve(crop.material[0], crop.material[1]);
+        const need = shortage(crop.id);
+        plannedFarmOutput.set(crop.id, (plannedFarmOutput.get(crop.id) ?? 0) + crop.produceNum);
+        actions.push({ kind: 'farm', request: 'FarmPlantRequest', response: 'OkResponse',
+          body: { args: [{ buildingId: b.buildingId, productId: crop.id }] },
+          costs: [{ id: crop.material[0], num: crop.material[1] }],
+          ...(!custom && need ? { demandSources: detailedNeeds?.get(crop.id)?.sources ?? [] } : {}),
+          label: '农田播种 ' + name(crop.id) + (need ? '（订单缺 ' + need + '）' : ''),
+        });
+        break;
+      }
     }
   }
   const replacementJobs = new Map();
@@ -1238,6 +1286,77 @@ export function planWorld(survey, {
   const dispatch = createFactoryDispatch(survey, timing, canCollect, rowsOf(config, 'FarmlandPlantCfg'));
   const revisit = settings?.factory.checkEverySeconds ?? 30;
   const nextWaits = new Map();
+  const farmSeedIncoming = new Map();
+  for (const building of survey.factories.filter(canCollect)) {
+    for (const job of building.factory.factoryQ ?? []) farmSeedIncoming.set(job.productId, (farmSeedIncoming.get(job.productId) ?? 0) + 1);
+    for (const item of building.factory.finishedProducts ?? []) farmSeedIncoming.set(item.id, (farmSeedIncoming.get(item.id) ?? 0) + Number(item.num));
+  }
+  if (farmSeedNeeds.size && settings?.farm.seedFactory !== true) {
+    for (const [id, need] of farmSeedNeeds) {
+      const missing = Math.max(0, need.num - free(id) - (farmSeedIncoming.get(id) ?? 0));
+      if (missing) notes.push(name(id) + '缺少 ' + missing + '，可在农田设置中开启缺种子时调用种子厂');
+    }
+  }
+  if (farmSeedNeeds.size && settings?.farm.seedFactory) {
+    const seeds = [...farmSeedNeeds].map(([id, row]) => ({ id, ...row, cropIds: [...row.cropIds] }));
+    const seedFactories = survey.factories.filter(building => building.type === '种子厂' && building.level > 0
+      && !building.buildStartTime && !building.buildFinishTime && !isNative(building)
+      && !survey.factoryInsertions?.[building.buildingId]?.jobs?.length && !survey.factoryInsertions?.[building.buildingId]?.flight
+      && canCollect(building)).sort((a, b) => a.level - b.level || a.buildingId.localeCompare(b.buildingId));
+    for (const seed of seeds) {
+      const missing = Math.max(0, seed.num - free(seed.id) - (farmSeedIncoming.get(seed.id) ?? 0));
+      const finished = seedFactories.flatMap(building => (building.factory.finishedProducts ?? [])
+        .filter(item => item.id === seed.id && item.num > 0)
+        .map(item => ({ building, item })));
+      for (const { building } of finished) {
+        const allFinishedAreNeededSeeds = building.factory.finishedProducts.every(row => seeds.some(candidate => candidate.id === row.id));
+        if (!allFinishedAreNeededSeeds || actions.some(step => step.request === 'GainFactoryProduceRequest'
+          && step.body.buildingId === building.buildingId)) continue;
+        const cropIds = [...new Set(building.factory.finishedProducts.flatMap(row =>
+          seeds.find(candidate => candidate.id === row.id)?.cropIds ?? []))];
+        if (cropIds.length) actions.push({ kind: 'gainFactory', request: 'GainFactoryProduceRequest', response: 'GainFactoryProduceResponse',
+          body: { buildingId: building.buildingId }, expectedGains: building.factory.finishedProducts.map(row => ({ id: row.id, num: Number(row.num) })),
+          farmSeedSupply: { cropIds }, label: '收取种子厂的农田急需种子' });
+      }
+      let remaining = missing;
+      for (const building of seedFactories) {
+        if (remaining <= 0) break;
+        const recipe = produceRows.find(row => row.itemId === seed.id && row.buildType === building.type && row.unlockLevel <= building.level);
+        const queue = dispatch.queues.get(building);
+        if (!recipe || !queue || queue.count >= survey.factorySlots || queue.missing.length && queue.count >= queue.lanes.count
+          || (survey.stockCap > 0 && warehouseCount(seed.id) + (incoming.get(seed.id) ?? 0) >= survey.stockCap)) continue;
+        const costs = (recipe.costItem ?? []).map(([id, num]) => ({ id, num: Number(num) }));
+        if (!costs.every(item => free(item.id) >= item.num)) continue;
+        for (const item of costs) {
+          reserve(item.id, item.num);
+          committedInputs.set(item.id, (committedInputs.get(item.id) ?? 0) + item.num);
+        }
+        incoming.set(seed.id, (incoming.get(seed.id) ?? 0) + 1);
+        farmSeedIncoming.set(seed.id, (farmSeedIncoming.get(seed.id) ?? 0) + 1);
+        dispatch.commit(building, recipe);
+        remaining--;
+        const need = detailedNeeds?.get(seed.id);
+        if (need?.num > 0) {
+          const reduction = Math.min(1, need.num);
+          need.num -= reduction;
+          let leftToAllocate = reduction;
+          for (const source of demandPriority) {
+            const amount = Math.min(leftToAllocate, need.productionBySource[source] ?? 0);
+            need.productionBySource[source] -= amount;
+            leftToAllocate -= amount;
+            if (!leftToAllocate) break;
+          }
+          need.priority = demandPriority.findIndex(source => (need.productionBySource[source] ?? 0) > 0);
+          if (need.priority < 0) need.priority = Infinity;
+        }
+        actions.push({ kind: 'startProduce', request: 'StartFactoryProduceRequest', response: null,
+          body: { buildingId: building.buildingId, productId: seed.id }, costs, demandDriven: true,
+          farmSeedSupply: { cropIds: seed.cropIds }, displayFactory: buildingName(building), displayProduct: name(seed.id),
+          label: buildingName(building) + '临时生产' + name(seed.id) + '，补足农田当前播种缺口' });
+      }
+      if (remaining > 0) notes.push(name(seed.id) + '暂缺 ' + remaining + '，种子厂无空闲产能或生产原料不足');
+    }
+  }
   // Each source tier allocates shared inputs across all factories.
   const priorities = demandPriority.map((_, i) => i).filter(i => demandPriority[i] === 'factory' ? i === stockRank && stockTarget > 0
     : [...detailedNeeds.values()].some(need => (need.productionBySource[demandPriority[i]] ?? 0) > 0));
@@ -1848,7 +1967,7 @@ export function planWorld(survey, {
   }
 
   // 7. 加速：只花「加速器」，而且只对真的在等的建造/生产用。
-  if (allowSpeedUp || (settings?.farm.enabled && settings.farm.speedUp)) {
+  if (allowSpeedUp || (settings?.farm.enabled && (settings.farm.speedUp || settings.farm.speedUpSources.length > 0))) {
     const serverNow = survey.serverNow ?? now;
     const speeders = Number(have(SPEED_UP_ITEM));
     let left = Math.max(0, free(SPEED_UP_ITEM));
@@ -1897,15 +2016,21 @@ export function planWorld(survey, {
         label: `使用 ${useNum} 个${name(SPEED_UP_ITEM)}加速${buildingName(b)}生产`,
       });
     }
-    if (settings?.farm.enabled && settings.farm.speedUp && enabled('farm')) {
+    if (settings?.farm.enabled && enabled('farm')) {
       for (const b of survey.buildings) {
         if (!(b.farm?.ripeTime > (survey.serverNow ?? now)) || left <= 0) continue;
-        const goal = settings.farm.customPlant ? settings.farm.crops.find(c => c.id === b.farm.productId)?.target ?? 0 : (detailedNeeds.get(b.farm.productId)?.unfilled ?? 0) + have(b.farm.productId);
+        const cropNeed = detailedNeeds?.get(b.farm.productId);
+        const demandSources = (cropNeed?.sources ?? []).filter(source => settings.farm.speedUpSources.includes(source)
+          && activityProductionEnabled(settings, source));
+        const customTarget = farmPlantMode(settings.farm) === 'custom'
+          ? settings.farm.crops.find(crop => crop.id === b.farm.productId)?.target ?? 0 : null;
+        const goal = customTarget ?? (cropNeed?.unfilled ?? 0) + have(b.farm.productId);
+        if (!settings.farm.speedUp && !demandSources.length) continue;
         if (goal <= have(b.farm.productId)) continue;
         const useNum = Math.min(left, Math.ceil((b.farm.ripeTime - (survey.serverNow ?? now)) / 60));
         left -= useNum;
         actions.push({ kind: 'farm', request: 'FarmSpeedUpRequest', response: null, body: { buildingId: b.buildingId, param: { type: SPEED_UP_ITEM_TYPE, useNum } },
-          ...(!settings.farm.customPlant ? { demandSources: detailedNeeds.get(b.farm.productId)?.sources ?? [] } : {}),
+          ...(demandSources.length ? { demandSources } : {}),
           costs: [{ id: SPEED_UP_ITEM, num: useNum }], label: `使用 ${useNum} 个加速器催熟${name(b.farm.productId)}` });
       }
     }
@@ -2330,7 +2455,7 @@ export async function runWorld(client, protocol, plan, {
   };
   for (let stepIndex = 0; stepIndex < plan.actions.length; stepIndex++) {
     const step = plan.actions[stepIndex];
-    if (!enabled(step.kind)) continue;
+    if (!enabled(step.kind, step)) continue;
     const currentSettings = getSettings?.() ?? settings;
     if (!step.manualCheck && !worldActionAllowed(currentSettings, step, config)) {
       const entry = { step, ok: false, skipped: true, error: '此动作已在设置中关闭或禁用' };
@@ -2356,7 +2481,9 @@ export async function runWorld(client, protocol, plan, {
         batch.push(candidate);
       }
       const result = await runFactoryProductionBatch(client, protocol, batch, {
-        config, player, settings, getSettings, enabled, beforeStep, afterStep, cancelStep, window,
+        config, player, settings, getSettings,
+        enabled: step.farmSeedSupply ? () => enabled('farm', step) : key => enabled(key, step),
+        beforeStep, afterStep, cancelStep, window,
         beforeDispatch: checkDemandPlan, expectFactoryStockChange,
         checkStep(action) {
           if (action.demandDriven === false && results.some(entry => !entry.ok && entry.step.demandDriven === true
@@ -2387,7 +2514,7 @@ export async function runWorld(client, protocol, plan, {
       // resource barrier, while a manual order keeps its own explicit consent.
       const localGuard = step.manualCheck || !beforeStep ? createActionGuard(client,
         () => step.manualCheck ? null : getSettings?.() ?? settings, null,
-        { player, config, enabled: () => enabled(step.kind) }) : null;
+        { player, config, enabled: () => enabled(step.kind, step) }) : null;
       const prepareAction = localGuard?.before ?? beforeStep;
       const finishAction = localGuard?.after ?? afterStep;
       const cancelAction = localGuard?.cancel ?? cancelStep;
@@ -2418,7 +2545,7 @@ export async function runWorld(client, protocol, plan, {
           // WorkerOrderPop spaces consecutive commits by at least two seconds.
           const delay = (lastOrderSent.get(client) ?? 0) + 2000 - Date.now();
           if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
-          if (!enabled(step.kind)) continue;
+          if (!enabled(step.kind, step)) continue;
           if (step.manualCheck || step.weeklyBorrowed?.length || currentSettings) {
             const fresh = await confirmResidentOrder(client, protocol, step, config, player, cargoEnabled, currentSettings, getUsage?.() ?? usage);
             if (fresh.reason) {
@@ -2427,7 +2554,7 @@ export async function runWorld(client, protocol, plan, {
               onStep?.(entry);
               continue;
             }
-            if (!enabled(step.kind)) continue;
+            if (!enabled(step.kind, step)) continue;
             actual = fresh.action;
           }
         }
@@ -2437,7 +2564,7 @@ export async function runWorld(client, protocol, plan, {
         if (step.request === 'GainFactoryProduceRequest' && player) {
           // A harvest would erase the queue/finished baseline needed to prove
           // a previously unknown batch. Settle it before collecting products.
-          await confirmFactoryProductionBeforeHarvest(client, protocol, step.body.buildingId, { player, enabled: () => enabled(step.kind) });
+          await confirmFactoryProductionBeforeHarvest(client, protocol, step.body.buildingId, { player, enabled: () => enabled(step.kind, step) });
         }
         if (step.request === 'SetFactoryAutoProduceRequest') {
           if (!currentSettings?.factory.cooperateNative) throw new Error('原生生产协同已关闭');
@@ -2455,7 +2582,7 @@ export async function runWorld(client, protocol, plan, {
         if (step.refillRule || step.queueReplan) {
           interruption = await prepareFactoryInterruption(client, protocol, step, { player, config,
             getSettings: () => getSettings?.() ?? settings,
-            enabled: () => !queueChanged && enabled(step.kind) && worldActionAllowed(getSettings?.() ?? settings, step, config) });
+            enabled: () => !queueChanged && enabled(step.kind, step) && worldActionAllowed(getSettings?.() ?? settings, step, config) });
           waterSnapshot = interruption.water;
         }
         if (step.verify && (step.request === 'SpeedUpFactoryProduceRequest' || step.request === 'FarmSpeedUpRequest')) {
@@ -2473,7 +2600,7 @@ export async function runWorld(client, protocol, plan, {
           if (useNum < speedUp.useNum) actual = { ...step, body: { ...step.body, [field]: { ...speedUp, useNum } },
             costs: [{ id: SPEED_UP_ITEM, num: useNum }], label: step.manualCheck ? step.label : `使用 ${useNum} 个加速器加速${step.displayFactory}生产` };
           checkSpeedTime = () => {
-            if (!enabled(step.kind) || minutesLeft() < useNum) throw new AutomationSkip('状态或剩余时间已变化，请重新加速');
+            if (!enabled(step.kind, step) || minutesLeft() < useNum) throw new AutomationSkip('状态或剩余时间已变化，请重新加速');
           };
         }
         ticket = await prepareAction?.(actual, { waterSnapshot });
@@ -2483,7 +2610,7 @@ export async function runWorld(client, protocol, plan, {
         if (!step.manualCheck && (step.kind === 'collectProduct' || step.kind === 'gainFactory' || step.request === 'FarmHarvestRequest')) {
           actual = checkCollectionTargets(actual, getBlockedCollectionTypes?.() ?? latestSettings?.factory?.blockedCollectionTypes, config);
         }
-        if (!enabled(step.kind) || (!step.manualCheck && !worldActionAllowed(latestSettings, actual, config))) {
+        if (!enabled(step.kind, step) || (!step.manualCheck && !worldActionAllowed(latestSettings, actual, config))) {
           if (prepared) await cancelAction?.(actual, ticket, { notSent: true });
           if(step.request==='SetFactoryAutoProduceRequest')nativeTargetChecks.get(client)?.delete(step.body.buildingId);
           continue;

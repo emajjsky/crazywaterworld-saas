@@ -25,7 +25,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 77;
+export const SETTINGS_SCHEMA_VERSION = 79;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -72,7 +72,8 @@ export const DEFAULT_SETTINGS = {
   loop: { rounds: 0, everySeconds: 60, tasks: false, dailies: false, world: false, heroes: false },
   building: { enabled: false, collect: false, build: false, upgrade: false, finish: false, supply: false, disabledTypes: [], speedUp: false, keepBlueprints: 0, maxBuilds: 5, maxUpgrades: 2 },
   factory: { enabled: false, gain: false, blockedCollectionTypes: [], produce: false, strategy: 'smart', simulatedTargets: [], refillRules: [], refillSpeedUp: false, cooperateNative: false, disabledTypes: [], keepStock: 50, checkEverySeconds: 30, demandFirst: false, demandPriority: DEMAND_SOURCES.map(([id]) => id), speedUpSources: [], speedUp: false, speedUpItems: [] },
-  farm: { enabled: false, harvest: false, autoPlant: false, customPlant: false, crops: [], speedUp: false },
+  farm: { enabled: false, harvest: false, plantingEnabled: false, plantMode: 'demand', seedFactory: false,
+    autoPlant: false, customPlant: false, crops: [], speedUp: false, speedUpSources: [] },
   // 总开关与细项独立保存；开启总开关不会开启任何细项。
   gather: { enabled: false, fishing: false, fishBook: false, floaters: false, antiqueFloaters: false, continueWhenFull: false, diving: false, keyOpen: false, salvage: false, upgradeFishing: false, upgradeDiving: false, upgradeSalvage: false, targetLevel: 2 },
   resident: { enabled: false, skipCrops: false, skipProduction: false, blockedMaterials: [], minExp: 0, minGold: 0, dailyCap: 0, rewards: false, reroll: false },
@@ -114,7 +115,7 @@ export const DEFAULT_SETTINGS = {
     fallbackEnabled: false, fallbackAfter: '21:00', fallbackTargetRewards: 3,
     fallbackQualities: ['PURPLE', 'BLUE'], fallbackMediumRewardPriority: [], fallbackSmallRewardPriority: [] },
   // 攻守目标由跟随全局的舰队共用；每队还可独立保存两套策略。
-  cityWar: { enabled: false, fleetIds: [], defenceFleetIds: [], targetMode: 'alliance', targetPriority: 'fewestAllied', cityRefs: [],
+  cityWar: { enabled: false, fleetIds: [], defenceFleetIds: [], followAssembly: false, targetMode: 'alliance', targetPriority: 'fewestAllied', cityRefs: [],
     defenceTargetMode: 'alliance', defenceTargetPriority: 'fewestAllied', defenceCityRefs: [], fleetStrategies: {}, autoRepair: false,
     nativeCommissionLimit: -1, repairBelowPercent: 80, reserveDuringWar: false, recallSilicon: false, recallLeadMinutes: 5, checkEverySeconds: 15 },
   forge: { decompose: false, decomposeQualities: [], enabled: false, nativeAuto: false, collect: true, craft: true, buildingIds: [], recipeIds: [], universal: false,
@@ -168,13 +169,18 @@ const constraints = {
   'factory.keepStock': int(100000), 'factory.checkEverySeconds': int(300, 1),
   'factory.demandPriority': { ...strings(12), values: DEMAND_SOURCES.map(([id]) => id) },
   'factory.speedUpSources': { ...strings(12), values: DEMAND_SOURCES.map(([id]) => id) },
-  'factory.speedUpItems': strings(), 'farm.crops': { kind: 'crops' }, 'gather.targetLevel': int(1000, 1),
+  'factory.speedUpItems': strings(), 'farm.crops': { kind: 'crops' },
+  'farm.plantMode': { kind: 'choice', values: ['demand', 'custom', 'native'] },
+  'farm.speedUpSources': { ...strings(12), values: DEMAND_SOURCES.map(([id]) => id) }, 'gather.targetLevel': int(1000, 1),
   'resident.blockedMaterials': strings(), 'resident.minExp': int(), 'resident.minGold': int(), 'resident.dailyCap': int(),
   'pet.releaseQualities': { ...strings(4), values: ['BLUE','PURPLE','ORANGE','RED'] },
   'pet.levelUids': strings(),
   'forge.decomposeQualities': { ...strings(5), values: ['GREEN','BLUE','PURPLE','ORANGE','RED'] },
   'cargo.dailyLoadLimit': int(), 'pet.species': strings(), 'pet.quality': { kind: 'choice', values: ['BLUE', 'PURPLE', 'ORANGE', 'RED'] },
   'homeland.keepCoins': int(), 'homeland.keepStamina': int(), 'homeland.dailyCoinLimit': int(),
+  'homeland.coinRewardLevel': int(5), 'homeland.dailyPaidStamina': int(3), 'homeland.dailyStaminaBoxes': int(100),
+  'homeland.coinPriority': { ...strings(3), values: HOMELAND_DEFAULTS.coinPriority },
+  'homeland.furniturePriceOrder': { kind: 'choice', values: ['highFirst', 'lowFirst'] },
   'homeland.targetLevel': int(1000, 1), 'homeland.targetTech': int(10000), 'homeland.checkEverySeconds': int(86400, 30),
   'museum.factorMode': { kind: 'choice', values: ['materials', 'recommended'] },
   'museum.fullRecommendedFactor': int(3, 1), 'museum.partialRecommendedFactor': int(3, 1), 'museum.noRecommendedFactor': int(3, 1),
@@ -329,7 +335,8 @@ export function nativeTaskValues(settings, current) {
   for (const key of removedScheduleKeys) delete result[key];
   result.startProduce = settings.factory.produce || settings.factory.cooperateNative;
   result.denyOrder = settings.resident.reroll || hasResidentMaterialRules(settings.resident);
-  result.speedUp = settings.building.speedUp || settings.factory.speedUp || settings.farm.speedUp || settings.factory.speedUpSources.length > 0;
+  result.speedUp = settings.building.speedUp || settings.factory.speedUp || settings.farm.speedUp
+    || settings.factory.speedUpSources.length > 0 || settings.farm.speedUpSources.length > 0;
   return result;
 }
 
@@ -401,6 +408,8 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   input = migrateVersion62Settings(input);
   input = migrateVersion70Settings(input);
   input = migrateVersion74Settings(input);
+  input = migrateVersion77Settings(input);
+  input = migrateVersion78Settings(input);
   input = migrateMerchantPreset(input, DEFAULT_SETTINGS.merchant);
   if (plain(input?.merchant) && !Object.hasOwn(input.merchant, 'periodPointerLimit')) {
     input = { ...input, merchant: { ...input.merchant, periodPointerLimit: DEFAULT_SETTINGS.merchant.periodPointerLimit } };
@@ -551,9 +560,13 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (output.treasure.chaseWindows.some(value => !dailyWindowPattern.test(value))) errors['treasure.chaseWindows'] = '时段格式为 HH:mm-HH:mm，每行一个，支持跨午夜';
   if (output.pirateHunt.fleetIds.some(value=>! /^[1-9]\d*远征船$/.test(value))) errors['pirateHunt.fleetIds']='请选择有效的海盗首杀舰队';
   if (![1,5,10,50].includes(output.eventActions.compassDrawCount)) errors['eventActions.compassDrawCount']='请选择1、5、10或50次';
-  if (output.farm.autoPlant && output.farm.customPlant) errors['farm.customPlant'] = '自动种植和自定义种植只能开启一种';
+  if (output.farm.autoPlant && output.farm.customPlant) errors['farm.customPlant'] = '按需种植和自定义种植只能开启一种';
+  if (output.farm.speedUpSources.some(source => !output.factory.demandPriority.includes(source))) errors['farm.speedUpSources'] = '农田催熟来源必须保留在工厂需求优先级列表中';
   if (output.factory.speedUpSources.some(source => !output.factory.demandPriority.includes(source))) errors['factory.speedUpSources'] = '加速来源必须保留在需求优先级列表中';
-  if (output.farm.customPlant && !output.farm.crops.length) errors['farm.crops'] = '启用自定义种植前，请至少添加一种作物';
+  if (output.homeland.coinPriority.length !== HOMELAND_DEFAULTS.coinPriority.length) errors['homeland.coinPriority'] = '请保留全部家园项目，只调整顺序';
+  if ((output.farm.customPlant || output.farm.plantingEnabled && output.farm.plantMode === 'custom') && !output.farm.crops.length) {
+    errors['farm.crops'] = '启用自定义种植前，请至少添加一种作物';
+  }
   // An empty species selection pauses breeding, including migrated accounts
   // which must choose their spending targets in the unified configuration.
   if (output.treasure.enabled && !output.treasure.autoJoin && !output.treasure.follow && !output.treasure.chase && !output.treasure.migrateIdleFleets) errors['treasure.autoJoin'] = '请至少开启自动参加、跟随指定玩家、追杀或地标迁移';
@@ -576,6 +589,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
     const independent = !cityWarUsesGlobalStrategy(output.cityWar, id);
     const prefix = independent ? 'cityWar.fleetStrategies.' + id + '.' : 'cityWar.';
     const strategy = cityWarFleetStrategy(output.cityWar, id);
+    if (strategy.followAssembly) continue;
     if (!independent) legacyCityRefs.add(refs);
     if (output.cityWar.enabled && strategy[mode] === 'selected' && !strategy[refs].length) errors[prefix + refs] = '请至少选择一座' + (defence ? '防守' : '进攻') + '目标城市';
   }
@@ -839,6 +853,28 @@ settingsMigrations.set(75, settings => plain(settings?.homeland)
   } } : settings);
 settingsMigrations.set(76, settings => plain(settings?.treasure) && !Object.hasOwn(settings.treasure, 'migrateIdleFleets')
   ? { ...settings, treasure: { ...settings.treasure, migrateIdleFleets: false } } : settings);
+function migrateVersion77Settings(settings) {
+  if (plain(settings?.cityWar) && !Object.hasOwn(settings.cityWar, 'followAssembly')) {
+    settings = { ...settings, cityWar: { ...settings.cityWar, followAssembly: false } };
+  }
+  if (plain(settings?.homeland)) {
+    const keys = ['workshopEnabled', 'autoMerge', 'useStaminaBottles', 'coinRewardLevel', 'buyWorkshopSupplies',
+      'dailyPaidStamina', 'dailyStaminaBoxes', 'buyFurniture', 'furniturePriceOrder', 'autoDecorate', 'coinPriority'];
+    const defaults = Object.fromEntries(keys.map(key => [key, copy(HOMELAND_DEFAULTS[key])]));
+    settings = { ...settings, homeland: { ...defaults, ...settings.homeland } };
+  }
+  return settings;
+}
+settingsMigrations.set(77, migrateVersion77Settings);
+function migrateVersion78Settings(settings) {
+  if (!plain(settings?.farm)) return settings;
+  const farm = { ...settings.farm };
+  if (!Object.hasOwn(farm, 'plantingEnabled')) farm.plantingEnabled = farm.autoPlant === true || farm.customPlant === true;
+  if (!Object.hasOwn(farm, 'plantMode')) farm.plantMode = farm.customPlant === true ? 'custom' : 'demand';
+  for (const key of ['seedFactory', 'speedUpSources']) if (!Object.hasOwn(farm, key)) farm[key] = copy(DEFAULT_SETTINGS.farm[key]);
+  return { ...settings, farm };
+}
+settingsMigrations.set(78, migrateVersion78Settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

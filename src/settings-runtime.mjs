@@ -87,12 +87,12 @@ export function validateRuntimeSettings(settings, config) {
   // but cannot block execution while that fleet follows the global strategy.
   const inheritedTargets = new Set();
   for (const id of settings.cityWar?.fleetIds ?? []) {
-    if (!cityWarUsesGlobalStrategy(settings.cityWar, id)) continue;
+    if (!cityWarUsesGlobalStrategy(settings.cityWar, id) || settings.cityWar.followAssembly) continue;
     inheritedTargets.add(settings.cityWar.defenceFleetIds?.includes(id) ? 'defenceCityRefs' : 'cityRefs');
   }
   for (const field of inheritedTargets) cities('cityWar.' + field, settings.cityWar[field]);
   for (const [id, strategy] of Object.entries(settings.cityWar?.fleetStrategies ?? {})) {
-    if (cityWarUsesGlobalStrategy(settings.cityWar, id)) continue;
+    if (cityWarUsesGlobalStrategy(settings.cityWar, id) || strategy.followAssembly) continue;
     cities('cityWar.fleetStrategies.' + id + '.cityRefs', strategy.cityRefs);
     cities('cityWar.fleetStrategies.' + id + '.defenceCityRefs', strategy.defenceCityRefs);
   }

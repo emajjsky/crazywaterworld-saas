@@ -71,7 +71,14 @@ export function parseHomeland(value: unknown) {
           return {
             cellId: count(cell.cellId),
             state: count(cell.state),
-            piece: piece ? { uid: count(piece.uid), id: text(piece.id), name: text(piece.name), producer: flag(piece.producer) } : null,
+            piece: piece
+              ? {
+                  uid: count(piece.uid),
+                  id: text(piece.id),
+                  name: text(piece.name),
+                  producer: flag(piece.producer),
+                }
+              : null,
           };
         }),
         empty: count(row.empty),
@@ -86,8 +93,13 @@ export function parseHomeland(value: unknown) {
         orders: array(row.orders).map(count),
         producers: array(row.producers).map((value) => {
           const producer = record(value);
-          return { cellId: count(producer.cellId), name: text(producer.name), cost: producer.cost === null ? null : count(producer.cost),
-            available: flag(producer.available), reason: text(producer.reason) };
+          return {
+            cellId: count(producer.cellId),
+            name: text(producer.name),
+            cost: producer.cost === null ? null : count(producer.cost),
+            available: flag(producer.available),
+            reason: text(producer.reason),
+          };
         }),
       };
     })(),
@@ -117,6 +129,7 @@ export function parseHomeland(value: unknown) {
         title: text(row.title),
         detail: text(row.detail),
         coinCost: count(row.coinCost),
+        rubyCost: count(row.rubyCost ?? 0),
         reason: text(row.reason),
         token: text(row.token),
         orderSlot: row.orderSlot === null ? null : count(row.orderSlot),

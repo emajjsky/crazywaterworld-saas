@@ -289,8 +289,7 @@ function automaticPlan(state, policy, releasedTarget = null) {
     && (f.active ? integer(f.level, 1) : policy.refillAfterLoss))
     .sort((a, b) => Number(a.active) - Number(b.active) || a.level - b.level || a.grid - b.grid);
   let choice = null;
-  // Candidates are sorted by descending level. Prefer filling a missing resource, then
-  // upgrade an existing field of the same resource even if the configured quota is full.
+  // The highest eligible field wins whether it fills a vacancy or upgrades an existing field.
   for (const target of state.candidates) {
     const id = target.resourceId;
     if (!targets[id] || (!policy.refillAfterLoss && Object.hasOwn(state.lostFields, target.grid))
@@ -310,9 +309,9 @@ function automaticPlan(state, policy, releasedTarget = null) {
       const old = replaceable.find(f => f.resourceId === id && f.active === false);
       if (old) { choice = { target, fleet, old }; break; }
     }
-    if (choice || releasedTarget || counts[id] > targets[id]) continue;
+    if (releasedTarget || counts[id] > targets[id]) continue;
     const old = replaceable.find(f => f.resourceId === id && f.active && f.level < target.level);
-    if (old) choice = { target, fleet, old };
+    if (old) { choice = { target, fleet, old }; break; }
   }
   if (!choice) return { reason: '没有可补足目标数量或提升等级的资源田与舰队组合' };
   try { return { step: plan(state, choice.target.grid, choice.fleet.id, choice.old?.grid ?? null) }; }
