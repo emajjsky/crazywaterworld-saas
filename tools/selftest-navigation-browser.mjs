@@ -370,12 +370,16 @@ try {
     assert.deepEqual(await page.locator('#tabs button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))).then(labels => labels.slice(0, 2)), ['账号', '总览']);
     assert.equal(await page.locator('#tabs [data-tab="activities"]').getAttribute('aria-label'), '活动');
     assert.equal(await page.locator('#tabs [data-tab="resources"]').getAttribute('aria-label'), '杂项');
-    assert.deepEqual(await page.locator('[data-resource-tab]').allTextContents(), ['资源', '联盟', '仓库', '装备与徽章', '礼包兑换', '日常任务', '商店', '家园', '赛季预览', '聊天']);
+    assert.deepEqual(await page.locator('[data-resource-tab]').allTextContents(), ['资源', '农田', '联盟', '仓库', '装备与徽章', '礼包兑换', '日常任务', '商店', '家园', '赛季预览', '聊天']);
     await main('resources');
     await page.locator('[data-resource-tab="resource"]').click();
     await tab('resources', 'resource');
     await page.getByRole('heading', { name: '采集进度' }).waitFor();
     await page.getByRole('heading', { name: '资源仓位' }).waitFor();
+    await page.locator('[data-resource-tab="farm"]').click();
+    await tab('resources', 'farm');
+    await page.getByRole('heading', { name: '农田状态' }).waitFor();
+    await page.getByRole('heading', { name: '种子与作物库存' }).waitFor();
     assert.equal(await page.locator('#tabs [data-tab="items"]').count(), 0);
     await main('settings');
     await config('base', 'building');

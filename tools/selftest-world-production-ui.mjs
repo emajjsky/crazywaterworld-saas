@@ -143,6 +143,7 @@ function fixture() {
       return refreshManualWorld(true);
     };
   `)(env);
+  env.node('tab-farm').classList.add('hidden');
   return env;
 }
 
@@ -195,6 +196,34 @@ test('资源页只显示采集仓位与当前账号最新的采集日志，切�
   env.refreshUnavailable('account');
   assert.equal(env.node('resource-page-stock').textContent, '');
   assert.match(env.node('resource-page-logs').textContent, /其他账号/);
+});
+
+test('农田页按地块展示状态，并逐类列出种子和农作物库存', () => {
+  const env = fixture();
+  env.node('tab-farm').className = '';
+  env.render(worldData(env, {
+    farms: [
+      { plot: '2农田', displayName: '农田-2', level: 3, productId: '玉米', productName: '玉米',
+        state: 'growing', ripeTime: env.now / 1000 + 35, status: '玉米 · 生长中' },
+      { plot: '1农田', displayName: '农田-1', level: 2, state: 'idle', status: '空闲' },
+    ],
+    farmStockKnown: true,
+    farmStock: [
+      { cropId: '小麦', cropName: '小麦', seedName: '小麦种子', seedAmount: 4, cropAmount: 10 },
+      { cropId: '玉米', cropName: '玉米', seedName: '玉米种子', seedAmount: 0, cropAmount: 0 },
+    ],
+  }));
+  const plotTable = env.tables.find(row => row.headers[0] === '农田');
+  const stockTable = env.tables.find(row => row.headers[0] === '农作物');
+  assert.deepEqual(plotTable.headers, ['农田', '等级', '当前作物', '状态与计时']);
+  assert.deepEqual(plotTable.rows.map(row => row[0]), ['农田-1', '农田-2']);
+  assert.match(plotTable.rows[1][3].textContent, /生长中.*剩余/);
+  assert.deepEqual(stockTable.headers, ['农作物', '种子库存', '作物库存']);
+  assert.match(stockTable.node.textContent, /小麦种子 · 4.*10.*玉米种子 · 0.*0/);
+  assert.equal(env.node('farm-page-refresh').disabled, false);
+  env.refreshUnavailable('disconnected');
+  assert.equal(env.node('farm-page-plots').textContent, '');
+  assert.match(env.node('farm-page-status').textContent, /账号已断开连接/);
 });
 
 test('海面依次展示工厂、农田、空位，活动工坊并入工厂表格', () => {

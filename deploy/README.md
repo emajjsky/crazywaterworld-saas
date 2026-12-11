@@ -1,7 +1,7 @@
 # 多用户版部署与运维手册
 
 自用非收费服务：网关（登录/配额/代理/日志/管理端）+ 每用户一个原版 worker 子进程。
-京东云公网入口通过 Nginx 提供 HTTP/HTTPS，平台网关仅绑定本机回环地址。当前域名为 `aoluguya.cn`，服务器地址为 `111.228.2.22`，SSH 使用 `root@111.228.2.22`。
+京东云公网入口通过 Nginx 提供 HTTP/HTTPS，平台网关仅绑定本机回环地址。当前域名为 `haomao888.com`，服务器地址为 `111.228.2.22`，SSH 使用 `root@111.228.2.22`。
 
 京东云部署目标：`root@111.228.2.22`，应用目录为 `/opt/crazywaterworld`，SSH 私钥默认使用 Windows 用户目录下的 `.ssh/freshchef_tencent_cloud`。
 
@@ -81,24 +81,24 @@
 
 ## 域名解析与 HTTPS
 
-京东云 DNS 中为 `aoluguya.cn` 添加以下记录。当前根域名的 A 记录已经指向 `111.228.2.22`，`www` 记录尚未添加。
+京东云 DNS 中为 `haomao888.com` 添加以下记录。请在京东云 DNS 中添加根域名 A 记录和 www 子域名 CNAME 记录。
 
 | 主机记录 | 类型 | 记录值 |
 |---|---|---|
 | `@` | A | `111.228.2.22` |
-| `www` | CNAME | `aoluguya.cn` |
+| `www` | CNAME | `haomao888.com` |
 
 DNS 生效后，在服务器上为根域名和 `www` 一起申请 HTTPS 证书：
 
 ```bash
-certbot certonly --webroot -w /var/www/cw-acme -d aoluguya.cn -d www.aoluguya.cn
+certbot certonly --webroot -w /var/www/cw-acme -d haomao888.com -d www.haomao888.com
 ```
 
 证书签发成功后，从 Windows PowerShell 上传并安装 Nginx 配置，再检查并重载 Nginx：
 
 ```powershell
 $key = Join-Path $env:USERPROFILE '.ssh\freshchef_tencent_cloud'
-scp -i $key -o IdentitiesOnly=yes deploy/nginx-aoluguya.cn.conf root@111.228.2.22:/etc/nginx/sites-available/aoluguya.cn
+scp -i $key -o IdentitiesOnly=yes deploy/nginx-haomao888.com.conf root@111.228.2.22:/etc/nginx/sites-available/haomao888.com
 ssh -i $key -o IdentitiesOnly=yes root@111.228.2.22 'nginx -t && systemctl reload nginx'
 ```
 

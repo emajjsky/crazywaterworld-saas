@@ -11,6 +11,7 @@ process.env.CW_CONFIG_PACK = path.join(directory, 'config.json');
 process.env.CW_PROTO_BUNDLE = path.join(directory, 'intentionally-missing-protocol.js');
 const config = {
   ItemCfg: [{ id: '金属', show_name: '废金属', type: '原料' }, { id: '面包', show_name: '面包' }, { id: '小麦', show_name: '小麦' },
+    { id: '小麦种子', show_name: '小麦种子' },
     { id: '淡水', show_name: '淡水' }],
   ResourceRecoverCfg: [{ id: 'ARENA_POINT', recoverMax: 10 }, { id: 'LEAGUE_POINT', recoverMax: 12 }],
   BuildingCfg: [{ buildingType: '食品厂' }, { buildingType: '农田' }, { buildingType: '民居' }, { buildingType: '宠物培育室' }],
@@ -174,6 +175,9 @@ try {
       assert(!f.state.requests.includes('AllGuildAbstractionRequest'));
       assert.equal(world.factories[0].jobs[0].productId, '面包');
       assert.equal(world.farms[0].productId, '小麦');
+      assert.deepEqual(world.farmStock, [{ cropId: '小麦', cropName: '小麦', cropAmount: 100, seedId: '小麦种子',
+        seedName: '小麦种子', seedAmount: 10 }]);
+      assert.equal(world.farmStockKnown, true);
       assert.deepEqual(world.recipes.map(recipe => [recipe.productId, recipe.output, recipe.inputs[0].id, recipe.inputs[0].num]),
         [['面包', 1, '小麦', 5], ['小麦', 5, '小麦种子', 1]]);
       f.state.responses.OnWaterRequest.workerOrder = [];

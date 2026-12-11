@@ -195,6 +195,7 @@ const configGroups = [
   ]},
   {id:'resourceFields',title:'资源田',category:'world',fields:[
     configField('resourceFields.enabled','自动占领资源田','switch'),
+    configField('resourceFields.autoUpgrade','自动换高级城','switch',{help:'开启自动占领后，每小时扫描一次本盟城市中的可占资源田。发现更高级且舰队可占领的同类资源田时，先放弃低级田，再派舰队占领高级田。关闭后仍可按配置补充新名额和失地缺口。'}),
     configField('resourceFields.refillAfterLoss','失地后自动补齐','switch',{help:'已占田从本人列表消失，或因城池失守而停产时，开启此项会按当前比例或配额重新占田。关闭时保留失地造成的缺口，仍可首次占田或使用新增名额。'}),
     configField('resourceFields.allocationMode','名额分配','radio',{
       options:[['ratio','按比例'],['quota','按配额']],
@@ -214,7 +215,7 @@ const configGroups = [
     configField('resourceFields.minDurabilityPercent','最低耐久','number',{unit:'%',help:'舰队需达到耐久门槛及田地推荐战力。返航后等待一个检查周期核对占领结果。同一舰队当天有两块田仍未确认时，暂缓该舰队自动占田。'}),
     configField('resourceFields.reserveFleetCount','保留空闲舰队','number',{unit:'队',help:'派遣后至少保留此数量的可用空闲舰队给其他任务。设为 0 可使用所有符合条件的舰队。'}),
     configField('resourceFields.minLevel','最低资源田等级','number',{help:'从最高等级开始选田，高级田不足时逐级向下选择，直到此等级。'}),
-    configField('resourceFields.checkEverySeconds','检查间隔','number',{unit:'秒',help:'每次检查都会查找可占的高级田。需要更换时，先放弃旧田，再派舰队占领新田。'}),
+    configField('resourceFields.checkEverySeconds','占田检查间隔','number',{unit:'秒',help:'控制补充新名额和失地缺口的巡检频率。高级田替换由“自动换高级城”单独控制，每小时扫描一次。'}),
   ]},
   {id:'silicon',title:'硅矿',category:'world',fields:[
     configField('silicon.enabled','硅矿自动化总开关','switch',{help:'按真实赛季与功能解锁条件运行。奖励由服务器自动结算；一般每10分钟检查，追击或追杀每2分钟，相关推送提前唤醒。'}),
@@ -322,11 +323,11 @@ const configGroups = [
     configField('farm.enabled', '总开关'), configField('farm.harvest', '自动收割'),
     configField('farm.plantingEnabled', '开启种植', 'switch', { help: '关闭后停止自动播种，但保留作物顺序、水位和种子厂设置。' }),
     configField('farm.plantMode', '种植模式', 'radio', { parent: 'farm.plantingEnabled', options: [
-      ['demand', '按需求优先级种植'], ['custom', '自定义种植'], ['native', '游戏原生自动种植'],
-    ], help: '按需求模式只种当前有效任务缺少的作物。自定义模式按作物顺序先补各自目标的 10%，再补到完整目标。游戏原生模式使用 VIP6 自动种植。' }),
+      ['demand', '按需求优先级种植'], ['custom', '自定义种植'], ['native', '自动种植'],
+    ], help: '按需求模式依照需求优先级补种。自定义模式按作物顺序和备货水位种植。自动种植在 VIP6 及以上使用游戏原生自动种植，其他账号每轮只处理一块空田并轮种，缺种子或作物库存已满时自动跳过。' }),
     configField('farm.seedFactory', '缺种子时启用选种厂', 'switch', { parent: 'farm.plantingEnabled',
       when: d => d.farm.plantMode !== 'native', help: '只为当前实际播种缺口临时安排种子厂，不需要开启工厂总开关；不会日常备货。可借用已在工厂设置中禁用的种子厂。' }),
-    configField('farm.crops', '种植优先级与备货水位', 'crops', { parent: 'farm.plantMode', wide: true, when: d => d.farm.plantingEnabled && d.farm.plantMode === 'custom', help: '按列表顺序处理作物，先分别达到目标数量的 10%，再补足各自完整目标。水位 0 表示不种植该作物。' }),
+    configField('farm.crops', '种植顺序与备货水位', 'crops', { parent: 'farm.plantMode', wide: true, when: d => d.farm.plantingEnabled && d.farm.plantMode === 'custom', help: '按列表顺序逐项补种，直到仓库加在田作物达到对应水位，再处理下一种作物。水位 0 表示跳过该作物。' }),
     configField('farm.speedUp', '自动加速', 'switch', { help: '只催熟仍有需求的作物，遵守公共加速器保留量。' }),
     configField('farm.speedUpSources', '农田催熟需求来源', 'farmSources', { parent: 'farm.enabled', wide: true, catalog: 'demandSources',
       help: '来源和优先顺序与工厂需求共用；勾选某来源后，只会催熟仍满足该来源需求的在田作物。' }),

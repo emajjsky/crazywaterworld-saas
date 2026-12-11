@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { SETTINGS_SCHEMA_VERSION, defaultSettings, validateSettings, saveAutomationSettings, loadAutomationSettings, exportAutomationSettings, importAutomationSettings, createUsageLedger, beijingDay, nativeTaskValues, applyNativeTask, settingsFromNative, settingsUiRules } from '../src/automation-settings.mjs';
 import { createActionGuard, budgetPreview, exactAutomationId, automationWireId, worldActionAllowed } from '../src/automation-policy.mjs';
 import { planWorld, runWorld } from '../src/world.mjs';
+import { advanceFarmRotation, farmRotationStart } from '../src/farm-settings.mjs';
 import { planBaseAutomation, runBaseAutomation, watchBasePushes, gameSeason, previewNativeAutomation } from '../src/base-automation.mjs';
 import { planHeroes } from '../src/heroes.mjs';
 import { DAILY_DRIVERS, runDailies } from '../src/dailies.mjs';
@@ -780,7 +781,7 @@ try {
     settings.farm.harvest = true; assert.ok(planWorld(state, { config, settings }).actions.some(a => a.request === 'FarmHarvestRequest'));
   });
 
-  await check('自定义种植先覆盖全部作物的10%目标，再按共享顺序补齐', () => {
+  await check('自定义种植按顺序持续补到水位，再处理下一种作物', () => {
     const settings = quiet();
     Object.assign(settings.farm, { enabled: true, plantingEnabled: true, plantMode: 'custom', crops: [
       { id: '小麦', target: 10 }, { id: '玉米', target: 10 },
@@ -790,7 +791,7 @@ try {
       building('农田', { buildingId: '3农田' }),
     ]);
     const planted = planWorld(state, { config, settings }).actions.filter(action => action.request === 'FarmPlantRequest');
-    assert.deepEqual(planted.map(action => action.body.args[0].productId), ['小麦', '玉米', '小麦']);
+    assert.deepEqual(planted.map(action => action.body.args[0].productId), ['小麦', '小麦', '玉米']);
   });
 
   await check('农田缺种子时只临时安排种子厂，并能单独收取急需种子', () => {
@@ -832,6 +833,7 @@ try {
     assert.equal(worldActionAllowed(settings, speed, config), true);
 
     settings.farm.plantMode = 'native';
+    state.player.vip = { vipLevel: 6 };
     state.autoFarming = false;
     const native = planWorld(state, { config, settings }).actions.find(action => action.request === 'SetAutoFarmingRequest');
     assert.deepEqual(native.body, { isOn: true });
@@ -841,6 +843,54 @@ try {
     const disabled = planWorld(state, { config, settings }).actions.find(action => action.request === 'SetAutoFarmingRequest');
     assert.deepEqual(disabled.body, { isOn: false });
     assert.equal(worldActionAllowed(settings, disabled, config), true);
+  });
+
+  await check('按需求种植优先满足需求来源顺序，不按较大的数量抢先', () => {
+    const settings = quiet();
+    Object.assign(settings.farm, { enabled: true, plantingEnabled: true, plantMode: 'demand' });
+    settings.factory.demandPriority = ['merchant', 'cargo'];
+    settings.weekOrder.enabled = true;
+    const state = survey({ 小麦种子: 1, 玉米种子: 1 }, [building('农田')]);
+    const plan = planWorld(state, { config, settings, extraDemand: [
+      { source: 'merchant', requirements: [{ id: '小麦', num: 1 }] },
+      { source: 'cargo', requirements: [{ id: '玉米', num: 20 }] },
+    ] });
+    assert.equal(plan.actions.find(action => action.request === 'FarmPlantRequest')?.body.args[0].productId, '小麦');
+  });
+
+  await check('VIP6 自动种植使用游戏原生功能，其他账号单田轮种并跳过不可种作物', () => {
+    const settings = quiet();
+    Object.assign(settings.farm, { enabled: true, plantingEnabled: true, plantMode: 'native' });
+    const player = { worldId: 'test-world', playerId: 'test-player', level: 36, vip: { vipLevel: 5 } };
+    const state = survey({ 小麦种子: 1, 玉米种子: 1 }, [
+      building('农田', { buildingId: '1农田' }), building('农田', { buildingId: '2农田' }),
+    ]);
+    state.player = player;
+    const manualPlan = planWorld(state, { config, settings });
+    const plantSteps = manualPlan.actions.filter(action => action.request === 'FarmPlantRequest');
+    assert.equal(plantSteps.length, 1);
+    assert.equal(plantSteps[0].farmRotationIndex, 0);
+    assert.equal(plantSteps[0].body.args[0].productId, '小麦');
+    assert.equal(farmRotationStart(player, 2), 0, '计划阶段不能提前推进轮种位置');
+    advanceFarmRotation(player, plantSteps[0].farmRotationIndex, 2);
+    assert.equal(farmRotationStart(player, 2), 1, '只有播种确认后才推进到下一种作物');
+
+    const blocked = survey({ 小麦种子: 1, 玉米种子: 0, 小麦: 250 }, [building('农田')]);
+    blocked.player = { ...player, playerId: 'blocked-player' };
+    assert.equal(planWorld(blocked, { config, settings }).actions.some(action => action.request === 'FarmPlantRequest'), false,
+      '满仓作物和缺少种子的作物都应跳过');
+
+    const vipSix = survey({ 小麦种子: 1 }, [building('农田')]);
+    vipSix.player.vip = { vipLevel: 6 };
+    const native = planWorld(vipSix, { config, settings }).actions.find(action => action.request === 'SetAutoFarmingRequest');
+    assert.deepEqual(native.body, { isOn: true });
+    assert.equal(planWorld(vipSix, { config, settings }).actions.some(action => action.request === 'FarmPlantRequest'), false);
+
+    const unknownCapacity = survey({ 小麦种子: 1 }, [building('农田')]);
+    unknownCapacity.stockCap = 0;
+    unknownCapacity.player = { worldId: 'test-world', playerId: 'unknown-capacity', vip: { vipLevel: 5 } };
+    assert(planWorld(unknownCapacity, { config, settings }).actions.some(action => action.request === 'FarmPlantRequest'),
+      '未读到库存上限时不能把所有作物都当成满仓');
   });
 
   await check('博物馆地图、实际解锁倍数、指南累计上限与事件白名单', () => {

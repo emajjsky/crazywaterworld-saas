@@ -53,17 +53,17 @@ try {
     f.reportHook = () => { if (f.client.writes.length) f.stop.aborted = true; };
     await f.run(); assert.deepEqual(f.sleeps, [120000]); assert.equal(f.client.writes.length, 1); f.clean();
   });
-  await test('先占可用的低级种子田，下轮发现高级种子田后在满额下换田', async () => {
+  await test('自动换高级城每小时扫描，并在满额下替换低级种子田', async () => {
     const f = fixture(2);
     f.state.maxNum = 1;
     f.occupyImmediately = true;
-    Object.assign(f.settings().resourceFields, { allocationMode: 'quota', quotas: { fuel: 0, seeds: 1, tech: 0 } });
+    Object.assign(f.settings().resourceFields, { autoUpgrade: true, allocationMode: 'quota', quotas: { fuel: 0, seeds: 1, tech: 0 } });
     const highCity = f.state.cities.find(city => city.id === 1);
     highCity.guildIdx = 8;
     f.sleepHook = ms => {
       assert.deepEqual(f.state.fields.map(field => field.gridIdx), [21]);
       highCity.guildIdx = 7;
-      wall += ms;
+      wall += 3600000;
     };
     f.reportHook = () => { if (f.state.fields.some(field => field.gridIdx === 11)) f.stop.aborted = true; };
     await f.run();
@@ -72,6 +72,45 @@ try {
       ['ChallengeResFieldRequest', 21], ['GiveUpResFieldRequest', 21], ['ChallengeResFieldRequest', 11],
     ]);
     assert.deepEqual(f.state.fields.map(field => field.gridIdx), [11]);
+    f.clean();
+  });
+  await test('关闭自动换高级城后只补名额，不放弃仍在生产的低级资源田', async () => {
+    const f = fixture(2);
+    f.state.maxNum = 1;
+    f.occupyImmediately = true;
+    Object.assign(f.settings().resourceFields, { allocationMode: 'quota', quotas: { fuel: 0, seeds: 1, tech: 0 } });
+    const highCity = f.state.cities.find(city => city.id === 1);
+    highCity.guildIdx = 8;
+    f.sleepHook = () => { highCity.guildIdx = 7; wall += 3600000; };
+    await f.run();
+    assert.deepEqual(f.client.writes.map(({ name, body }) => [name, body.resFieldGridIdx]), [['ChallengeResFieldRequest', 21]]);
+    assert.deepEqual(f.state.fields.map(field => field.gridIdx), [21]);
+    f.clean();
+  });
+  await test('普通配置更新不会把高级资源田扫描提前到每小时一次以内', async () => {
+    const f = fixture(2);
+    f.state.maxNum = 1;
+    f.occupyImmediately = true;
+    Object.assign(f.settings().resourceFields, { autoUpgrade: true, allocationMode: 'quota', quotas: { fuel: 0, seeds: 1, tech: 0 } });
+    const highCity = f.state.cities.find(city => city.id === 1);
+    highCity.guildIdx = 8;
+    let settingsUpdateSent = false, checks = 0;
+    f.sleepHook = ms => {
+      assert.deepEqual(f.state.fields.map(field => field.gridIdx), [21]);
+      highCity.guildIdx = 7;
+      wall += ms;
+      if (!settingsUpdateSent) {
+        settingsUpdateSent = true;
+        const next = structuredClone(f.settings()); next.farm.enabled = true; f.replace(next);
+        f.client.emit('automationSettingsChanged');
+      }
+    };
+    f.reportHook = entry => {
+      if (entry.taskKey === 'resourceFields.enabled' && ++checks >= 2) f.stop.aborted = true;
+    };
+    await f.run();
+    assert.deepEqual(f.client.writes.map(({ name, body }) => [name, body.resFieldGridIdx]), [['ChallengeResFieldRequest', 21]]);
+    assert.deepEqual(f.state.fields.map(field => field.gridIdx), [21]);
     f.clean();
   });
   await test('保存配置唤醒关闭模块，事件本身不执行协议', async () => {

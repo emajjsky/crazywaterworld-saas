@@ -26,7 +26,7 @@ import { cropRelatedMaterialIds, residentMaterialRule } from './resident-materia
 import { readWeekOrder } from './activities.mjs';
 import { RESOURCE, displayMaterial } from './config.mjs';
 import { captureFarmMaterialState, farmInventory, settleFarmMaterialState } from './farm-planting.mjs';
-import { farmPlantMode, farmUsesManualPlanting, farmUsesNativePlanting } from './farm-settings.mjs';
+import { advanceFarmRotation, farmPlantMode, farmRotationStart, farmUsesManualPlanting, farmUsesNativePlanting } from './farm-settings.mjs';
 import { runFactoryProductionBatch, confirmFactoryProductionBeforeHarvest, prepareFactoryInterruption } from './factory-production.mjs';
 import { factoryIncomingStock, resolveFactoryRefills, refillGoal, refillHistoryFor, refillRecipe, planFactoryRefill, readyRefillUnits } from './factory-refill.mjs';
 export { factoryIncomingStock };
@@ -1204,14 +1204,19 @@ export function planWorld(survey, {
   const assignedInputs = row => factoryInputs.get(demandPriority[itemOrderRank(row.itemId)]);
   const recipeFree = (row, id) => Math.max(0, free(id) + (assignedInputs(row)?.get(id) ?? 0)
     - (recipeRank(row) >= petRank ? feedStock.get(id) ?? 0 : 0));
-  if (enabled('farm') && settings && survey.autoFarming && !farmUsesNativePlanting(settings.farm)) {
-    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: false }, label: '关闭游戏原生自动种植，切换到当前农田设置' });
+  const farmVipLevel = survey.player?.vip?.vipLevel ?? 0;
+  if (enabled('farm') && settings && survey.autoFarming && !farmUsesNativePlanting(settings.farm, farmVipLevel)) {
+    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: false }, farmVipLevel,
+      label: '关闭游戏原生自动种植，切换到当前农田设置' });
   }
-  if (enabled('farm') && settings && !survey.autoFarming && farmUsesNativePlanting(settings.farm)) {
-    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: true }, label: '开启游戏原生自动种植' });
+  if (enabled('farm') && settings && !survey.autoFarming && farmUsesNativePlanting(settings.farm, farmVipLevel)) {
+    actions.push({ kind: 'farm', request: 'SetAutoFarmingRequest', response: null, body: { isOn: true }, farmVipLevel,
+      label: '开启游戏原生自动种植' });
   }
-  if (enabled('farm') && (!settings || farmUsesManualPlanting(settings.farm)) && (!survey.autoFarming || !settings)) {
+  if (enabled('farm') && (!settings || farmUsesManualPlanting(settings.farm, farmVipLevel)) && (!survey.autoFarming || !settings)) {
     const crops = rowsOf(config, 'FarmlandPlantCfg');
+    const automaticFallback = settings && farmPlantMode(settings.farm) === 'native' && farmVipLevel < 6;
+    const rotationStart = farmRotationStart(survey.player, crops.length);
     const planted = new Map();
     const plots = survey.buildings.filter(b => b.type === '农田' && b.level > 0 && !b.buildStartTime && !b.buildFinishTime);
     for (const b of plots) {
@@ -1226,14 +1231,14 @@ export function planWorld(survey, {
       ? (custom.get(id)?.target ?? 0) - have(id) - (planted.get(id) ?? 0) - (plannedFarmOutput.get(id) ?? 0)
       : settings ? (detailedNeeds?.get(id)?.num ?? 0) - (plannedFarmOutput.get(id) ?? 0)
         : (weeklyGap.get(id) ?? 0) + (demand.get(id) ?? 0) - (planted.get(id) ?? 0) - (plannedFarmOutput.get(id) ?? 0));
+    const farmDemandPriority = id => {
+      const productionBySource = detailedNeeds?.get(id)?.productionBySource ?? {};
+      const rank = demandPriority.findIndex(source => (productionBySource[source] ?? 0) > 0);
+      return rank < 0 ? Infinity : rank;
+    };
     const projected = id => have(id) + (planted.get(id) ?? 0) + (plannedFarmOutput.get(id) ?? 0);
     const emptyPlots = plots.filter(b => !b.farm?.productId && !survey.factoryInsertions?.[b.buildingId]?.jobs?.length);
-    const customTenPercentTarget = id => {
-      const target = custom.get(id)?.target ?? 0;
-      return target > 0 ? Math.min(target, Math.max(1, Math.ceil(target * 0.1))) : 0;
-    };
-    const customFirstPhasePending = () => custom && [...custom].some(([id, row]) => row.target > 0
-      && projected(id) < customTenPercentTarget(id));
+    if (automaticFallback && survey.stockKnown === false) notes.push('自动种植等待仓库库存同步，暂不播种');
     const farmSeedNeed = (crop, amount) => {
       const seedId = crop.material?.[0], seedCount = crop.material?.[1];
       if (!settings || !seedId || !Number.isSafeInteger(seedCount) || seedCount <= 0) return;
@@ -1246,24 +1251,29 @@ export function planWorld(survey, {
       if (survey.factoryInsertions?.[b.buildingId]?.jobs?.length) continue;
       const blockedForPlot = new Set();
       while (true) {
-        const firstPhase = customFirstPhasePending();
         const choices = crops.filter(crop => {
           if (!crop.material?.[0] || !Number.isSafeInteger(crop.material[1]) || crop.material[1] <= 0
             || !Number.isSafeInteger(crop.produceNum) || crop.produceNum <= 0 || blockedForPlot.has(crop.id)
-            || projected(crop.id) >= survey.stockCap * 5) return false;
+            || survey.stockCap > 0 && projected(crop.id) >= survey.stockCap * 5) return false;
           if (custom) {
             const row = custom.get(crop.id);
-            const target = firstPhase ? customTenPercentTarget(crop.id) : row?.target ?? 0;
-            return !!row && target > 0 && projected(crop.id) < target;
+            return !!row && row.target > 0 && projected(crop.id) < row.target;
           }
+          if (automaticFallback) return survey.stockKnown !== false;
           return settings ? shortage(crop.id) > 0 : !weeklyGap.has(crop.id) || shortage(crop.id) > 0;
         });
-        choices.sort((a, b) => (custom ? custom.get(a.id).priority - custom.get(b.id).priority : 0)
-          || shortage(b.id) - shortage(a.id) || projected(a.id) - projected(b.id) || a.time - b.time);
+        choices.sort((a, b) => {
+          const rank = automaticFallback
+            ? (crops.indexOf(a) - rotationStart + crops.length) % crops.length
+              - ((crops.indexOf(b) - rotationStart + crops.length) % crops.length)
+            : custom ? custom.get(a.id).priority - custom.get(b.id).priority
+              : farmDemandPriority(a.id) - farmDemandPriority(b.id);
+          return rank || shortage(b.id) - shortage(a.id) || projected(a.id) - projected(b.id) || a.time - b.time;
+        });
         const crop = choices[0];
         if (!crop) break;
         if (free(crop.material[0]) < crop.material[1]) {
-          farmSeedNeed(crop, crop.material[1]);
+          if (!automaticFallback) farmSeedNeed(crop, crop.material[1]);
           blockedForPlot.add(crop.id);
           continue;
         }
@@ -1273,11 +1283,14 @@ export function planWorld(survey, {
         actions.push({ kind: 'farm', request: 'FarmPlantRequest', response: 'OkResponse',
           body: { args: [{ buildingId: b.buildingId, productId: crop.id }] },
           costs: [{ id: crop.material[0], num: crop.material[1] }],
+          ...(settings ? { farmVipLevel } : {}),
+          ...(automaticFallback ? { farmRotationIndex: crops.indexOf(crop) } : {}),
           ...(!custom && need ? { demandSources: detailedNeeds?.get(crop.id)?.sources ?? [] } : {}),
           label: '农田播种 ' + name(crop.id) + (need ? '（订单缺 ' + need + '）' : ''),
         });
         break;
       }
+      if (automaticFallback && actions.some(action => action.farmRotationIndex !== undefined)) break;
     }
   }
   const replacementJobs = new Map();
@@ -2457,7 +2470,7 @@ export async function runWorld(client, protocol, plan, {
     const step = plan.actions[stepIndex];
     if (!enabled(step.kind, step)) continue;
     const currentSettings = getSettings?.() ?? settings;
-    if (!step.manualCheck && !worldActionAllowed(currentSettings, step, config)) {
+    if (!step.manualCheck && !worldActionAllowed(currentSettings, step, config, player)) {
       const entry = { step, ok: false, skipped: true, error: '此动作已在设置中关闭或禁用' };
       results.push(entry); onStep?.(entry); continue;
     }
@@ -2666,6 +2679,12 @@ export async function runWorld(client, protocol, plan, {
             nativeTargetChecks.get(client).set(step.body.buildingId,{until:Date.now()+(confirmed?60000:300000),pending:!confirmed});
             entry = {step,ok:confirmed,status:confirmed?'confirmed':'unknown',reason:confirmed?'已回读确认自动生产目标；本次未逐项核对原队列':'目标切换结果待确认，暂不重复提交'};
           }
+          if (step.request === 'SetAutoFarmingRequest') {
+            const water = normalize(await client.request('OnWaterRequest', {}, 'OnWaterResponse'));
+            const confirmed = water.autoFarming === step.body.isOn;
+            entry = { step, ok: confirmed, status: confirmed ? 'confirmed' : 'unknown',
+              reason: confirmed ? '已回读确认游戏自动种植状态' : '游戏自动种植状态待确认' };
+          }
         }
         await finishAction?.(actual, ticket, entry);
       } catch (error) {
@@ -2686,6 +2705,10 @@ export async function runWorld(client, protocol, plan, {
           blocked.add(step.kind);
         }
         entry = { step, ok: false, ...(error.code === 'AUTOMATION_SKIP' ? { skipped: true } : {}), error: error.message };
+        if (step.request === 'SetAutoFarmingRequest' && dispatched && !(error.prompt && error.request === step.request)) {
+          entry.status = 'unknown';
+          entry.reason = '自动种植请求已发送，状态回读失败：' + error.message;
+        }
         if (error.stockWarning) entry.stockWarning = error.stockWarning;
         if (step.request === 'FarmPlantRequest' && prepared && !notSent && !(error.prompt && error.request === actual.request)) {
           entry.status = 'unknown';
@@ -2698,6 +2721,10 @@ export async function runWorld(client, protocol, plan, {
         if (step.queueReplan || step.refillRule) client.off?.('message',observeQueue);
       }
       linkOperationResult(entry, ticket);
+      if (entry.ok && !entry.materialsPending && !['unknown', 'pending'].includes(entry.status)
+        && step.farmRotationIndex !== undefined) {
+        advanceFarmRotation(player, step.farmRotationIndex, rowsOf(config, 'FarmlandPlantCfg').length);
+      }
     }
     results.push(entry);
     onStep?.(entry);

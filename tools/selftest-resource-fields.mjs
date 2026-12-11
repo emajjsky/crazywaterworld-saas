@@ -23,7 +23,7 @@ const read = ({ f, options }) => readResourceFieldState(f.client, f.protocol, f.
 const preview = ({ f, options }, gridIdx = 10) => previewResourceField(f.client, f.protocol, f.config, f.player, { gridIdx }, options);
 const send = ({ f, options }, p, id = '1远征船') => runResourceFieldShortcut(f.client, f.protocol, f.config, f.player, p, id, options);
 const run = ({ f, options }) => runResourceFields(f.client, f.protocol, f.config, f.player, options);
-const automatic = test => Object.assign(test.settings.resourceFields, { enabled: true, fleetIds: ['1远征船'], allocationMode: 'ratio',
+const automatic = test => Object.assign(test.settings.resourceFields, { enabled: true, autoUpgrade: true, fleetIds: ['1远征船'], allocationMode: 'ratio',
   ratios: { fuel: 1, seeds: 0, tech: 0 }, minLevel: 1, minDurabilityPercent: 50, reserveFleetCount: 0 });
 const replacing = () => {
   const t = setup(); t.f.state.maxNum = 1; t.f.state.fields = [{ gridIdx: 20, cityId: 2, type: 3 }]; return t;

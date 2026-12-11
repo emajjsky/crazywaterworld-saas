@@ -19,6 +19,7 @@ try {
   test('新账号资源田关闭且没有默认派遣舰队', () => {
     const s = defaultSettings();
     assert.equal(s.resourceFields.enabled, false);
+    assert.equal(s.resourceFields.autoUpgrade, false);
     assert.equal(s.resourceFields.refillAfterLoss, false);
     assert.deepEqual(s.resourceFields.fleetIds, []);
     assert.equal(s.resourceFields.checkEverySeconds, 60);
@@ -55,7 +56,7 @@ try {
       assert.equal(loaded.resourceFields.enabled, true);
       assert.equal(loaded.resourceFields.refillAfterLoss, false);
       assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 14, settings: legacy }), loaded);
-      assert.deepEqual(validateSettings(legacy), loaded);
+      assert.throws(() => validateSettings(legacy), error => !!error.fields?.['resourceFields.autoUpgrade']);
       assert.deepEqual(fs.readFileSync(file), bytes);
       assert.deepEqual(legacy, before);
     }
@@ -72,6 +73,18 @@ try {
     assert.deepEqual(validateSettings(legacy), expected);
     assert.deepEqual(fs.readFileSync(file), before);
   });
+  test('版本79补入默认关闭的高级城扫描开关，既有资源田策略保持原样', () => {
+    const legacy = defaultSettings();
+    delete legacy.resourceFields.autoUpgrade;
+    fs.writeFileSync(file, JSON.stringify({ version: 79, accounts: { legacy: { settingsVersion: 79, revision: 2, settings: legacy } } }));
+    const before = fs.readFileSync(file);
+    const expected = structuredClone(legacy);
+    expected.resourceFields.autoUpgrade = false;
+    assert.deepEqual(loadAutomationSettings('legacy', { file }).settings, expected);
+    assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 79, settings: legacy }), expected);
+    assert.throws(() => validateSettings(legacy), error => !!error.fields?.['resourceFields.autoUpgrade']);
+    assert.deepEqual(fs.readFileSync(file), before);
+  });
   test('相对比例忽略零权重，余位按权重从高到低分配，同权重顺序稳定', () => {
     const r = ratios => ({ allocationMode: 'ratio', ratios });
     assert.deepEqual(resourceFieldTargets(r({ fuel: 0, seeds: 1, tech: 3 }), 6), { 汽油: 0, 种子: 1, 公会科技点: 5 });
@@ -83,7 +96,7 @@ try {
   });
   test('固定配额按配置的块数计算，保存、导出、暂停保留两套数值和舰队选择', () => {
     const s = defaultSettings();
-    Object.assign(s.resourceFields, { enabled: true, refillAfterLoss: true, allocationMode: 'quota', quotas: { fuel: 0, seeds: 5, tech: 1 }, fleetIds: ['2远征船'], reserveFleetCount: 0, minLevel: 6 });
+    Object.assign(s.resourceFields, { enabled: true, autoUpgrade: true, refillAfterLoss: true, allocationMode: 'quota', quotas: { fuel: 0, seeds: 5, tech: 1 }, fleetIds: ['2远征船'], reserveFleetCount: 0, minLevel: 6 });
     for (const capacity of [5, 10]) assert.deepEqual(resourceFieldTargets(s.resourceFields, capacity), { 汽油: 0, 种子: 5, 公会科技点: 1 });
     assert(hasExtraWork(s));
     const saved = saveAutomationSettings('new', s, { file, revision: 0 });
@@ -94,7 +107,7 @@ try {
     assert.equal(s.resourceFields.enabled, true);
   });
   test('空舰队、非法目标和参数边界不能开启自动占领', () => {
-    for (const patch of [{ enabled: true }, { refillAfterLoss: 'true' }, { allocationMode: 'absolute' }, { preferredResource: '钻石' }, { fleetIds: ['not-a-fleet'] },
+    for (const patch of [{ enabled: true }, { autoUpgrade: 'true' }, { refillAfterLoss: 'true' }, { allocationMode: 'absolute' }, { preferredResource: '钻石' }, { fleetIds: ['not-a-fleet'] },
       { ratios: { fuel: 3, seeds: -1, tech: 6 } }, { ratios: { fuel: 3, seeds: 1, tech: 6, diamond: 1 } },
       { quotas: { fuel: 3, seeds: 1.5, tech: 6 } }, { ratios: { fuel: 0, seeds: 1 } }, { quotas: null },
       { minDurabilityPercent: 0 }, { minDurabilityPercent: 101 }, { reserveFleetCount: -1 }, { reserveFleetCount: 4 },

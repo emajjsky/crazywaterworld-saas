@@ -34,8 +34,14 @@ export function automationWireId(value) {
 const gatherTasks = new Set(['autoFish', 'autoDive', 'autoSalvage', 'floaters', 'antiqueFloaters', 'fishEnhance', 'diveEnhance', 'salvageEnhance', 'diveKey']);
 const museumActions = new Set(['museumCollect', 'museumExplore', 'museumRevenue', 'museumAchievement', 'museumComplete', 'museumStart', 'museumGuide', 'museumExhibition', 'museumKeyword', 'museumCaseUnlock', 'museumCaseFinish']);
 
-function farmSeedSupplyAllowed(settings, step, config) {
-  if (!step?.farmSeedSupply || !settings?.loop?.world || !settings.farm?.enabled || !farmUsesManualPlanting(settings.farm)
+function farmVipLevel(player, step) {
+  return Number.isSafeInteger(player?.vip?.vipLevel) ? player.vip.vipLevel
+    : Number.isSafeInteger(step?.farmVipLevel) ? step.farmVipLevel : 0;
+}
+
+function farmSeedSupplyAllowed(settings, step, config, player) {
+  if (!step?.farmSeedSupply || !settings?.loop?.world || !settings.farm?.enabled
+    || !farmUsesManualPlanting(settings.farm, farmVipLevel(player, step))
     || !settings.farm.seedFactory) return false;
   const cropIds = Array.isArray(step.farmSeedSupply.cropIds) ? new Set(step.farmSeedSupply.cropIds) : new Set();
   if (!cropIds.size) return false;
@@ -161,9 +167,9 @@ export function factoryItemSpeedEnabled(factory, productId) {
   return factory.speedUp && (!factory.speedUpItems.length || factory.speedUpItems.includes(productId));
 }
 
-export function worldActionAllowed(settings, step, config) {
+export function worldActionAllowed(settings, step, config, player = null) {
   if (!settings) return !step.refillRule && !step.queueReplan && !step.materialRule;
-  if (step.farmSeedSupply) return farmSeedSupplyAllowed(settings, step, config);
+  if (step.farmSeedSupply) return farmSeedSupplyAllowed(settings, step, config, player);
   if (!worldPreferenceEnabled(settings, step.kind, step, config)) return false;
   if (step.kind === 'denyOrder') {
     if (step.materialRule === 'blockedMaterials') return step.requirements.some(item => settings.resident.blockedMaterials.includes(item.id));
@@ -193,9 +199,12 @@ export function worldActionAllowed(settings, step, config) {
     if (step.factoryStrategy === 'nativeSimulation' && step.simulatedTargetsKey !== JSON.stringify(settings.factory.simulatedTargets ?? [])) return false;
   }
   if (step.request === 'FarmHarvestRequest') return settings.farm.enabled && settings.farm.harvest;
-  if (step.request === 'SetAutoFarmingRequest') return settings.farm.enabled
-    && (step.body?.isOn === true ? farmUsesNativePlanting(settings.farm) : !farmUsesNativePlanting(settings.farm));
-  if (step.request === 'FarmPlantRequest') return settings.farm.enabled && farmUsesManualPlanting(settings.farm);
+  if (step.request === 'SetAutoFarmingRequest') {
+    const native = farmUsesNativePlanting(settings.farm, farmVipLevel(player, step));
+    return settings.farm.enabled && (step.body?.isOn === true ? native : !native);
+  }
+  if (step.request === 'FarmPlantRequest') return settings.farm.enabled
+    && farmUsesManualPlanting(settings.farm, farmVipLevel(player, step));
   if (step.request === 'FarmSpeedUpRequest') return settings.farm.enabled && (settings.farm.speedUp
     || step.demandSources?.some(source => settings.farm.speedUpSources.includes(source) && activityProductionEnabled(settings, source)));
   return true;
@@ -305,6 +314,8 @@ export function createActionGuard(client, getSettings, ledger, { enabled = () =>
       // Legacy callers without detailed settings still share resource barriers.
       if (!settings && !costs.size && !step.factoryBatch && !producing) return null;
       if (!enabled()) throw new AutomationSkip('操作已暂停');
+      if (settings && ['SetAutoFarmingRequest', 'FarmPlantRequest'].includes(step.request)
+        && !worldActionAllowed(settings, step, config, player)) throw new AutomationSkip('种植模式或 VIP 权益已变化');
       if (!worldPreferenceEnabled(settings, step.kind, step, config)) throw new AutomationSkip('对应设置已关闭');
       if (settings && step.setting) {
         const [group, key] = step.setting.split('.');
@@ -368,6 +379,8 @@ export function createActionGuard(client, getSettings, ledger, { enabled = () =>
           if (goldState) settleGoldSpendState(player, goldState, actualGold);
         }
         settings = getSettings?.() ?? settings;
+        if (settings && ['SetAutoFarmingRequest', 'FarmPlantRequest'].includes(step.request)
+          && !worldActionAllowed(settings, step, config, player)) throw new AutomationSkip('种植模式或 VIP 权益已变化');
         if (!worldPreferenceEnabled(settings, step.kind, step, config)) throw new AutomationSkip('对应设置已关闭');
         if (settings && step.setting) {
           const [group, key] = step.setting.split('.');

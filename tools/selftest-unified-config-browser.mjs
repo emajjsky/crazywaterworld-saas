@@ -527,12 +527,17 @@ try {
 
   await group('resourceFields');
   const fieldConfig = page.locator('#config-group-resourceFields');
+  const autoUpgrade = fieldConfig.getByRole('switch', { name: '自动换高级城', exact: true });
   const refillAfterLoss = fieldConfig.getByRole('switch', { name: '失地后自动补齐', exact: true });
   const ratioMode = fieldConfig.getByRole('radio', { name: '按比例' });
   const quotaMode = fieldConfig.getByRole('radio', { name: '按配额' });
   const fieldCount = (resource, mode) => fieldConfig.getByRole('spinbutton', { name: resource + mode, exact: true });
   assert(await ratioMode.isChecked());
+  assert.equal(await autoUpgrade.isChecked(), false);
   assert.equal(await refillAfterLoss.isChecked(), false);
+  await autoUpgrade.click(); await saved();
+  assert.equal(loadAutomationSettings('config-a').settings.resourceFields.autoUpgrade, true);
+  assert.equal(loadAutomationSettings('config-a').settings.resourceFields.enabled, false);
   await refillAfterLoss.click(); await saved();
   assert.equal(loadAutomationSettings('config-a').settings.resourceFields.refillAfterLoss, true);
   assert.equal(loadAutomationSettings('config-a').settings.resourceFields.enabled, false);
@@ -544,6 +549,7 @@ try {
   await quotaMode.check(); await fieldCount('种子', '配额').fill('2'); await saved();
   assert.equal(await fieldCount('汽油', '比例').count(), 0);
   await page.reload(); await openConfig(); await group('resourceFields');
+  assert(await autoUpgrade.isChecked());
   assert(await quotaMode.isChecked());
   assert(await refillAfterLoss.isChecked());
   assert.equal(await fieldCount('种子', '配额').inputValue(), '2');

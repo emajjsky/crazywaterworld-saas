@@ -164,6 +164,7 @@ export async function runLoop(client, protocol, {
   let lastTreasureNotes = '';
   let siliconAt = 0, siliconCheckedAt = 0, siliconPreference = null, extendedAt = 0, extendedPreference = null;
   let resourceFieldsAt = 0, resourceFieldsPreference = null;
+  let resourceFieldsUpgradeAt = 0;
   const resourceFieldsNext = () => {
     const preference = getSettings()?.resourceFields;
     if (!preference?.enabled) return Infinity;
@@ -739,11 +740,19 @@ export async function runLoop(client, protocol, {
       if (stop.aborted || resourceFieldsNext() > Date.now()) return;
       const preference = getSettings()?.resourceFields;
       resourceFieldsPreference = preference;
+      const scanForHigherCity = preference.autoUpgrade === true && Date.now() >= resourceFieldsUpgradeAt;
       try { await runResourceFields(client, protocol, config, player, { getSettings, ledger: usageLedger,
+        allowUpgradeScan: scanForHigherCity,
         enabled: () => !stop.aborted && runtimeActive() && client.connected !== false && getSettings()?.resourceFields?.enabled,
         report: entry => serviceReport('world', '资源田')({ ...entry, taskKey: 'resourceFields.enabled' }) }); }
       catch (error) { phaseFailure('world', '资源田检查', error, 'resourceFields.enabled'); }
-      finally { resourceFieldsAt = preference === getSettings()?.resourceFields ? Date.now() + preference.checkEverySeconds * 1000 : 0; }
+      finally {
+        const checkedAt = Date.now();
+        const currentPreference = getSettings()?.resourceFields;
+        resourceFieldsPreference = currentPreference;
+        resourceFieldsAt = checkedAt + currentPreference.checkEverySeconds * 1000;
+        if (scanForHigherCity) resourceFieldsUpgradeAt = checkedAt + 3600 * 1000;
+      }
     }
     async function checkSilicon() {
       if (stop.aborted || siliconNext() > Date.now()) return;

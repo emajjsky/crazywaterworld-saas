@@ -53,7 +53,7 @@ export const PAGE = `<!doctype html>
 ${chrome()}
 <div class="deck"><main>
   <nav id="resource-tabs" class="resource-tabs" aria-label="杂项分类" hidden>
-    <button type="button" data-resource-tab="resource">资源</button><button type="button" data-resource-tab="guild">联盟</button><button type="button" data-resource-tab="inventory">仓库</button><button type="button" data-resource-tab="heroes">装备与徽章</button>
+    <button type="button" data-resource-tab="resource">资源</button><button type="button" data-resource-tab="farm">农田</button><button type="button" data-resource-tab="guild">联盟</button><button type="button" data-resource-tab="inventory">仓库</button><button type="button" data-resource-tab="heroes">装备与徽章</button>
     <button type="button" data-resource-tab="giftcodes">礼包兑换</button>
     <button type="button" data-resource-tab="dailies">日常任务</button>
     <button type="button" data-resource-tab="shops">商店</button>
@@ -90,6 +90,21 @@ ${chrome()}
       <section class="resource-page-section"><header><h2>采集进度</h2><button type="button" id="resource-page-refresh">刷新资源</button></header><p id="resource-page-status" class="dim" role="status">连接账号后读取采集状态</p><div id="resource-page-gathering" /></section>
       <section class="resource-page-section"><header><h2>资源仓位</h2></header><p id="resource-page-capacity" class="dim" /><div id="resource-page-stock" /></section>
       <section class="resource-page-section"><header><h2>近期采集日志</h2></header><div id="resource-page-logs" class="resource-page-logs"><p class="dim">当前账号暂无采集记录</p></div></section>
+    </div>
+  </section>
+
+  <section id="tab-farm" class="hidden" aria-label="农田">
+    <div class="resource-page-grid">
+      <div class="resource-page-section">
+        <header><h2>农田状态</h2><button type="button" id="farm-page-refresh">刷新农田</button></header>
+        <p id="farm-page-status" class="dim" role="status">连接账号后读取农田状态</p>
+        <div id="farm-page-plots"></div>
+      </div>
+      <div class="resource-page-section">
+        <header><h2>种子与作物库存</h2></header>
+        <p id="farm-page-stock-capacity" class="dim"></p>
+        <div id="farm-page-stock"></div>
+      </div>
     </div>
   </section>
 
@@ -2289,6 +2304,7 @@ function renderWorld(data) {
 }
 
 function renderResourcePage(data) {
+  renderFarmPage(data);
   const status = $('resource-page-status');
   const gathering = clear($('resource-page-gathering'));
   const stock = clear($('resource-page-stock'));
@@ -2328,6 +2344,51 @@ function renderResourcePage(data) {
   renderResourceLogs();
 }
 
+function renderFarmPage(data) {
+  if ($('tab-farm').classList.contains('hidden')) return;
+  const status = $('farm-page-status');
+  const plots = clear($('farm-page-plots'));
+  const stock = clear($('farm-page-stock'));
+  const stockStatus = $('farm-page-stock-capacity');
+  const refresh = $('farm-page-refresh');
+  refresh.disabled = !current || snapshot.paused || disconnected.has(current);
+  if (!data) {
+    status.textContent = !current ? '请先选择账号' : snapshot.paused ? '账号已暂停'
+      : disconnected.has(current) ? '账号已断开连接' : '正在读取农田状态';
+    stockStatus.textContent = '';
+    return;
+  }
+  status.textContent = '最近读取 ' + when(data.serverNow * 1000);
+  const farmRows = [...(data.farms ?? [])].sort((a, b) => (a.plot || '').localeCompare(b.plot || '', 'zh-CN', { numeric: true }));
+  if (farmRows.length) {
+    plots.append(table(['农田', '等级', '当前作物', '状态与计时'], farmRows.map(plot => {
+      let plotStatus = plot.status || '状态未同步';
+      if (plot.state === 'growing' && plot.ripeTime > 0) {
+        plotStatus = worldProductionTimer(plot.ripeTime, '已成熟', '生长中 · 剩余 ');
+      } else if (plot.state === 'ready') {
+        plotStatus = '已成熟';
+      } else if (plot.state === 'building' && plot.finishTime > 0) {
+        plotStatus = worldProductionTimer(plot.finishTime, '待竣工', '建造中 · 剩余 ');
+      }
+      return [plot.displayName || plot.plot || '未命名农田', plot.level == null ? '未同步' : 'lv' + plot.level,
+        plot.productName || plot.productId || '—', plotStatus];
+    }), 'sea-records'));
+  } else {
+    plots.append(el('p', 'dim', '当前账号没有已同步的农田记录'));
+  }
+  stockStatus.textContent = data.farmStockKnown ? '数量来自当前账号的仓库快照' : '仓库库存尚未同步，当前数量暂不可用';
+  const stockRows = data.farmStock ?? [];
+  if (stockRows.length) {
+    stock.append(table(['农作物', '种子库存', '作物库存'], stockRows.map(row => [
+      row.cropName || row.cropId || '未知作物',
+      row.seedName ? row.seedName + ' · ' + (row.seedAmount == null ? '库存未同步' : fmt(row.seedAmount)) : '种子配置未同步',
+      row.cropAmount == null ? '库存未同步' : fmt(row.cropAmount),
+    ]), 'sea-records'));
+  } else {
+    stock.append(el('p', 'dim', '当前配置中没有可展示的农作物'));
+  }
+}
+
 function renderResourceLogs() {
   const target = $('resource-page-logs');
   if ($('tab-resource').classList.contains('hidden')) return;
@@ -2355,11 +2416,13 @@ function renderResourceLogs() {
 
 let worldVersion = 0, worldRead = null, displayedWorldAccount;
 $('resource-page-refresh').onclick = () => refreshManualWorld(true);
+$('farm-page-refresh').onclick = () => refreshManualWorld(true);
 let displayedWorldProductionRevision = null, nextWorldRefresh = 0;
 const recentWorldUpdates = new Map();
 function refreshChangedManualWorld() {
   if (document.hidden || $('modal').open || worldRead || !current || snapshot.paused || disconnected.has(current)
-    || $('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden') && $('tab-resource').classList.contains('hidden')
+    || $('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')
+      && $('tab-resource').classList.contains('hidden') && $('tab-farm').classList.contains('hidden')
     || Date.now() < nextWorldRefresh) return;
   if (displayedWorldAccount !== current || !lastWorldData
     || displayedWorldProductionRevision !== (snapshot.productionRevision ?? 0)) return refreshManualWorld(true);
@@ -2385,7 +2448,8 @@ async function loadManualProductionPlan() {
 }
 
 function refreshManualWorld(force = false) {
-  if ($('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden') && $('tab-resource').classList.contains('hidden')) {
+  if ($('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')
+    && $('tab-resource').classList.contains('hidden') && $('tab-farm').classList.contains('hidden')) {
     if (force) { worldVersion++; worldRead = null; }
     return;
   }
@@ -2435,6 +2499,7 @@ function refreshManualWorld(force = false) {
         if (read.again) continue;
         $('inventory-status').textContent = '库存读取失败，请重试';
         $('resource-page-status').textContent = '采集资源读取失败，请重试';
+        $('farm-page-status').textContent = '农田数据读取失败，请重试';
         $('world-view').textContent = '海面数据读取失败，请重新打开「建筑一览」重试。';
         reportError(error);
         break;
@@ -3325,7 +3390,10 @@ function activateConsolePage(button, resource = selectedResource) {
       }
       refreshManualWorld();
     }
-    if (isResource && resource === 'resource') { renderResourceLogs(); refreshManualWorld(); }
+    if (isResource && ['resource', 'farm'].includes(resource)) {
+      if (resource === 'resource') renderResourceLogs();
+      refreshManualWorld();
+    }
     if (target === 'lineups') { void refreshSavedLineups(); syncGameLineupPage(true); }
     if (button.dataset.tab === 'account') {
       renderAccounts();

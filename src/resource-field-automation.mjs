@@ -261,7 +261,7 @@ function plan(state, gridIdx, fleetId, replaceGridIdx = null) {
 }
 
 // Once a replacement has released its old field, finish only the originally reserved dispatch.
-function automaticPlan(state, policy, releasedTarget = null) {
+function automaticPlan(state, policy, releasedTarget = null, allowUpgradeScan = true) {
   if (!policy?.enabled) return { reason: '资源田自动化未开启' };
   if (releasedTarget && releasedTarget.replacement.resourceId !== releasedTarget.target.resourceId) return { reason: differentResourceReason };
   const readReason = state.reason || state.autoStopReason || state.lossHistoryReason || (releasedTarget && state.syncFailure);
@@ -310,7 +310,8 @@ function automaticPlan(state, policy, releasedTarget = null) {
       if (old) { choice = { target, fleet, old }; break; }
     }
     if (releasedTarget || counts[id] > targets[id]) continue;
-    const old = replaceable.find(f => f.resourceId === id && f.active && f.level < target.level);
+    const old = allowUpgradeScan && policy.autoUpgrade
+      ? replaceable.find(f => f.resourceId === id && f.active && f.level < target.level) : null;
     if (old) { choice = { target, fleet, old }; break; }
   }
   if (!choice) return { reason: '没有可补足目标数量或提升等级的资源田与舰队组合' };
@@ -361,7 +362,8 @@ export async function runResourceFieldShortcut(client, protocol, config, player,
     const recheck = (snapshot, released = false) => {
       const oldGrid = released ? null : replaceGridIdx;
       if (!options.automatic) return plan(snapshot, preview.gridIdx, fleetId, oldGrid);
-      const { step, reason, wait } = automaticPlan(snapshot, settings.resourceFields, released ? proposed : null);
+      const { step, reason, wait } = automaticPlan(snapshot, settings.resourceFields, released ? proposed : null,
+        options.allowUpgradeScan !== false);
       if (step?.gridIdx !== preview.gridIdx || step.fleetId !== fleetId || (step.replacement?.grid ?? null) !== oldGrid) {
         throw Object.assign(Error(reason || '资源田分配或可用目标已变化，等待下一轮检查'), { wait });
       }
@@ -535,7 +537,7 @@ export async function runResourceFields(client, protocol, config, player, option
   const resume = pendingAutomaticReplacement(state, player, options.ledger);
   const waiting = resume && replacementWaitReason(state, resume);
   const { step, reason } = resume ? (waiting ? { reason: waiting } : { step: replacementStep(resume) })
-    : automaticPlan(state, settings.resourceFields);
+    : automaticPlan(state, settings.resourceFields, null, options.allowUpgradeScan !== false);
   if (step) {
     const preview = { gridIdx: step.gridIdx, worldId: state.worldId, identityKey: identity(player), cost: state.cost, fleets: [{ id: step.fleetId, step }],
       replaceGridIdx: step.replacement?.grid ?? null, replacement: step.replacement };

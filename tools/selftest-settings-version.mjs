@@ -850,6 +850,7 @@ try {
       for (const group of ['alliance', 'pirate', 'worldBoss']) expected[group].windows = [];
       expected.treasure.largeShips = ['1', '2'];
       expected.treasure.migrateIdleFleets = false;
+      expected.resourceFields.autoUpgrade = false;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       Object.assign(expected.farm, { plantingEnabled: false, plantMode: 'demand', seedFactory: false, speedUpSources: [] });
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
@@ -958,7 +959,7 @@ try {
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 79);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 80);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;
@@ -1161,6 +1162,8 @@ try {
       assert.throws(() => loadAutomationSettings('current', { file }), /缺少/);
       assert.deepEqual(fs.readFileSync(file), bytes);
     }
+    const current = defaultSettings(); delete current.resourceFields.autoUpgrade;
+    assert.throws(() => importAutomationSettings({ format: SETTINGS_FORMAT, version: SETTINGS_SCHEMA_VERSION, settings: current }), /缺少/);
     const settings = { loop: { everySeconds: 37 } };
     fs.writeFileSync(file, JSON.stringify({ version: 2, accounts: { legacy: { revision: 3, settings } } }));
     const migrated = loadAutomationSettings('legacy', { file }).settings;

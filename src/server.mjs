@@ -2348,6 +2348,18 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         }
         return { plot: b.buildingId, displayName: displayBuilding(config, b), level: b.level, productId, productName, ripeTime, finishTime, state, status };
       }),
+      farmStockKnown: survey.stockKnown,
+      farmStock: (config?.tables?.FarmlandPlantCfg?.data ?? []).map(crop => {
+        const seedId = crop.material?.[0] ?? null;
+        return {
+          cropId: crop.id,
+          cropName: displayMaterial(config, crop.id),
+          cropAmount: survey.stockKnown ? survey.have(crop.id) : null,
+          seedId,
+          seedName: seedId ? displayMaterial(config, seedId) : null,
+          seedAmount: survey.stockKnown && seedId ? survey.have(seedId) : null,
+        };
+      }),
       factories: survey.factories.map(b => {
         const queueKnown = Array.isArray(b.factory.factoryQ);
         const queue = queueKnown ? b.factory.factoryQ : [];
