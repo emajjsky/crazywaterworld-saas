@@ -10,13 +10,15 @@ Group=cw
 WorkingDirectory=/opt/crazywaterworld
 Environment=NODE_ENV=production
 Environment=GW_USER_PORT=8080
+Environment=GW_USER_HOST=127.0.0.1
 Environment=GW_ADMIN_PORT=9080
+Environment=GW_ADMIN_HOST=127.0.0.1
 Environment=GW_INTERNAL_PORT=18999
 Environment=GW_WORKER_PORT_BASE=18000
-Environment=CW_RESOURCE_APP_VERSION=1.14.5
+Environment=CW_RESOURCE_APP_VERSION=1.15.3
 Environment=CW_DOUYIN_GAME_DIR=/opt/crazywaterworld/work/douyin-game
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/crazywaterworld/work/playwright-browsers
-ExecStart=/usr/bin/node gateway/server.mjs
+ExecStart=/usr/local/bin/node gateway/server.mjs
 Restart=always
 RestartSec=5
 KillMode=mixed

@@ -5,7 +5,7 @@ import { authenticate, createSession, verifyPassword, hashPassword, sessionCooki
 import { beijingDay } from './quota.mjs';
 import { accountQuotaSummary, quotaForAccount, validQuotaDays } from './account-quota.mjs';
 import { INVITE_CODE_PATTERN } from './store.mjs';
-import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter } from './http.mjs';
+import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter, clientAddress } from './http.mjs';
 
 const ADMIN_SESSION_MAX_AGE = 24 * 3600;
 
@@ -78,7 +78,8 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
     }
 
     if (req.method === 'POST' && pathname === '/api/admin/login') {
-      if (!limiter.check(req.socket.remoteAddress ?? 'unknown')) {
+      const address = clientAddress(req);
+      if (!limiter.check(address)) {
         return sendJson(res, 429, { error: 'too_many_attempts', message: '尝试过于频繁，请 15 分钟后再试' });
       }
       const body = await readJsonBody(req, 4096);
@@ -86,7 +87,7 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
       if (!user || user.role !== 'admin' || !verifyPassword(String(body.password ?? ''), user.passwordHash)) {
         return sendJson(res, 401, { error: 'bad_credentials', message: '账号或密码错误' });
       }
-      limiter.reset(req.socket.remoteAddress ?? 'unknown');
+      limiter.reset(address);
       const token = createSession(store, user.id, 'admin');
       res.setHeader('set-cookie', setCookieHeader(sessionCookieName('admin'), token, ADMIN_SESSION_MAX_AGE));
       return sendJson(res, 200, { ok: true, username: user.username });

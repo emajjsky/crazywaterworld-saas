@@ -60,6 +60,16 @@ export function redirect(res, location) {
   res.end();
 }
 
+export function clientAddress(req) {
+  const remoteAddress = req.socket.remoteAddress ?? 'unknown';
+  if (remoteAddress !== '127.0.0.1' && remoteAddress !== '::1' && remoteAddress !== '::ffff:127.0.0.1') {
+    return remoteAddress;
+  }
+  const forwardedFor = req.headers['x-forwarded-for'];
+  const forwardedAddress = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor?.split(',')[0];
+  return forwardedAddress?.trim() || remoteAddress;
+}
+
 export function createRateLimiter({ max = 10, windowMs = 15 * 60000 } = {}) {
   const hits = new Map();
   return {

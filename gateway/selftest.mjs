@@ -11,6 +11,7 @@ import { accountQuotaSummary, assignAccountDays, quotaForAccount, syncAccountQuo
 import { hashPassword, verifyPassword, createSession, readCookie } from './lib/auth.mjs';
 import { createLogStore } from './lib/logs.mjs';
 import { stripExportDocument, buildSettingsImport, renameTransferLabels } from './lib/transfer.mjs';
+import { clientAddress } from './lib/http.mjs';
 
 const gatewayDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(gatewayDir, '..');
@@ -132,6 +133,12 @@ await test('认证：scrypt 哈希、错误密码、会话过期与类型隔离'
   store.putSession(token, { uid: 'a', kind: 'user', expiresAt: Date.now() - 1 });
   store.pruneSessions();
   assert.equal(store.getSession(token), null);
+});
+
+await test('登录来源：仅信任本机反向代理转发的客户端 IP', () => {
+  assert.equal(clientAddress({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '203.0.113.8' } }), '203.0.113.8');
+  assert.equal(clientAddress({ socket: { remoteAddress: '::ffff:127.0.0.1' }, headers: { 'x-forwarded-for': '203.0.113.8, 127.0.0.1' } }), '203.0.113.8');
+  assert.equal(clientAddress({ socket: { remoteAddress: '198.51.100.9' }, headers: { 'x-forwarded-for': '203.0.113.8' } }), '198.51.100.9');
 });
 
 await test('日志：按日写入、过滤查询、7 天清理、级联删除用户日志', () => {
@@ -285,6 +292,13 @@ try {
     assert.equal(res.status, 200);
     adminJar.capture(res);
     assert.ok(adminJar.header().cookie);
+  });
+
+  await test('HTTP：用户登录失败不会触发全站共享的15分钟封锁', async () => {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const res = await jsonRequest(userBase, '/platform/api/login', 'POST', { username: 'missing-user', password: 'wrong' });
+      assert.equal(res.status, 401);
+    }
   });
 
   await test('HTTP：邀请码注册、并发核销、修改次数与停用', async () => {

@@ -1,14 +1,18 @@
 # 多用户版部署与运维手册
 
 自用非收费服务：网关（登录/配额/代理/日志/管理端）+ 每用户一个原版 worker 子进程。
-纯 HTTP，IP+端口访问，防火墙只放行 2 个端口，不做 IP 白名单。
+京东云公网入口通过 Nginx 提供 HTTP/HTTPS，平台网关仅绑定本机回环地址。当前域名为 `aoluguya.cn`，服务器地址为 `111.228.2.22`，SSH 使用 `root@111.228.2.22`。
+
+京东云部署目标：`root@111.228.2.22`，应用目录为 `/opt/crazywaterworld`，SSH 私钥默认使用 Windows 用户目录下的 `.ssh/freshchef_tencent_cloud`。
 
 ## 架构与端口
 
 | 端口 | 用途 | 暴露 |
 |---|---|---|
-| 8080 | 用户端：`/platform/login` 登录，壳页内嵌完整控制台 | 公网（防火墙放行） |
-| 9080 | 管理端：`/platform/admin` 账号/配额/日志 | 公网（防火墙放行） |
+| 80 | Nginx HTTP 入口 | 公网（京东云安全组） |
+| 443 | Nginx HTTPS 入口：用户登录与管理页面 | 公网（京东云安全组） |
+| 8080 | 用户端：`/platform/login` 登录，壳页内嵌完整控制台 | 仅 127.0.0.1，由 Nginx 转发 |
+| 9080 | 管理端：`/platform/admin` 账号/配额/日志 | 仅 127.0.0.1，由 Nginx 转发 |
 | 18999 | 内部日志上报（worker → 网关） | 仅 127.0.0.1 |
 | 18000+ | 每用户 worker 控制台 | 仅 127.0.0.1 |
 
@@ -20,7 +24,8 @@
   data/platform/sessions.json   # 会话
   data/platform/logs/*.jsonl    # 操作日志，按北京日分文件，保留 7 天
   data/users/<uid>/             # 每用户游戏凭据/挂机配置/用量账本（0700）
-  protocol/_src_chunks_.wxapkg  # 游戏协议包（CW_PROTO_BUNDLE）
+  protocol/game.js              # 当前协议实现
+  protocol/_src_chunks_.wxapkg  # 可选的微信原始协议包（CW_PROTO_BUNDLE）
   work/cdn/resources/           # 配置表/地图，CDN 自动更新，全局共享
   work/douyin-game/             # 抖音小游戏静态资源，扫码登录共享
   work/playwright-browsers/     # 抖音扫码用 Chromium，按需下载并共享
@@ -29,22 +34,24 @@
 
 ## 首次部署
 
-1. 本机同步代码到 VPS（排除本地数据与依赖）：
+1. 在 Windows PowerShell 中把代码归档并上传到京东云主机。Git 归档只包含已跟踪的项目文件，不会包含账号数据、依赖、服务器缓存或原始微信协议包：
 
-   ```bash
-   rsync -avz --delete \
-     --exclude node_modules --exclude data --exclude output \
-     --exclude .git --exclude .idea --exclude work/ \
-     -e ssh ./ root@<VPS_IP>:/opt/crazywaterworld/
+   ```powershell
+   $key = Join-Path $env:USERPROFILE '.ssh\freshchef_tencent_cloud'
+   $archive = Join-Path $env:TEMP 'crazywaterworld-initial.tar'
+   git archive --format=tar --output=$archive HEAD
+   scp -i $key -o IdentitiesOnly=yes $archive root@111.228.2.22:/tmp/crazywaterworld-initial.tar
+   ssh -i $key -o IdentitiesOnly=yes root@111.228.2.22 "mkdir -p /opt/crazywaterworld/protocol /opt/crazywaterworld/backups; tar -xf /tmp/crazywaterworld-initial.tar -C /opt/crazywaterworld; rm -f /tmp/crazywaterworld-initial.tar"
+   Remove-Item $archive
    ```
 
 2. 上传协议包（从 Windows 微信机器取，见下文「协议更新」）：
 
-   ```bash
-   scp _src_chunks_.wxapkg root@<VPS_IP>:/opt/crazywaterworld/protocol/
+   ```powershell
+   scp -i $key -o IdentitiesOnly=yes _src_chunks_.wxapkg root@111.228.2.22:/opt/crazywaterworld/protocol/
    ```
 
-   抖音扫码还需要上传一份已下载的抖音小游戏资源目录。请将包含 `src/settings*.json` 和 `subpackages/` 的版本目录放入 `/opt/crazywaterworld/work/douyin-game/`，例如执行 `scp -r <本机版本目录> root@<VPS_IP>:/opt/crazywaterworld/work/douyin-game/`。登录服务会扫描该目录中的版本子目录，也可以在 systemd 中把 `CW_DOUYIN_GAME_DIR` 指向单个版本目录。初始化脚本会创建共享 Chromium 缓存目录并安装浏览器系统依赖。
+   抖音扫码还需要上传一份已下载的抖音小游戏资源目录。请将包含 `src/settings*.json` 和 `subpackages/` 的版本目录放入 `/opt/crazywaterworld/work/douyin-game/`，例如执行 `scp -i $key -o IdentitiesOnly=yes -r <本机版本目录> root@111.228.2.22:/opt/crazywaterworld/work/douyin-game/`。登录服务会扫描该目录中的版本子目录，也可以在 systemd 中把 `CW_DOUYIN_GAME_DIR` 指向单个版本目录。初始化脚本会创建共享 Chromium 缓存目录并安装浏览器系统依赖。
 
 3. VPS 上执行初始化：
 
@@ -70,7 +77,52 @@
    # 加入：0 3 * * * /opt/crazywaterworld/deploy/backup.sh >> /opt/crazywaterworld/backups/backup.log 2>&1
    ```
 
-6. 云厂商安全组 + 本机防火墙双重确认：只放行 22（SSH，建议限源 IP）、8080、9080。
+6. 在京东云安全组中开放 22（SSH，建议限制来源 IP）、80 和 443。网关端口 8080、9080 只绑定 `127.0.0.1`，不应对公网开放。
+
+## 域名解析与 HTTPS
+
+京东云 DNS 中为 `aoluguya.cn` 添加以下记录。当前根域名的 A 记录已经指向 `111.228.2.22`，`www` 记录尚未添加。
+
+| 主机记录 | 类型 | 记录值 |
+|---|---|---|
+| `@` | A | `111.228.2.22` |
+| `www` | CNAME | `aoluguya.cn` |
+
+DNS 生效后，在服务器上为根域名和 `www` 一起申请 HTTPS 证书：
+
+```bash
+certbot certonly --webroot -w /var/www/cw-acme -d aoluguya.cn -d www.aoluguya.cn
+```
+
+证书签发成功后，从 Windows PowerShell 上传并安装 Nginx 配置，再检查并重载 Nginx：
+
+```powershell
+$key = Join-Path $env:USERPROFILE '.ssh\freshchef_tencent_cloud'
+scp -i $key -o IdentitiesOnly=yes deploy/nginx-aoluguya.cn.conf root@111.228.2.22:/etc/nginx/sites-available/aoluguya.cn
+ssh -i $key -o IdentitiesOnly=yes root@111.228.2.22 'nginx -t && systemctl reload nginx'
+```
+
+如果服务器位于中国大陆，域名通过大陆服务器提供网站服务前还需要完成 ICP 备案。IP 访问入口可继续用于故障排查。
+
+## 日常部署
+
+常规更新请在仓库根目录运行部署脚本。脚本只部署已提交并推送到 `origin/foxbobo` 的提交，在服务器生成独立部署备份，保留 `data/`、`protocol/`、`work/` 和 `backups/`，然后安装依赖、构建界面、重启网关并核对本地登录与管理入口。
+
+```powershell
+.\deploy\deploy-jdcloud.ps1
+```
+
+脚本默认连接 `root@111.228.2.22` 并使用 `.ssh/freshchef_tencent_cloud`。如果私钥放在其他位置，可以通过参数指定：
+
+```powershell
+.\deploy\deploy-jdcloud.ps1 -KeyPath 'D:\keys\jdcloud.pem'
+```
+
+需要同时重启整台 VPS 时，显式添加 `-RebootVps`。脚本会在主机重新开放 SSH 后检查网关状态与用户端入口：
+
+```powershell
+.\deploy\deploy-jdcloud.ps1 -RebootVps
+```
 
 ## 日常使用
 
@@ -91,17 +143,27 @@
    - Windows：`%APPDATA%\Tencent\xwechat\radium\users\<用户哈希>\applet\packages\wx2ea52a972ea18e5e\<版本>\`
    - Mac（微信 4.x，已实测可用）：`~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users/<用户哈希>/applet/packages/wx2ea52a972ea18e5e/<版本>/`
    （也可用项目 `tools/` 下的采集脚本辅助定位。）
-3. 传到 VPS 覆盖 `/opt/crazywaterworld/protocol/_src_chunks_.wxapkg`。
-4. `systemctl restart crazywaterworld-gateway`（worker 会随网关重启重新加载协议）。
+3. 在 Windows PowerShell 中传到京东云主机覆盖 `/opt/crazywaterworld/protocol/_src_chunks_.wxapkg`。
+
+   ```powershell
+   $key = Join-Path $env:USERPROFILE '.ssh\freshchef_tencent_cloud'
+   scp -i $key -o IdentitiesOnly=yes _src_chunks_.wxapkg root@111.228.2.22:/opt/crazywaterworld/protocol/
+   ```
+4. 通过 SSH 重启网关，worker 会随网关重启重新加载协议。
+
+   ```powershell
+   $key = Join-Path $env:USERPROFILE '.ssh\freshchef_tencent_cloud'
+   ssh -i $key -o IdentitiesOnly=yes root@111.228.2.22 'systemctl restart crazywaterworld-gateway'
+   ```
 
 ## 游戏客户端版本更新（配置表/地图）
 
 配置表与地图由 CDN 自动下载，但版本发现依赖 `CW_RESOURCE_APP_VERSION`：
 
 1. 游戏客户端发新版后，确认新版本号（Windows 微信缓存目录名或游戏公告）。
-2. 修改 `/etc/systemd/system/crazywaterworld-gateway.service` 里的 `CW_RESOURCE_APP_VERSION=x.y.z`。
-3. `systemctl daemon-reload && systemctl restart crazywaterworld-gateway`。
-4. 也可在 VPS 上手动执行 `npm run sync-resources` 立即拉取并验证。
+2. 修改京东云 `/etc/systemd/system/crazywaterworld-gateway.service` 中的 `CW_RESOURCE_APP_VERSION=x.y.z`。
+3. 通过 SSH 执行 `systemctl daemon-reload && systemctl restart crazywaterworld-gateway`。
+4. 也可在京东云主机上手动执行 `npm run sync-resources` 立即拉取并验证。
 
 版本不匹配时资源更新器会报错并暂停新操作（保护机制），日志里可见。
 
@@ -119,10 +181,10 @@
 
 ## 安全注意
 
-- 纯 HTTP 自用：密码与游戏凭据明文过公网，仅限可信小范围使用；如后续要加密，前置 Caddy 自签 TLS 即可，代码无需改。
+- 用户和管理页面通过京东云 Nginx HTTPS 入口访问，网关后端只监听本机地址。账号凭据保存在服务器的 `data/users/<uid>/accounts.json`。
 - `data/users/<uid>/accounts.json` 含游戏登录凭据，目录权限 0700，备份文件妥善保管。
-- 管理端密码建议 12 位以上；网关自带登录限速（10 次/15 分钟）。
-- 升级代码：rsync 后 `npm ci`（根目录与 gateway/ 各一次）→ `systemctl restart`。data/ 与 protocol/ 不在同步范围，不会被覆盖。
+- 管理端密码建议 12 位以上；管理端登录按访客 IP 限制为 15 分钟内最多 10 次失败。普通用户登录不再触发 15 分钟全站封锁，邀请码注册仍保留频率限制。
+- 升级代码：优先运行 `deploy/deploy-jdcloud.ps1`。脚本会保留服务器数据和协议目录，单独重启 `crazywaterworld-gateway`；`-RebootVps` 会在部署后额外重启整台京东云主机。
 
 ## 本地开发自测
 

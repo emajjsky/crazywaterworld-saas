@@ -1,17 +1,12 @@
 import { authenticate, createSession, verifyPassword, hashPassword, sessionCookieName, setCookieHeader, clearCookieHeader } from './auth.mjs';
-import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter } from './http.mjs';
+import { sendJson, readJsonBody, serveStatic, redirect, createRateLimiter, clientAddress } from './http.mjs';
 import { INVITE_CODE_PATTERN } from './store.mjs';
 
 const USER_SESSION_MAX_AGE = 24 * 3600;
 
 export function createUserApi({ store, manager, uiDir }) {
-  const limiter = createRateLimiter({ max: 10, windowMs: 15 * 60000 });
   const registerLimiter = createRateLimiter({ max: 15, windowMs: 15 * 60000 });
-  setInterval(() => { limiter.sweep(); registerLimiter.sweep(); }, 60000).unref();
-
-  function clientKey(req) {
-    return req.socket.remoteAddress ?? 'unknown';
-  }
+  setInterval(() => registerLimiter.sweep(), 60000).unref();
 
   function publicUser(user) {
     const quotaSummary = manager.accountQuotaSummary(user);
@@ -46,9 +41,6 @@ export function createUserApi({ store, manager, uiDir }) {
     }
 
     if (req.method === 'POST' && pathname === '/platform/api/login') {
-      if (!limiter.check(clientKey(req))) {
-        return sendJson(res, 429, { error: 'too_many_attempts', message: '尝试过于频繁，请 15 分钟后再试' });
-      }
       const body = await readJsonBody(req, 4096);
       const username = String(body.username ?? '').trim();
       const password = String(body.password ?? '');
@@ -59,14 +51,13 @@ export function createUserApi({ store, manager, uiDir }) {
       if (!user.enabled) {
         return sendJson(res, 403, { error: 'disabled', message: '账号已停用，请联系管理员' });
       }
-      limiter.reset(clientKey(req));
       const token = createSession(store, user.id, 'user');
       res.setHeader('set-cookie', setCookieHeader(sessionCookieName('user'), token, USER_SESSION_MAX_AGE));
       return sendJson(res, 200, { ok: true, user: publicUser(user) });
     }
 
     if (req.method === 'POST' && pathname === '/platform/api/register') {
-      if (!registerLimiter.check(clientKey(req))) {
+      if (!registerLimiter.check(clientAddress(req))) {
         return sendJson(res, 429, { error: 'too_many_attempts', message: '注册尝试过于频繁，请稍后再试' });
       }
       const body = await readJsonBody(req, 4096).catch(() => null);
