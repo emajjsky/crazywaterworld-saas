@@ -2340,7 +2340,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (!b.level) {
           state = finishTime ? 'building' : 'unbuilt';
           status = finishTime ? (finishTime > survey.serverNow ? '建造中' : '待竣工') : '未建成';
-        } else if (b.farm && !productId) {
+        } else if ((b.type === '农田' && !b.farm) || (b.farm && !productId)) {
           state = 'idle'; status = '空闲';
         } else if (productId) {
           if (ripeTime) state = ripeTime <= survey.serverNow ? 'ready' : 'growing';
