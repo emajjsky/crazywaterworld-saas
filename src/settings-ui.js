@@ -268,7 +268,13 @@ const configGroups = [
     configField('arena.claimTask','领取竞技场每日任务奖励','switch',{help:'任务达标后领取，需开启「每日任务与奖励」总开关。'}),
   ]},
   {id:'expedition',title:'远征',category:'daily',fields:[
-    configField('schedule.expedition','自动远征','switch',{help:'需开启「日常行动」和「每日任务与奖励」。在游戏内开启本期远征后，挂机使用存活英雄中总战力最高的阵容，每轮最多挑战一关。'}),
+    configField('schedule.expedition','自动远征总开关','switch',{editChildrenWhenOff:true,help:'需开启「日常行动」和「每日任务与奖励」。在游戏内开启本期远征并选择参战英雄后，挂机按下方选项扫荡已通关副本、连续挑战新关并处理奖励。'}),
+    configField('expedition.sweep','扫荡已通关副本','switch',{parent:'schedule.expedition',help:'读取本期已通关远征记录，对每个可扫荡副本各执行一次，并核对服务器回执。'}),
+    configField('expedition.finalReward','领取最终奖励','switch',{parent:'schedule.expedition'}),
+    configField('expedition.freePass','领取免费战令','switch',{parent:'schedule.expedition',help:'只领取远征战令已达成的免费档位。'}),
+    configField('expedition.challenge','自动挑战新关','switch',{parent:'schedule.expedition',help:'每次挑战后读取最新进度并继续下一关，直到没有新关、远征结束或触发停手条件。'}),
+    configField('expedition.stopOnDeath','英雄阵亡后停手','switch',{parent:'expedition.challenge'}),
+    configField('expedition.minHpPercent','最低血线百分比','number',{parent:'expedition.challenge',unit:'%',help:'默认 40%。挑战后任一存活英雄血量低于该比例时，结束本轮挑战。填 0 表示不按血线停手。'}),
   ]},
   {id:'daily-actions',title:'日常行动',category:'daily',fields:[]},
   {id:'discount-shop',title:'折扣商店',category:'daily',fields:[

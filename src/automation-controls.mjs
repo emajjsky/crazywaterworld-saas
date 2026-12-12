@@ -111,7 +111,7 @@ const idleModules = {
 for(const control of controls){const module=idleModules[control.key];if(module)Object.assign(control,{idleGroup:module[0],configTarget:module[1],idleLabel:module[2]});}
 Object.assign(controls.find(c=>c.key==='schedule.shop'),{configLabel:'折扣商店总开关',
   help:'开启后，商品符合购买规则且实际钻石余额足够就会购买。普通购买和兜底购买均不受全局钻石开关、每日预算和钻石保留量限制，也不占用全局预算。挂机只使用免费刷新。'});
-Object.assign(controls.find(c=>c.key==='schedule.expedition'),{configLabel:'自动远征'});
+Object.assign(controls.find(c=>c.key==='schedule.expedition'),{configLabel:'自动远征总开关'});
 Object.assign(controls.find(c=>c.key==='museum.runEnabled'),{help:'统一暂停或恢复展位解锁、博物馆升级、领奖、藏品上架和探宝，保留细项选择。自动探宝同时领取探险奖励和派遣探险。',configuredFields:['museum.unlockCases','museum.upgrade','museum.revenue','museum.achievements','museum.display','museum.enabled']});
 Object.assign(controls.find(c=>c.key==='museum.enabled'),{help:'自动领取已完成探险的奖励，并按配置继续派遣探险。'});
 Object.assign(controls.find(c=>c.key==='radar.runEnabled'),{configuredFields:['radar.enabled','radar.repairIdle']});

@@ -210,8 +210,8 @@ try {
       assert.equal(await picker.getByRole('checkbox').count(), 2);
       await picker.locator('summary').click();
     } finally { Object.assign(bossSession, previous); }
-    assert.deepEqual(reads.slice(0, 2), ['AllPetRequest', 'OnWaterRequest']);
-    assert(reads.slice(2).every(name => name === 'RecruitInfoRequest'), 'only the background daily probe may add a request');
+    assert.deepEqual(reads.filter(name => name !== 'RecruitInfoRequest'), ['AllPetRequest', 'OnWaterRequest']);
+    assert(reads.every(name => ['AllPetRequest', 'OnWaterRequest', 'RecruitInfoRequest'].includes(name)), 'only pet data and the background daily probe may be read');
     assert.equal(await pet.getByRole('radiogroup', { name: '目标阶段' }).count(), 0);
     await saved();
     const storedPet = loadAutomationSettings('config-a').settings.pet;
@@ -322,11 +322,18 @@ try {
     assert.deepEqual(tabs.slice(tabs.indexOf('积分赛'), tabs.indexOf('积分赛') + 3), ['积分赛', '竞技场', '远征']);
     assert.deepEqual(tabs.slice(tabs.indexOf('日常行动'), tabs.indexOf('日常行动') + 3), ['日常行动', '折扣商店', '广告奖励']);
     await page.getByRole('tab', { name: '远征', exact: true }).click();
-    const expedition = page.locator('#config-group-expedition').getByRole('switch', { name: '自动远征', exact: true });
+    const expeditionPanel = page.locator('#config-group-expedition');
+    const expedition = expeditionPanel.getByRole('switch', { name: '自动远征总开关', exact: true });
     assert.equal(await expedition.isChecked(), false);
+    assert.equal(await expeditionPanel.getByRole('switch', { name: '扫荡已通关副本', exact: true }).isChecked(), true);
+    assert.equal(await expeditionPanel.getByRole('switch', { name: '领取最终奖励', exact: true }).isChecked(), true);
+    assert.equal(await expeditionPanel.getByRole('switch', { name: '领取免费战令', exact: true }).isChecked(), true);
+    assert.equal(await expeditionPanel.getByRole('switch', { name: '自动挑战新关', exact: true }).isChecked(), true);
+    assert.equal(await expeditionPanel.locator('#config-field-expedition-minHpPercent').inputValue(), '40');
     await expedition.click();
     await saved();
     assert.equal(loadAutomationSettings('config-a').settings.schedule.expedition, true);
+    assert.equal(loadAutomationSettings('config-a').settings.expedition.minHpPercent, 40);
     await page.reload(); await openConfig(); await group('expedition');
     assert.equal(await expedition.isChecked(), true);
     await expedition.click();

@@ -323,6 +323,7 @@ function fixture(overrides = {}) {
     const expiry = Math.floor(Date.now() / 1000) + 3600;
     const instance = fixture();
     const current = { ...instance.expedition, endTime: expiry, passedStage: 0, gotFinal: false, stageBuff: [] };
+    current.hero = current.hero.filter(hero => Number(hero.hp) > 0);
     current.formation = { ...current.formation, petUid: wireUid(largeUid) };
     const writes = [];
     let win = false;
@@ -343,9 +344,16 @@ function fixture(overrides = {}) {
           current.formation = body.formation;
           return { formation: body.formation };
         }
+        if (name === 'ExpeditionChooseBuffRequest') {
+          assert([1001, 1002].includes(payload.buffId));
+          current.stageBuff = [];
+          return { hero: current.hero };
+        }
         assert.equal(name, 'ExpeditionChallengeRequest');
-        assert.equal(payload.stageId, 301);
-        if (win) current.passedStage = payload.stageId;
+        if (win) {
+          current.passedStage = payload.stageId;
+          if (payload.stageId === 301) current.stageBuff = [1002];
+        }
         return { raidId: payload.raidId, stageId: payload.stageId };
       },
       async sendWatch(name, body, { beforeSend }) {
@@ -356,23 +364,20 @@ function fixture(overrides = {}) {
         current.gotFinal = true;
       },
     };
-    const expeditionConfig = { tables: { ...config.tables, ExpeditionStageCfg: { data: [{ raidId: 3, stageId: 301 }] } } };
-    const options = { enabled: () => true, wait: async () => {}, ledger };
+    const expeditionConfig = { tables: { ...config.tables, ExpeditionStageCfg: { data: [{ raidId: 3, stageId: 301 }, { raidId: 3, stageId: 302 }] } } };
+    const options = { enabled: () => true, wait: async () => {}, ledger,
+      settings: { sweep: false, freePass: false, challenge: true, stopOnDeath: true, minHpPercent: 0 } };
     const run = () => runExpedition(client, protocol, expeditionConfig, player, options);
     assert.match((await runExpedition(client, protocol, expeditionConfig, { ...player, level: 29 }, options)).reason, /30 级/);
     current.stageBuff = [1001];
-    assert.match((await run()).reason, /增益/);
-    assert.deepEqual(writes, []);
-    current.stageBuff = [];
-    assert.match((await run()).reason, /未确认通关/);
-    assert.match((await run()).reason, /已挑战/);
-    assert.deepEqual(writes, ['ExpeditionSaveFormationRequest', 'ExpeditionChallengeRequest']);
+    assert.match((await run()).note, /未确认第 301 关/);
+    assert.match((await run()).note, /已提交/);
+    assert.deepEqual(writes, ['ExpeditionChooseBuffRequest', 'ExpeditionSaveFormationRequest', 'ExpeditionChallengeRequest']);
     current.endTime += 100;
     win = true;
     assert.equal((await run()).ok, true);
-    assert.equal((await run()).ok, true);
     assert.equal((await run()).nextCheck, current.endTime);
-    assert.deepEqual(writes.slice(2), ['ExpeditionChallengeRequest', 'ExpeditionGotFinalRewardRequest']);
+    assert.deepEqual(writes.slice(3), ['ExpeditionChallengeRequest', 'ExpeditionChooseBuffRequest', 'ExpeditionChallengeRequest', 'ExpeditionGotFinalRewardRequest']);
   } finally { fs.rmSync(data, { recursive: true, force: true }); }
 }
 

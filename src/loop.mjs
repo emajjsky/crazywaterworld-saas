@@ -1115,7 +1115,7 @@ export async function runLoop(client, protocol, {
         const taskKey = 'expedition';
         try {
           const entry = await runExpedition(client, protocol, config, player, {
-            ledger: usageLedger, enabled: () => enabled(taskKey),
+            ledger: usageLedger, enabled: () => enabled(taskKey), settings: getSettings()?.expedition,
           });
           summary.dailies.results.push(entry);
           if (!entry.skipped) summary.dailies.planned++;

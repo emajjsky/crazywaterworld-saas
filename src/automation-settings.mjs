@@ -25,7 +25,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 81;
+export const SETTINGS_SCHEMA_VERSION = 82;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -92,6 +92,7 @@ export const DEFAULT_SETTINGS = {
   appointments: { enabled: false, priorities: [...DEFAULT_APPOINTMENT_PRIORITIES] },
   dailies: { enabled: false, claimTasks: false, claimDailyChest: false, claimWeeklyChest: false, claimGift: false },
   arena: { challengeHigher: false, challengeLimit: 3, target: 'weakest', maxPowerRatio: 0, fallbackWeakest: false, sweepLower: false, sweepLimit: 3, claimTask: false },
+  expedition: { sweep: true, finalReward: true, freePass: true, challenge: true, stopOnDeath: true, minHpPercent: 40 },
   league: { dailyBattleLimit: 1, maxPowerRatio: 0, claimTask: false },
   tasks: { main: false, branch: false, achievements: false },
   progression: { enabled: false, mainline: false, trials: false, raidIds: ['1','2','3'], maxFailures: 3 },
@@ -193,6 +194,7 @@ const constraints = {
   'trials.raidIds': { ...strings(3), values: ['1','2','3'] }, 'trials.paidPerRaidLimit': int(100),
   'trials.dailyDiamondBudget': int(100000), 'trials.maxSingleCost': int(10000),
   'arena.target': { kind: 'choice', values: ['weakest', 'rank'] }, 'arena.challengeLimit': int(100000), 'arena.sweepLimit': int(100000),
+  'expedition.minHpPercent': int(100),
   'league.dailyBattleLimit': int(100000),
   'arena.maxPowerRatio': int(1000), 'league.maxPowerRatio': int(1000),
   'progression.raidIds': { ...strings(3), values: ['1','2','3'] }, 'progression.maxFailures': int(100, 1),
@@ -882,6 +884,8 @@ function migrateVersion79Settings(settings) {
 settingsMigrations.set(79, migrateVersion79Settings);
 settingsMigrations.set(80, settings => plain(settings?.schedule) && !Object.hasOwn(settings.schedule, 'expedition')
   ? { ...settings, schedule: { ...settings.schedule, expedition: false } } : settings);
+settingsMigrations.set(81, settings => plain(settings) && !Object.hasOwn(settings, 'expedition')
+  ? { ...settings, expedition: { ...DEFAULT_SETTINGS.expedition } } : settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

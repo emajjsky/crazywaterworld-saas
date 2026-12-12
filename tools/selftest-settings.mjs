@@ -70,6 +70,25 @@ function order(index, requirements) { return { index, orderKey: 'order-' + index
 function extra(world, properties = {}) { return { now: world.now, player: world.player, world, notes: [], museum: null, heroes: [], pets: [], choices: [], raids: [], choiceObserved: true, ...properties }; }
 
 try {
+  await check('远征配置补齐扫荡领奖、免费战令、连续挑战与血线默认值', () => {
+    const initial = defaultSettings();
+    assert.deepEqual(initial.expedition, { sweep: true, finalReward: true, freePass: true, challenge: true, stopOnDeath: true, minHpPercent: 40 });
+    const legacy = exportAutomationSettings(initial); legacy.version = 81;
+    delete legacy.settings.expedition;
+    legacy.settings.schedule.expedition = true;
+    const migrated = importAutomationSettings(legacy);
+    assert.deepEqual(migrated.expedition, initial.expedition);
+    assert.equal(migrated.schedule.expedition, true);
+    const invalid = structuredClone(initial); invalid.expedition.minHpPercent = 101;
+    assert.throws(() => validateSettings(invalid), error => !!error.fields?.['expedition.minHpPercent']);
+    const source = fs.readFileSync(new URL('../src/settings-ui.js', import.meta.url), 'utf8');
+    const groups = newStateFunction(source.slice(0, source.indexOf('function configGet(')) + '\nreturn configGroups;')();
+    const fields = groups.find(group => group.id === 'expedition').fields;
+    assert.equal(fields[0].label, '自动远征总开关');
+    assert.deepEqual(fields.slice(1, 5).map(field => field.label), ['扫荡已通关副本', '领取最终奖励', '领取免费战令', '自动挑战新关']);
+    assert.equal(fields.find(field => field.key === 'expedition.minHpPercent').parent, 'expedition.challenge');
+  });
+
   await check('输入类型、未知字段、互斥开关和导入边界', () => {
     const initial = defaultSettings(); assert.deepEqual(validateSettings(initial).building, initial.building);
     const a = defaultSettings(); a.resources.diamondDailyLimit = -1; assert.throws(() => validateSettings(a), /整数/);
