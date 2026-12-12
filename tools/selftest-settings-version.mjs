@@ -851,6 +851,7 @@ try {
       expected.treasure.largeShips = ['1', '2'];
       expected.treasure.migrateIdleFleets = false;
       expected.resourceFields.autoUpgrade = false;
+      expected.schedule.expedition = false;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       Object.assign(expected.farm, { plantingEnabled: false, plantMode: 'demand', seedFactory: false, speedUpSources: [] });
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
@@ -958,8 +959,16 @@ try {
     settings.schedule.seasonCardDaily = true;
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
+  test('80 版升级后默认关闭自动远征，并保留已有显式选择', () => {
+    const settings = defaultSettings();
+    delete settings.schedule.expedition;
+    const migrated = migrateSettingsVersion(settings, 80);
+    assert.equal(migrated.schedule.expedition, false);
+    settings.schedule.expedition = true;
+    assert.equal(migrateSettingsVersion(settings, 80).schedule.expedition, true);
+  });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 80);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 81);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

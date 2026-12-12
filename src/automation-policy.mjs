@@ -134,6 +134,7 @@ export function nativePreferenceEnabled(settings, key) {
     freeGold: () => settings.loop.dailies && settings.dailies.enabled,
     freeRecruit: () => settings.loop.dailies && settings.dailies.enabled,
     arena: () => settings.loop.dailies && settings.dailies.enabled,
+    expedition: () => settings.loop.dailies && settings.dailies.enabled && settings.schedule.expedition,
     pirate: () => settings.pirate?.enabled && settings.schedule.pirate,
     shop: () => settings.schedule.shop,
   };

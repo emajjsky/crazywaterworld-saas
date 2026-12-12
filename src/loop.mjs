@@ -13,6 +13,7 @@ import { merchantMonitorSeconds, watchMerchant } from './merchant-monitor.mjs';
 import {runPirateSweeps} from './pirate-sweeps.mjs';
 import { pirateHuntEnabled } from './pirates.mjs';
 import { runLeagueChallenge } from './league-challenge.mjs';
+import { runExpedition } from './expedition.mjs';
 import { recoverLeagueOrder } from './league-order.mjs';
 import {claimGuildTitleReward} from './guild-title-rewards.mjs';
 import {runWorldBoss,claimWorldBossDamage} from './world-boss.mjs';
@@ -347,6 +348,7 @@ export async function runLoop(client, protocol, {
     rewards.syncPreference('trialPaidSweep', [settings.trials?.paid, settings.trials?.paidPerRaidLimit,
       settings.trials?.dailyDiamondBudget, settings.resources?.diamondDailyLimit]);
     rewards.syncPreference('trialAdSweep', settings.trials?.ads);
+    rewards.syncPreference('expedition', [settings.schedule?.expedition, settings.loop.dailies, settings.dailies.enabled]);
     rewards.syncPreference('guildOrders', [settings.alliance?.recruitDailyLimit, player?.level, exactAutomationId(player?.guildId)]);
     rewards.syncPreference('guildFort', settings.guildFort);
     rewards.syncPreference('treasureDaily', settings.treasure);
@@ -1108,6 +1110,18 @@ export async function runLoop(client, protocol, {
           const entry = { title: '积分赛每日挑战', taskKey, ok: false, error: error.message };
           summary.dailies.results.push(entry); stepLog('dailies')(entry);
         }
+      }
+      if (settings?.schedule?.expedition && enabled('expedition')) {
+        const taskKey = 'expedition';
+        try {
+          const entry = await runExpedition(client, protocol, config, player, {
+            ledger: usageLedger, enabled: () => enabled(taskKey),
+          });
+          summary.dailies.results.push(entry);
+          if (!entry.skipped) summary.dailies.planned++;
+          stepLog('dailies')({ ...entry, title: entry.label, taskKey });
+          if (entry.nextCheck) rewards?.defer(taskKey, entry.nextCheck);
+        } catch (error) { phaseFailure('dailies', '自动远征', error, taskKey); }
       }
       if (isEnabled && (groupEnabled('领奖') || orderDue())) {
         const results = await observed(['tasks','dailyRewards','chests','gift','mail','afk', ...dailyCardKeys],()=>claimRewards(client, protocol, config, logReward, enabled, rememberDeadline, rewards, player, { settings, getSettings, ledger: usageLedger, orderSelected }));

@@ -64,7 +64,7 @@ for (const [key,label,group,gates] of [
  ['heroRaid.enabled','超凡英雄活动','活动',[]],
 ]) add(key,label,group,{gates});
 const nativeKeys = new Set(['trialPaidSweep','trialAdSweep','diveEnhance','autoDive','salvageEnhance','autoSalvage','autoFish','fishEnhance','floaters','antiqueFloaters','cargo','farm','collect','finishUpgrade','build','buildSupply','upgrade','finishOrder','startProduce','speedUp','denyOrder','paidGold','dailyRewards','chests','gift','tasks']);
-const combatGroups = { arena: '竞技场', leagueChallenge: '积分赛', leagueCollect: '积分赛', leaguePassRewards: '积分赛' };
+const combatGroups = { arena: '竞技场', leagueChallenge: '积分赛', leagueCollect: '积分赛', leaguePassRewards: '积分赛', expedition: '远征' };
 for (const task of automationTasks) {
  if (task.key === 'monthCardDaily' || task.key === 'seasonCardDaily') {
    add('schedule.' + task.key, task.label, '任务与领奖', { gates: ['dailies.enabled'], taskKey: task.key });
@@ -97,6 +97,7 @@ const idleModules = {
  'treasure.enabled':['世界','treasure','万吨巨轮'], 'cityWar.enabled':['世界','cityWar','联盟城战'],
  'pirate.enabled':['世界','pirate-hunt','海盗'],
  'schedule.shop':['日常','discount-shop','折扣商店'],
+ 'schedule.expedition':['日常','expedition','远征'],
  'schedule.pirate':['世界','pirate-hunt','海盗日常扫荡'],
  'progression.enabled':['世界','progression','推关与试炼'],
  'pirateHunt.enabled':['世界','pirate-hunt','海盗首杀'],
@@ -110,6 +111,7 @@ const idleModules = {
 for(const control of controls){const module=idleModules[control.key];if(module)Object.assign(control,{idleGroup:module[0],configTarget:module[1],idleLabel:module[2]});}
 Object.assign(controls.find(c=>c.key==='schedule.shop'),{configLabel:'折扣商店总开关',
   help:'开启后，商品符合购买规则且实际钻石余额足够就会购买。普通购买和兜底购买均不受全局钻石开关、每日预算和钻石保留量限制，也不占用全局预算。挂机只使用免费刷新。'});
+Object.assign(controls.find(c=>c.key==='schedule.expedition'),{configLabel:'自动远征'});
 Object.assign(controls.find(c=>c.key==='museum.runEnabled'),{help:'统一暂停或恢复展位解锁、博物馆升级、领奖、藏品上架和探宝，保留细项选择。自动探宝同时领取探险奖励和派遣探险。',configuredFields:['museum.unlockCases','museum.upgrade','museum.revenue','museum.achievements','museum.display','museum.enabled']});
 Object.assign(controls.find(c=>c.key==='museum.enabled'),{help:'自动领取已完成探险的奖励，并按配置继续派遣探险。'});
 Object.assign(controls.find(c=>c.key==='radar.runEnabled'),{configuredFields:['radar.enabled','radar.repairIdle']});

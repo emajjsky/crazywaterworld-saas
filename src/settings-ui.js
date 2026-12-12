@@ -267,6 +267,9 @@ const configGroups = [
     configField('arena.sweepLimit','每日扫荡次数','number',{parent:'arena.sweepLower',unit:'次',help:'填 0 暂停扫荡低排名对手。'}),
     configField('arena.claimTask','领取竞技场每日任务奖励','switch',{help:'任务达标后领取，需开启「每日任务与奖励」总开关。'}),
   ]},
+  {id:'expedition',title:'远征',category:'daily',fields:[
+    configField('schedule.expedition','自动远征','switch',{help:'需开启「日常行动」和「每日任务与奖励」。在游戏内开启本期远征后，挂机使用存活英雄中总战力最高的阵容，每轮最多挑战一关。'}),
+  ]},
   {id:'daily-actions',title:'日常行动',category:'daily',fields:[]},
   {id:'discount-shop',title:'折扣商店',category:'daily',fields:[
     configField('schedule.shop','折扣商店总开关','switch'),

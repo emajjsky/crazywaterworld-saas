@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { getConfig } from '../src/config.mjs';
+import { runExpedition } from '../src/expedition.mjs';
+import { createUsageLedger } from '../src/usage-ledger.mjs';
 import { loadProtocol } from '../src/proto.mjs';
 import { applyLineup, lineupCatalog, readLineups, editorLineupRecommendations, readGameLineups, applyGameLineup } from '../src/lineups.mjs';
 import { uidText, wireUid } from '../src/hero-equipment.mjs';
@@ -132,6 +137,14 @@ function fixture(overrides = {}) {
   const expedition = f.target('expedition:3', view);
   assert.equal(expedition.recommended[0].label, 'PVP对战', 'dead hero h2 blocks the higher power lineup');
   assert.match(expedition.near.find(n => n.label.startsWith('常规')).blocked[0], /英雄2（已阵亡）/);
+
+  const strongPvp = fixture({
+    heroes: [90, 80, 70, 200, 180, 170].map((power, i) => ({ heroId: 'h' + i, power: { low: power, high: 0, unsigned: false } })),
+    expedition: { raidId: 3, hero: Array.from({ length: 6 }, (_, i) => ({ heroId: 'h' + i, hp: 100 })),
+      formation: { presetId: 1, heroPositions: [], petUid: 0 } },
+  });
+  assert.equal(strongPvp.target('expedition:3', await readLineups(strongPvp, config, player)).recommended[0].label, 'PVP对战',
+    'expedition ranks applicable lineups by power across strategy categories');
 
   assert.equal(f.target('league:1', view).recommended[0].label, 'PVP对战', 'league prefers PVP lineups and a team may keep its own heroes');
   assert.equal(f.target('league:2', view).recommended[0].label, '常规搭配 / 世界BOSS阵容');
@@ -303,4 +316,64 @@ function fixture(overrides = {}) {
   assert(partial.targets.find(team => team.key === 'league:2').version);
 }
 
-console.log('lineups ok: catalog cleanup, per-mode targets, hero conflicts, preset fallback, stale previews, write confirmation');
+{
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-expedition-'));
+  try {
+    const ledger = createUsageLedger('fixture', { file: path.join(data, 'usage.json') });
+    const expiry = Math.floor(Date.now() / 1000) + 3600;
+    const instance = fixture();
+    const current = { ...instance.expedition, endTime: expiry, passedStage: 0, gotFinal: false, stageBuff: [] };
+    current.formation = { ...current.formation, petUid: wireUid(largeUid) };
+    const writes = [];
+    let win = false;
+    const client = {
+      connected: true, connectionEpoch: 1,
+      async request(name, body, response, _timeout, beforeSend) {
+        assert(protocol[name], name);
+        assert(protocol[response], response);
+        beforeSend?.();
+        if (name === 'ExpeditionInfoRequest') return structuredClone(current);
+        if (name === 'AllHeroRequest') return { heroes: instance.heroes };
+        writes.push(name);
+        const payload = protocol[name].decode(protocol[name].encode(body).finish());
+        assert.equal(payload.raidId, current.raidId);
+        if (name === 'ExpeditionSaveFormationRequest') {
+          assert.deepEqual(payload.formation.heroPositions.map(slot => slot.heroId).sort(), ['h0', 'h1', 'h3']);
+          assert.equal(uidText(payload.formation.petUid), largeUid);
+          current.formation = body.formation;
+          return { formation: body.formation };
+        }
+        assert.equal(name, 'ExpeditionChallengeRequest');
+        assert.equal(payload.stageId, 301);
+        if (win) current.passedStage = payload.stageId;
+        return { raidId: payload.raidId, stageId: payload.stageId };
+      },
+      async sendWatch(name, body, { beforeSend }) {
+        beforeSend();
+        assert.equal(name, 'ExpeditionGotFinalRewardRequest');
+        assert.equal(body.raidId, current.raidId);
+        writes.push(name);
+        current.gotFinal = true;
+      },
+    };
+    const expeditionConfig = { tables: { ...config.tables, ExpeditionStageCfg: { data: [{ raidId: 3, stageId: 301 }] } } };
+    const options = { enabled: () => true, wait: async () => {}, ledger };
+    const run = () => runExpedition(client, protocol, expeditionConfig, player, options);
+    assert.match((await runExpedition(client, protocol, expeditionConfig, { ...player, level: 29 }, options)).reason, /30 级/);
+    current.stageBuff = [1001];
+    assert.match((await run()).reason, /增益/);
+    assert.deepEqual(writes, []);
+    current.stageBuff = [];
+    assert.match((await run()).reason, /未确认通关/);
+    assert.match((await run()).reason, /已挑战/);
+    assert.deepEqual(writes, ['ExpeditionSaveFormationRequest', 'ExpeditionChallengeRequest']);
+    current.endTime += 100;
+    win = true;
+    assert.equal((await run()).ok, true);
+    assert.equal((await run()).ok, true);
+    assert.equal((await run()).nextCheck, current.endTime);
+    assert.deepEqual(writes.slice(2), ['ExpeditionChallengeRequest', 'ExpeditionGotFinalRewardRequest']);
+  } finally { fs.rmSync(data, { recursive: true, force: true }); }
+}
+
+console.log('lineups ok: catalog cleanup, per-mode targets, hero conflicts, preset fallback, stale previews, write confirmation and expedition progress');

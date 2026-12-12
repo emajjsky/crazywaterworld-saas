@@ -20,7 +20,7 @@ const categoryOf = label => /世界BOSS/i.test(label) ? 'boss' : /PVP|巅峰赛|
 const tierTables = {
   mainline: () => ({ general: 0, pvp: 1, second: 1, boss: 2 }),
   fleet: later => later ? { second: 0, general: 1, pvp: 1, boss: 1 } : { general: 0, pvp: 0, boss: 1, second: 1 },
-  expedition: () => ({ general: 0, pvp: 1, second: 1, boss: 2 }),
+  expedition: () => ({ general: 0, pvp: 0, second: 0, boss: 0 }),
   league: later => later ? { second: 0, pvp: 1, general: 1, boss: 2 } : { pvp: 0, general: 1, second: 2, boss: 3 },
 };
 
@@ -81,6 +81,37 @@ function defaultSeats(config, members) {
   if (slots.length < members.length) return null;
   return [...members].sort((a, b) => careers.indexOf(career.get(a.heroId)) - careers.indexOf(career.get(b.heroId)) || a.heroId.localeCompare(b.heroId))
     .map((member, i) => ({ ...member, x: slots[i][0], y: slots[i][1] }));
+}
+
+export async function strongestExpeditionFormation(client, config, player, info) {
+  const capacity = rows(config, 'FormationHeroNumCfg').reduce((max, row) =>
+    player?.mainlineStage > row.mainlineStage ? Math.max(max, row.heroNum) : max, 0);
+  const slotCount = presetSlots(config).get(defaultPreset)?.length ?? 0;
+  const limit = Math.min(capacity, slotCount);
+  const alive = new Set(info.hero.filter(hero => toNumber(hero.hp) > 0).map(hero => hero.heroId));
+  if (!limit || !alive.size) return null;
+
+  const { heroes } = await client.request('AllHeroRequest', {}, 'AllHeroResponse');
+  if (!Array.isArray(heroes)) throw new Error('无法读取远征英雄战力');
+  const roster = heroes.filter(hero => alive.has(hero.heroId)).map(hero => ({
+    heroId: hero.heroId, power: toNumber(hero.power),
+  }));
+  if (roster.length !== alive.size || new Set(roster.map(hero => hero.heroId)).size !== alive.size ||
+      roster.some(hero => !Number.isFinite(hero.power) || hero.power < 0)) {
+    throw new Error('远征英雄战力尚未完整同步');
+  }
+  roster.sort((a, b) => b.power - a.power || a.heroId.localeCompare(b.heroId));
+  const strongest = roster.slice(0, limit);
+  const current = info.formation ? normalizeFormation(info.formation, { allowEmpty: true }) : null;
+  const powers = new Map(roster.map(hero => [hero.heroId, hero.power]));
+  const currentSlots = current?.heroPositions ?? [];
+  if (currentSlots.length === strongest.length && currentSlots.every(slot => alive.has(slot.heroId)) &&
+      currentSlots.reduce((sum, slot) => sum + powers.get(slot.heroId), 0) === strongest.reduce((sum, hero) => sum + hero.power, 0)) {
+    return current;
+  }
+  const seats = defaultSeats(config, strongest);
+  return normalizeFormation({ presetId: defaultPreset, petUid: current?.petUid,
+    heroPositions: seats.map(seat => ({ heroId: seat.heroId, pos: { x: seat.x, y: seat.y } })) });
 }
 
 function resolveGuideFormation(config, lineup, unlocked) {

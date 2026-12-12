@@ -200,6 +200,7 @@ try {
       bossSession.client = { connected: true, async request(name) {
         reads.push(name);
         if (name === 'AllPetRequest') return { pets: roster };
+        if (name === 'RecruitInfoRequest') return { hero: {} };
         assert.equal(name, 'OnWaterRequest');
         return { building: roster.slice(0, 2).map((p, i) => ({ buildingId: (i + 1) + '号值守建筑', level: 1, petServe: { petUid: p.uid } })) };
       } };
@@ -209,7 +210,8 @@ try {
       assert.equal(await picker.getByRole('checkbox').count(), 2);
       await picker.locator('summary').click();
     } finally { Object.assign(bossSession, previous); }
-    assert.deepEqual(reads, ['AllPetRequest', 'OnWaterRequest']);
+    assert.deepEqual(reads.slice(0, 2), ['AllPetRequest', 'OnWaterRequest']);
+    assert(reads.slice(2).every(name => name === 'RecruitInfoRequest'), 'only the background daily probe may add a request');
     assert.equal(await pet.getByRole('radiogroup', { name: '目标阶段' }).count(), 0);
     await saved();
     const storedPet = loadAutomationSettings('config-a').settings.pet;
@@ -317,7 +319,18 @@ try {
   {
     await page.getByRole('tab', { name: '日常', exact: true }).click();
     const tabs = await page.locator('#config-panel-daily [data-config-group]').allTextContents();
+    assert.deepEqual(tabs.slice(tabs.indexOf('积分赛'), tabs.indexOf('积分赛') + 3), ['积分赛', '竞技场', '远征']);
     assert.deepEqual(tabs.slice(tabs.indexOf('日常行动'), tabs.indexOf('日常行动') + 3), ['日常行动', '折扣商店', '广告奖励']);
+    await page.getByRole('tab', { name: '远征', exact: true }).click();
+    const expedition = page.locator('#config-group-expedition').getByRole('switch', { name: '自动远征', exact: true });
+    assert.equal(await expedition.isChecked(), false);
+    await expedition.click();
+    await saved();
+    assert.equal(loadAutomationSettings('config-a').settings.schedule.expedition, true);
+    await page.reload(); await openConfig(); await group('expedition');
+    assert.equal(await expedition.isChecked(), true);
+    await expedition.click();
+    await saved();
     await page.getByRole('tab', { name: '折扣商店', exact: true }).click();
     const panel = page.locator('#config-group-discount-shop');
     const shopSwitch = panel.getByRole('switch', { name: '折扣商店总开关', exact: true });
