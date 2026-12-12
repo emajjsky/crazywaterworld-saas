@@ -114,7 +114,7 @@ try {
     if (await modeDisclosure.count()) await modeDisclosure.click();
     const cropRows = () => farm.locator('#config-field-farm-crops .config-order-row');
     const savedCrops = loadAutomationSettings('config-a').settings.farm.crops;
-    assert.deepEqual(savedCrops, ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 50 })));
+    assert.deepEqual(savedCrops, ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 500 })));
     assert.equal(await cropRows().count(), 3, await farm.innerText());
     await cropRows().nth(0).getByRole('spinbutton', { name: '橡胶备货数量' }).fill('12');
     await saved();
@@ -127,13 +127,22 @@ try {
     await farm.locator('#config-field-farm-plantMode input[type="radio"][value="custom"]').evaluate(input => input.click());
     await saved();
     assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops,
-      [{ id: '橡胶', target: 12 }, { id: '小麦', target: 50 }, { id: '玉米', target: 50 }]);
-    await farm.getByRole('button', { name: '全部作物设为50件', exact: true }).click();
+      [{ id: '橡胶', target: 12 }, { id: '小麦', target: 500 }, { id: '玉米', target: 500 }]);
+    await cropRows().nth(1).getByRole('button', { name: '小麦上移', exact: true }).click();
     await saved();
-    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops, ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 50 })));
+    await cropRows().nth(2).getByRole('button', { name: '移除作物玉米', exact: true }).click();
+    await saved();
+    await farm.getByRole('button', { name: '全部作物设为500件', exact: true }).click();
+    await saved();
+    const resetCrops = ['小麦', '橡胶', '玉米'].map(id => ({ id, target: 500 }));
+    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops, resetCrops);
     await page.reload(); await openConfig(); await group('farm');
-    assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops, savedCrops);
-    console.log('通过：选择自定义种植时自动填入全部作物且默认50件，支持一键重置全部水位并保存');
+    await farm.getByRole('button', { name: '开启种植，展开下级设置', exact: true }).click();
+    if (await modeDisclosure.count()) await modeDisclosure.click();
+    for (const [index, { id, target }] of resetCrops.entries()) {
+      assert.equal(await cropRows().nth(index).getByRole('spinbutton', { name: id + '备货数量', exact: true }).inputValue(), String(target));
+    }
+    console.log('通过：自定义种植默认填入全部作物且每项500件，一键重置后保留顺序、补齐缺项并保存');
   }
   {
     const entry = loadAutomationSettings('config-a');
@@ -141,8 +150,8 @@ try {
     saveAutomationSettings('config-a', entry.settings, { revision: entry.revision });
     await page.reload(); await openConfig(); await group('farm');
     assert.deepEqual(loadAutomationSettings('config-a').settings.farm.crops,
-      ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 50 })));
-    console.log('通过：旧自定义配置载入时补齐全部作物并将缺省水位补到50件');
+      ['橡胶', '小麦', '玉米'].map(id => ({ id, target: 500 })));
+    console.log('通过：旧自定义配置载入时补齐全部作物并将缺省水位补到500件');
   }
   {
     await group('rewards');

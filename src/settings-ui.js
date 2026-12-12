@@ -19,6 +19,7 @@ const familyGroups = new Map();
 const configCollapsed = new Set();
 const configDisclosureSeen = new Set();
 const configCollapsedSections = new Set();
+const configDefaultCropTarget = 500;
 const configField = (key, label, kind = 'switch', options = {}) => ({ key, label, kind, ...options });
 const configHours = (key, label, help, firstHour = 0, endHour = 24) => configField(key, label, 'multi', {
   hours: true, selectAll: true, selectAllLabel: '全天',
@@ -693,7 +694,7 @@ function configSet(key, value) {
     if (value === 'custom') {
       const configured = new Set(draft.farm.crops.map(crop => crop.id));
       draft.farm.crops.push(...(configEditor.data?.catalog?.crops ?? [])
-        .filter(crop => !configured.has(crop.value)).map(crop => ({ id: crop.value, target: 50 })));
+        .filter(crop => !configured.has(crop.value)).map(crop => ({ id: crop.value, target: configDefaultCropTarget })));
     }
   }
   if (key === 'farm.plantingEnabled' && value && draft.farm.plantMode !== 'native') draft.farm.seedFactory = true;
@@ -1955,8 +1956,8 @@ async function configLoad(force = false) {
       const configuredCrops = new Set(configEditor.draft.farm.crops.map(crop => crop.id));
       const missingCrops = availableCrops.filter(crop => !configuredCrops.has(crop.value));
       if (missingCrops.length) {
-        const crops = configEditor.draft.farm.crops.map(crop => ({ ...crop, target: crop.target || 50 }));
-        crops.push(...missingCrops.map(crop => ({ id: crop.value, target: 50 })));
+        const crops = configEditor.draft.farm.crops.map(crop => ({ ...crop, target: crop.target || configDefaultCropTarget }));
+        crops.push(...missingCrops.map(crop => ({ id: crop.value, target: configDefaultCropTarget })));
         configSet('farm.crops', crops);
       }
     }
@@ -2815,10 +2816,13 @@ function configCropEditor(spec, id) {
     const available = options.filter(item => !values.some(row => row.id === item.value));
     const blank = el('option', '', available.length ? '选择作物' : '已添加全部作物'); blank.value = ''; select.append(blank);
     for (const item of available) { const option = el('option', '', item.label); option.value = item.value; select.append(option); }
-    const button = configButton('添加作物', () => { if (select.value) { configSet(spec.key, [...configGet(spec.key), { id: select.value, target: 50 }]); paint(); } }); button.disabled = true;
+    const button = configButton('添加作物', () => { if (select.value) { configSet(spec.key, [...configGet(spec.key), { id: select.value, target: configDefaultCropTarget }]); paint(); } }); button.disabled = true;
     select.disabled = !available.length; select.onchange = () => { button.disabled = !select.value; };
-    const fillAll = configButton('全部作物设为50件', () => {
-      configSet(spec.key, options.map(item => ({ id: item.value, target: 50 })));
+    const fillAll = configButton(`全部作物设为${configDefaultCropTarget}件`, () => {
+      const cropIds = new Set(options.map(item => item.value));
+      const orderedIds = values.filter(row => cropIds.has(row.id)).map(row => row.id);
+      orderedIds.push(...available.map(item => item.value));
+      configSet(spec.key, orderedIds.map(id => ({ id, target: configDefaultCropTarget })));
       paint();
     });
     fillAll.disabled = !options.length;
