@@ -9,26 +9,32 @@ export const WECHAT_STAGES = Object.freeze({
 });
 
 const networkCodes = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'WECHAT_DIAL_FAILED', 'WECHAT_HTTP_FAILED']);
+const transportCodes = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ERR_STREAM_PREMATURE_CLOSE',
+  'HPE_INVALID_HEADER_TOKEN', 'HPE_INVALID_CONSTANT', 'HPE_HEADER_OVERFLOW', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 const numeric = value => typeof value === 'number' && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647 ? value : undefined;
 export function wechatFailure(error, stage) {
   stage = Object.hasOwn(WECHAT_STAGES, stage) ? stage : 'code';
   const text = typeof error?.message === 'string' ? error.message : '';
+  const fromMessage = /^微信授权请求失败（HTTP (\d{3})）$/.exec(text);
+  const httpStatus = numeric(error?.httpStatus) ?? (fromMessage ? Number(fromMessage[1]) : undefined);
+  const candidates = [error?.cause?.code, error?.code, ...(error?.cause instanceof AggregateError ? error.cause.errors.map(item => item?.code) : [])];
+  const transportCode = candidates.find(value => transportCodes.has(value));
   let code = 'UNKNOWN', detail = '未能完成本阶段';
   if (error?.name === 'TimeoutError' || /超时/.test(text)) { code = 'TIMEOUT'; detail = '请求超时'; }
   else if (error?.name === 'AbortError') { code = 'CANCELLED'; detail = '请求已结束'; }
   else if (/跳转/.test(text)) { code = 'REDIRECT'; detail = '授权页面跳转未完成'; }
   else if (/完整凭据/.test(text)) { code = 'MISSING_CREDENTIAL'; detail = '未收到完整授权凭据'; }
   else if (/种子|设备标识|授权身份/.test(text)) { code = 'DEVICE'; detail = '设备标识无效'; }
-  else if (/被拒绝|拒绝请求/.test(text) || ['WECHAT_BUFFER_REJECTED', 'WECHAT_GAME_REJECTED'].includes(error?.code)) { code = 'REJECTED'; detail = '服务端拒绝请求'; }
+  else if (/被拒绝|拒绝请求/.test(text) || [401, 403].includes(httpStatus) || ['WECHAT_BUFFER_REJECTED', 'WECHAT_GAME_REJECTED'].includes(error?.code)) { code = 'REJECTED'; detail = '服务端拒绝请求'; }
+  else if (httpStatus >= 400 && httpStatus <= 599) { code = 'HTTP'; detail = '服务端返回 HTTP 错误'; }
   else if (/不匹配|错配|认证|校验失败/.test(text)) { code = 'AUTHENTICATION'; detail = '响应验证未通过'; }
   else if (/格式|字段|无效|缺少|未返回|不支持|截断|protobuf|WPKG/i.test(text)) { code = 'RESPONSE'; detail = '响应格式不符合预期'; }
-  else if (networkCodes.has(error?.code) || networkCodes.has(error?.cause?.code) || /网络请求|连接失败|连接中断/.test(text)) { code = 'NETWORK'; detail = '网络连接失败'; }
-  const fromMessage = /^微信授权请求失败（HTTP (\d{3})）$/.exec(text);
-  const httpStatus = numeric(error?.httpStatus) ?? (fromMessage ? Number(fromMessage[1]) : undefined);
+  else if (transportCode || networkCodes.has(error?.code) || networkCodes.has(error?.cause?.code) || /网络请求|连接失败|连接中断/.test(text)) { code = 'NETWORK'; detail = '网络连接失败'; }
   const statusCode = numeric(error?.statusCode) ?? numeric(error?.responseCode) ?? numeric(error?.code);
-  const diagnostic = { stage, code, ...(httpStatus >= 100 && httpStatus <= 599 ? { httpStatus } : {}), ...(statusCode !== undefined ? { statusCode } : {}) };
-  const numbers = [diagnostic.httpStatus && 'HTTP ' + diagnostic.httpStatus, diagnostic.statusCode !== undefined && '状态码 ' + diagnostic.statusCode].filter(Boolean);
-  return { diagnostic, message: `${WECHAT_STAGES[stage]}失败：${detail}${numbers.length ? '（' + numbers.join('，') + '）' : ''}。诊断码 WX_${stage.replaceAll('-', '_').toUpperCase()}_${code}，请重新扫码或稍后重试。` };
+  const diagnostic = { stage, code, ...(httpStatus >= 100 && httpStatus <= 599 ? { httpStatus } : {}), ...(statusCode !== undefined ? { statusCode } : {}), ...(code === 'NETWORK' && transportCode ? { transportCode } : {}) };
+  const details = [diagnostic.httpStatus && 'HTTP ' + diagnostic.httpStatus, diagnostic.statusCode !== undefined && '状态码 ' + diagnostic.statusCode, diagnostic.transportCode].filter(Boolean);
+  return { diagnostic, message: `${WECHAT_STAGES[stage]}失败：${detail}${details.length ? '（' + details.join('，') + '）' : ''}。诊断码 WX_${stage.replaceAll('-', '_').toUpperCase()}_${code}，请重新扫码或稍后重试。` };
 }
 
 export function notifyWechatStage(observer, stage) {

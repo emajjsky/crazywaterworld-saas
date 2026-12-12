@@ -107,24 +107,29 @@ export function createWechatHttp({ fetcher = requestHttpsResponse, now = Date.no
         pending.then(response => { if (combined.aborted) response.body?.cancel?.().catch(() => {}); }, () => {});
         const response = await withAbort(pending, combined);
         if (response.redirected || response.url && officialUrl(response.url).href !== url.href) throw Error('微信授权服务发生未允许的跳转');
-        if ([301, 302, 303, 307, 308].includes(response.status)) {
-          void response.body?.cancel?.().catch(() => {});
+        const redirect = [301, 302, 303, 307, 308].includes(response.status);
+        if (completeOnCookies && (response.ok || redirect)) {
           for (const cookie of remember(url, response.headers)) freshCookies.add(cookie);
-          if (completeOnCookies) {
-            const visible = matchingCookies(callback);
-            const complete = completeOnCookies.every(name => {
-              const cookie = visible.find(item => item.name === name);
-              return cookie?.value && freshCookies.has(cookie);
-            });
-            // The OAuth callback can finish by setting the credentials and
-            // redirecting to a product page. Do not visit that page or forward
-            // its query/Cookies. Old jar values cannot make a failed callback
-            // look successful: every required cookie must be set this request.
-            if (complete) {
-              throwIfAborted(combined);
-              return { bytes: Buffer.alloc(0), headers: response.headers, status: response.status };
-            }
+          const visible = matchingCookies(callback);
+          const complete = completeOnCookies.every(name => {
+            const cookie = visible.find(item => item.name === name);
+            return cookie?.value && freshCookies.has(cookie);
+          });
+          // The callback completes in the response headers when both cookies
+          // are fresh. Its HTML or redirect destination is unused.
+          if (complete) {
+            void response.body?.cancel?.().catch(() => {});
+            throwIfAborted(combined);
+            return { bytes: Buffer.alloc(0), headers: response.headers, status: response.status };
           }
+          if (response.ok) {
+            void response.body?.cancel?.().catch(() => {});
+            throw Error('微信授权未返回完整凭据，请重新扫码');
+          }
+        }
+        if (redirect) {
+          void response.body?.cancel?.().catch(() => {});
+          if (!completeOnCookies) remember(url, response.headers);
           if (method !== 'GET' || hop >= redirects) throw Error('微信授权服务发生未允许的跳转');
           const location = response.headers.get('location');
           if (!location) throw Error('微信授权跳转地址无效');
@@ -162,7 +167,7 @@ export function createWechatHttp({ fetcher = requestHttpsResponse, now = Date.no
       if (deadline.aborted) throw new DOMException('微信授权请求超时', 'TimeoutError');
       // Error strings from network implementations can contain credential URLs.
       if (/^微信授权/.test(error?.message || '')) throw error;
-      throw Error('微信授权网络请求失败，请重试');
+      throw Object.assign(Error('微信授权网络请求失败，请重试'), { code: 'WECHAT_HTTP_FAILED', cause: error });
     }
   }
   return { request, cookies, close() { jar.clear(); } };

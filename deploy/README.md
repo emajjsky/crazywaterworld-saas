@@ -27,8 +27,6 @@
   protocol/game.js              # 当前协议实现
   protocol/_src_chunks_.wxapkg  # 可选的微信原始协议包（CW_PROTO_BUNDLE）
   work/cdn/resources/           # 配置表/地图，CDN 自动更新，全局共享
-  work/douyin-game/             # 抖音小游戏静态资源，扫码登录共享
-  work/playwright-browsers/     # 抖音扫码用 Chromium，按需下载并共享
   backups/                      # 每晚数据备份，保留 14 天
 ```
 
@@ -50,8 +48,6 @@
    ```powershell
    scp -i $key -o IdentitiesOnly=yes _src_chunks_.wxapkg root@111.228.2.22:/opt/crazywaterworld/protocol/
    ```
-
-   抖音扫码还需要上传一份已下载的抖音小游戏资源目录。请将包含 `src/settings*.json` 和 `subpackages/` 的版本目录放入 `/opt/crazywaterworld/work/douyin-game/`，例如执行 `scp -i $key -o IdentitiesOnly=yes -r <本机版本目录> root@111.228.2.22:/opt/crazywaterworld/work/douyin-game/`。登录服务会扫描该目录中的版本子目录，也可以在 systemd 中把 `CW_DOUYIN_GAME_DIR` 指向单个版本目录。初始化脚本会创建共享 Chromium 缓存目录并安装浏览器系统依赖。
 
 3. VPS 上执行初始化：
 
@@ -128,7 +124,6 @@ ssh -i $key -o IdentitiesOnly=yes root@111.228.2.22 'nginx -t && systemctl reloa
 
 - 管理员可手动创建用户，也可以在「注册邀请码」中输入自定义码（例如 `haomao666`），并设置可用次数、截止日期和赠送天数。自定义码不区分大小写，明文保存在管理员列表中，管理员可以随时查看和复制。升级前只保存摘要的旧邀请码无法恢复明文，管理员可为其换发新码。使用者通过登录页的「使用邀请码注册」自助开户，注册成功后才消耗一次使用次数。
 - 邀请码赠送天数和管理员追加天数都会进入用户的可分配余额。使用者登录后可用手机号密码或短信验证码绑定最多 10 个游戏角色，再自行给每个角色分配天数。角色额度按北京自然日独立倒计时，分配一经确认就锁定，不能修改或再次分配；每个角色不再共用同一个到期日。
-- 云端支持益世界 APP、微信扫码、支付宝扫码和抖音扫码登录。抖音扫码运行于服务端的无头 Chromium，需要管理员上传抖音小游戏版本资源到 `work/douyin-game/`，首次扫码时会将 Chromium 下载到共享缓存目录。电脑微信/抖音采集仍依赖运行控制台的本机桌面客户端，云端 worker 不开放这两种采集方式。
 - 使用多角色时，云端「导入配置」会将文件中的第一份挂机配置应用到当前选中的游戏角色。
 - 配额到期：对应角色的游戏操作会被服务端拦截，自动托管会暂停；同一用户的其他有效角色仍可使用，平台登录和账号管理入口仍然保留。
 - 删除用户是级联操作：停 worker → 删数据目录 → 删配额记录/会话/日志，不可恢复。
@@ -173,9 +168,7 @@ ssh -i $key -o IdentitiesOnly=yes root@111.228.2.22 'nginx -t && systemctl reloa
 |---|---|
 | 用户端 502/503 | 管理端总览看 worker 状态；`journalctl -u crazywaterworld-gateway -f`；多为协议包缺失/过期 |
 | worker 启动失败 | 看管理端 worker 的 stderrTail；确认 `CW_PROTO_BUNDLE` 文件存在且完整 |
-| 登录报错渠道停用 | 云端保留 APP、微信扫码、支付宝扫码和抖音扫码；电脑客户端采集需要对应本机桌面环境 |
-| 抖音扫码提示找不到游戏资源 | 上传包含 `src/settings*.json` 和 `subpackages/` 的抖音小游戏版本目录，并检查 systemd 中的 `CW_DOUYIN_GAME_DIR` 与 `cw` 用户读取权限 |
-| 抖音扫码提示浏览器不可用 | 检查 Chromium 系统依赖是否已安装、服务器能否访问抖音官网和 Playwright 浏览器下载源，并检查 `PLAYWRIGHT_BROWSERS_PATH` 可写 |
+| 登录报错渠道停用 | 云端提供益世界 APP 和微信扫码；电脑客户端采集需要对应本机桌面环境 |
 | 配额没到期却被停 | 检查用户是否被停用；服务器时钟是否准确（`timedatectl`，北京时间制） |
 | 磁盘增长 | 日志 7 天自动清理；备份保留 14 天；`du -sh data/users/*` 查异常用户 |
 

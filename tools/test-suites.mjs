@@ -73,13 +73,6 @@ const lineups = [
   'tools/selftest-lineup-lifecycle-http.mjs',
 ];
 
-const alipay = [
-  'tools/selftest-alipay-browser.mjs',
-  'tools/selftest-alipay-login.mjs',
-  'tools/selftest-alipay-login-http.mjs',
-  'tools/selftest-alipay-login-ui.mjs',
-];
-
 const logs = [
   'tools/selftest-log-filters.mjs',
 ];
@@ -126,7 +119,6 @@ const core = [
   'tools/selftest-phone-login.mjs',
   'tools/selftest-phone-login-http.mjs',
   'tools/selftest-phone-login-ui.mjs',
-  ...alipay,
   'tools/selftest-account-status-ui.mjs',
   'tools/selftest-account-picker-ui.mjs',
   'tools/selftest-account-cards-ui.mjs',
@@ -346,7 +338,6 @@ export const suites = {
   'hero-growth': heroGrowth,
   'core-subset': coreSubset,
   lineups,
-  alipay,
   logs,
   core,
   progression,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createWechatQrSession } from '../src/wechat/qr-session.mjs';
 import { createWechatHttp } from '../src/wechat/http.mjs';
+import { wechatFailure } from '../src/wechat/diagnostics.mjs';
 import { fetchWechatLoginBuffer, validateLoginBuffer, WECHAT_BUFFER_URL } from '../src/wechat/login-buffer.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42Y42Y=', 'base64');
@@ -182,6 +183,45 @@ await test('带引号的Cookie去掉外层引号，签名字段保留原百分�
   } });
   await transport.request('https://yybadaccess.3g.qq.com/');
   assert.deepEqual(transport.cookies('https://yybadaccess.3g.qq.com/'), []); transport.close();
+});
+
+await test('成功回调以本次响应的Cookie为准，页面正文中断不影响取票据', async () => {
+  for (const complete of [true, false]) {
+    const f = fixture({ callback: () => {
+      const headers = new Headers({ 'set-cookie': 'openid=fixture-id; Path=/; Secure' });
+      if (complete) headers.append('set-cookie', 'accesstoken=fixture-token; Path=/; Secure');
+      const page = new ReadableStream({
+        start(controller) { controller.error(Object.assign(Error('upstream response interrupted'), { code: 'ECONNRESET' })); },
+      });
+      return new Response(page, { headers });
+    } });
+    const session = await createWechatQrSession({ fetcher: f.fetcher });
+    try {
+      await session.poll();
+      if (complete) assert.equal(await session.getLoginBuffer(), buffer);
+      else await assert.rejects(session.getLoginBuffer(), /未返回完整凭据/);
+      assert.equal(f.calls.filter(call => call.url.href === WECHAT_BUFFER_URL).length, Number(complete));
+    } finally { session.close(); }
+  }
+});
+
+await test('微信回调区分上游拒绝和连接错误，公开诊断只包含固定代码', async () => {
+  for (const [callback, diagnostic] of [
+    [() => new Response('private response', { status: 403 }), { stage: 'callback', code: 'REJECTED', httpStatus: 403 }],
+    [() => { throw Object.assign(Error('private URL or cookies'), { code: 'ECONNRESET' }); },
+      { stage: 'callback', code: 'NETWORK', transportCode: 'ECONNRESET' }],
+  ]) {
+    const session = await createWechatQrSession({ fetcher: fixture({ callback }).fetcher });
+    try {
+      await session.poll();
+      await assert.rejects(session.getLoginBuffer(), error => {
+        const failure = wechatFailure(error, 'callback');
+        assert.deepEqual(failure.diagnostic, diagnostic);
+        assert.doesNotMatch(JSON.stringify(failure), /private/);
+        return true;
+      });
+    } finally { session.close(); }
+  }
 });
 
 await test('旧Cookie、缺失凭据或HTTP失败不能完成回调，其他请求仍禁止跨站跳转', async () => {

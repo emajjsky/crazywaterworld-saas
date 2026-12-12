@@ -4,11 +4,7 @@
 
 ## 当前状态与结论
 
-**抖音扫码登录已经接入账号添加界面，支持独立二维码会话、手机确认、二次验证状态、读取角色、选择和保存。电脑抖音采集仍保留给本机 Windows 控制台。**
-
-本机 Windows 会从当前用户的抖音小游戏缓存自动发现资源；云端 Ubuntu 没有该缓存，管理员需要将包含 `src/settings*.json`、`subpackages/main/game.js` 和 `subpackages/minisdk/ttMiniSuperSDK.js` 的游戏版本目录上传到服务器，并通过 `CW_DOUYIN_GAME_DIR` 指定版本目录或其父目录。服务器首次扫码会按需下载与 `playwright-core` 版本相符的 Chromium，并将其保存在 `PLAYWRIGHT_BROWSERS_PATH` 指定的共享目录。
-
-抖音官网可能展示需要人工操作的页面验证。无头浏览器无法完成某些交互验证，遇到这种状态时可使用电脑抖音采集渠道。云端部署与故障排查见[部署手册](../deploy/README.md)和[电脑抖音采集](console-guide.md#电脑抖音采集)。
+当前账号添加页已下线抖音扫码。Windows 本机控制台仍可使用电脑抖音采集。 [电脑抖音采集](console-guide.md#电脑抖音采集)
 
 ## 历史验证：认证链
 

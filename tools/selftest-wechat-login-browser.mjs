@@ -42,6 +42,8 @@ try {
     });
     await page.locator('#tabs [data-tab="account"]').click();
     await page.locator('#account-add').click();
+    assert.equal(await page.locator('[data-login-channel="alipay"], [data-login-channel="douyin-qr"]').count(), 0);
+    assert(await page.locator('[data-login-channel="phone"]').isVisible());
     assert(await page.locator('[data-login-channel="wechat"]').isVisible());
     assert(await page.locator('[data-login-channel="douyin"]').isVisible());
     const before = starts;

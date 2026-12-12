@@ -423,27 +423,23 @@ try {
     assert.equal(proxied.accounts[0].platformQuota.valid, true);
   });
 
-  await test('HTTP：云端保留扫码登录渠道，停用本机采集渠道', async () => {
+  await test('HTTP：云端保留微信扫码与 APP 登录，停用其他扫码和本机采集', async () => {
     const capture = await fetch(`${userBase}/api/capture/start`, { method: 'POST',
       headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{}' });
     assert.equal(capture.status, 403);
     assert.equal((await capture.json()).error, 'channel_disabled');
-    const douyinStart = await fetch(`${userBase}/api/accounts/douyin-login/start`, { method: 'POST',
-      headers: { 'content-type': 'application/json', ...userJar.header() }, body: JSON.stringify({ confirm: true }) });
-    assert.equal(douyinStart.status, 200, '抖音扫码路由应转发给用户 worker');
-    assert.ok(['starting', 'waiting', 'error'].includes((await douyinStart.json()).phase));
     const html = await fetch(`${userBase}/`, { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() } });
     const page = await html.text();
-    assert.ok(page.includes('data-login-channel="alipay"'));
     assert.ok(page.includes('data-login-channel="wechat-qr"'));
-    assert.ok(page.includes('data-login-channel="douyin-qr"'));
-    assert.ok(!page.includes('gw-channel-hide') || !page.includes('data-login-channel="alipay"]'));
-    const alipay = await fetch(`${userBase}/api/accounts/alipay-login/status`, { headers: userJar.header() });
-    assert.notEqual(alipay.status, 403, '支付宝扫码接口应转发给 worker');
+    assert.ok(page.includes('data-login-channel="phone"'));
+    assert.doesNotMatch(page, /data-login-channel="(alipay|douyin-qr)"/);
+    assert.match(page, /gw-channel-hide/);
+    for (const channel of ['alipay', 'douyin']) {
+      const status = await fetch(`${userBase}/api/accounts/${channel}-login/status`, { headers: userJar.header() });
+      assert.equal(status.status, 404);
+    }
     const wechat = await fetch(`${userBase}/api/accounts/wechat-login/status`, { headers: userJar.header() });
-    assert.notEqual(wechat.status, 403, '微信扫码接口应转发给 worker');
-    const douyin = await fetch(`${userBase}/api/accounts/douyin-login/status`, { headers: userJar.header() });
-    assert.notEqual(douyin.status, 403, '抖音扫码状态应转发给 worker');
+    assert.equal(wechat.status, 200);
     const state = await fetch(`${userBase}/api/capture`, { headers: userJar.header() });
     assert.equal(state.status, 200);
     const body = await state.json();

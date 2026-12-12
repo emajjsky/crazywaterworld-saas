@@ -11,25 +11,6 @@ const { createConsole } = await import('../src/server.mjs');
 const events = [];
 let pending = true, recoveries = 0, fail = false, running = false, platform = null;
 const starts = [], stops = [];
-let douyinState = { id: null, phase: 'cancelled', qrImage: null, expiresAt: null, error: null };
-const douyinLoginController = {
-  async start() {
-    douyinState = { id: 'fixture-douyin-login', phase: 'waiting', qrImage: 'data:image/png;base64,aGVsbG8=',
-      expiresAt: Date.now() + 60_000, error: null };
-    return douyinState;
-  },
-  status(id) {
-    if (id && id !== douyinState.id) throw new Error('抖音扫码会话不存在');
-    return douyinState;
-  },
-  async cancel(id) {
-    if (id !== douyinState.id) throw new Error('抖音扫码会话不存在');
-    douyinState = { ...douyinState, phase: 'cancelled', qrImage: null };
-    return douyinState;
-  },
-  takeCredential() { throw new Error('测试未提供抖音登录凭证'); },
-  async close() {},
-};
 const inspect = () => ({ pending, recoverable: pending, message: pending ? '检测到上次采集残留' : '' });
 const captureController = {
   captureState: () => ({ running, phase: running ? 'waiting' : 'idle', platform, recovery: inspect() }),
@@ -49,7 +30,7 @@ const captureController = {
     pending = false;
   },
 };
-const app = createConsole({ port: 0, protocol: {}, captureController, douyinLoginController, onLog: entry => events.push(entry) });
+const app = createConsole({ port: 0, protocol: {}, captureController, onLog: entry => events.push(entry) });
 try {
   const root = await app.listen();
   assert(events.some(entry => entry.level === 'warn' && /上次采集残留/.test(entry.message)));
@@ -72,25 +53,18 @@ try {
   assert.equal(recoveries, 1);
   assert(events.some(entry => /残留已核对并恢复/.test(entry.message)));
 
-  const douyinStart = await fetch(root + '/api/accounts/douyin-login/start', {
-    method: 'POST', body: JSON.stringify({ confirm: true }),
-  });
-  assert.equal(douyinStart.status, 200);
-  const qrState = await douyinStart.json();
-  assert.equal(qrState.phase, 'waiting');
-  assert.equal(qrState.qrImage, 'data:image/png;base64,aGVsbG8=');
-  const qrStatus = await fetch(root + '/api/accounts/douyin-login/status?id=' + encodeURIComponent(qrState.id));
-  assert.equal(qrStatus.status, 200);
-  assert.equal((await qrStatus.json()).id, qrState.id);
-  const qrCancel = await fetch(root + '/api/accounts/douyin-login/cancel', {
-    method: 'POST', body: JSON.stringify({ id: qrState.id }),
-  });
-  assert.equal(qrCancel.status, 200);
-  assert.equal(douyinState.phase, 'cancelled');
-  assert.equal(starts.length, 0, '抖音扫码不能触发桌面采集');
-  assert.equal(stops.length, 0, '抖音扫码不能停止桌面采集');
-  assert.equal(recoveries, 1, '抖音扫码不能触发采集恢复');
-  assert.equal(fs.existsSync(path.join(directory, 'accounts.json')), false, '取消扫码不能保存账号');
+  for (const channel of ['alipay', 'douyin']) {
+    for (const [action, method] of [['status', 'GET'], ['start', 'POST'], ['cancel', 'POST'], ['roles', 'POST'], ['save', 'POST']]) {
+      const response = await fetch(root + '/api/accounts/' + channel + '-login/' + action, {
+        method, ...(method === 'POST' ? { body: JSON.stringify({ confirm: true }) } : {}),
+      });
+      assert.equal(response.status, 404, channel + '/' + action);
+    }
+  }
+  assert.deepEqual(starts, []);
+  assert.deepEqual(stops, []);
+  assert.equal(recoveries, 1);
+  assert.equal(fs.existsSync(path.join(directory, 'accounts.json')), false);
 
   const postCapture = (suffix, body) => fetch(root + '/api/capture/' + suffix, {
     method: 'POST', body: JSON.stringify(body),
@@ -116,7 +90,7 @@ try {
   assert.equal(stopped.status, 200);
   assert.equal((await stopped.json()).running, false);
   assert.equal(stops.length, 1);
-  console.log('抓包恢复 HTTP 自检通过，覆盖恢复流程、抖音扫码会话与电脑抖音采集分发（无真实系统操作）');
+  console.log('抓包恢复 HTTP 自检通过，覆盖恢复流程、扫码下线与电脑抖音采集分发（无真实系统操作）');
 } finally {
   await app.close();
   assert.equal(path.dirname(directory), fs.realpathSync(os.tmpdir()));

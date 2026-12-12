@@ -1029,8 +1029,6 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 #guild-tech-feedback:empty { display:none }
 .guild-tech-dialog-actions { display:flex; justify-content:flex-end; gap:8px }
 
-.alipay-flow { display:grid; gap:8px; margin-block:12px }
-.alipay-qr { width:256px; height:256px; max-width:100%; object-fit:contain; padding:16px; background:#fff; image-rendering:pixelated }
 
 /* ---- 手机 ---- */
 @media (max-width:768px) {

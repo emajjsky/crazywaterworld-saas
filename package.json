@@ -60,7 +60,6 @@
     "typecheck": "npm run typecheck:ledger && npm run typecheck:ui",
     "pretest:offline": "npm run build:ui && npm run typecheck",
     "test:offline": "node tools/selftest-offline.mjs",
-    "test:alipay": "node tools/run-tests.mjs alipay",
     "test:hero-growth": "node tools/run-tests.mjs hero-growth",
     "test:lineups": "node tools/run-tests.mjs lineups",
     "test:lineups:browser": "npm run test:browser -- lineups",

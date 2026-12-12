@@ -103,7 +103,7 @@ export function createGatewayProxy({ manager }) {
     }
     for (const pattern of BLOCKED_PATTERNS) {
       if (pattern.test(pathname)) {
-        return { status: 403, body: { error: 'channel_disabled', message: '该登录渠道需要本机桌面客户端，云端暂不支持，请选择 APP、微信扫码、抖音扫码或支付宝登录' } };
+        return { status: 403, body: { error: 'channel_disabled', message: '该登录渠道需要本机桌面客户端，云端暂不支持，请选择 益世界 APP 或微信扫码登录' } };
       }
     }
     return null;

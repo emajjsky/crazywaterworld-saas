@@ -38,7 +38,7 @@ function fixture() {
     }
     return nodes.get(id);
   };
-  const buttons = ['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr', 'douyin-qr'].map(channel => {
+  const buttons = ['wechat-qr', 'phone', 'wechat', 'douyin'].map(channel => {
     const button = env.node('choose-' + channel);
     button.dataset.loginChannel = channel;
     return button;
@@ -59,15 +59,13 @@ function fixture() {
   };
   new Function('env', `
     const $ = env.node, document = env.document;
-    const resetAlipayLogin = () => env.clean('alipay');
     const resetPhoneLogin = () => env.clean('phone');
     const resetWechatLogin = () => env.clean('wechat-qr');
-    const resetDouyinLogin = () => env.clean('douyin-qr');
     const resetAccountAddCapture = () => env.clean('capture');
     const refreshPhoneDevice = async () => { env.deviceReads++; };
     const beginCapture = async channel => { env.captureReads++; env.reviewChannel = channel; };
-    // 真实页面的支付宝首次渲染早于wizard初始化。
-    accountAddChanged('alipay', 'idle');
+    // 真实页面会先渲染微信扫码，再初始化添加账号弹窗。
+    accountAddChanged('wechat-qr', 'idle');
     ${script}
     env.changed = accountAddChanged;
     env.channel = accountAddChannel;
@@ -94,15 +92,13 @@ await test('打开弹窗只显示渠道选择，首次渲染钩子不触发请�
 });
 
 await test('选中各渠道只显示对应入口，采集按钮按渠道呈现', async () => {
-  for (const channel of ['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr', 'douyin-qr']) {
+  for (const channel of ['wechat-qr', 'phone', 'wechat', 'douyin']) {
     const env = fixture();
     env.open();
     env.choose(channel);
     assert.equal(env.channel(), channel);
     assert.equal(env.node('account-add-channels').hidden, true);
-    assert.equal(env.node('account-add-alipay').hidden, channel !== 'alipay');
     assert.equal(env.node('account-add-wechat').hidden, channel !== 'wechat-qr');
-    assert.equal(env.node('account-add-douyin').hidden, channel !== 'douyin-qr');
     assert.equal(env.node('account-add-phone').hidden, channel !== 'phone');
     assert.equal(env.node('account-add-capture').hidden, !['wechat', 'douyin'].includes(channel));
     assert.equal(env.node('cap-start').hidden, channel !== 'wechat');
@@ -111,7 +107,7 @@ await test('选中各渠道只显示对应入口，采集按钮按渠道呈现',
     assert.equal(env.deviceReads, channel === 'phone' ? 1 : 0);
     assert.equal(env.captureReads, ['wechat', 'douyin'].includes(channel) ? 1 : 0);
     assert.equal(env.reviewChannel, ['wechat', 'douyin'].includes(channel) ? channel : undefined);
-    env.choose(channel === 'phone' ? 'alipay' : 'phone');
+    env.choose(channel === 'phone' ? 'wechat-qr' : 'phone');
     assert.equal(env.channel(), channel, '完成当前渠道清理后才可重新选择');
   }
 });
@@ -145,7 +141,7 @@ await test('微信和抖音采集后显示验证清理步骤，清理成功后�
 });
 
 await test('角色选择和成功状态显示明确步骤，完成后由用户关闭', async () => {
-  for (const [channel, phase] of [['alipay', 'captured'], ['phone', 'selecting']]) {
+  for (const [channel, phase] of [['wechat-qr', 'captured'], ['phone', 'selecting']]) {
     const env = fixture();
     env.open();
     env.choose(channel);
@@ -184,21 +180,21 @@ await test('请求在途阻止关闭和返回，结束后恢复操作并提示�
 await test('关闭等待清理完成，重复关闭不会重复停止会话', async () => {
   const env = fixture();
   env.open();
-  env.choose('alipay');
+  env.choose('wechat-qr');
   const gate = deferred();
   env.onClean = () => gate.promise;
   const closing = env.click('close');
   assert.equal(env.node('account-add-dialog').open, true);
   assert.equal(env.node('account-add-close').disabled, true);
   assert.match(env.node('account-add-feedback').textContent, /清理临时会话/);
-  env.changed('alipay', 'cancelled', { busy: false });
+  env.changed('wechat-qr', 'cancelled', { busy: false });
   assert.equal(env.node('account-add-close').disabled, true, '渠道回调不会提前解锁收尾');
   assert.equal(await env.click('close'), false);
-  assert.deepEqual(env.cleanup, ['alipay']);
+  assert.deepEqual(env.cleanup, ['wechat-qr']);
   gate.resolve(true);
   assert.equal(await closing, true);
   assert.equal(env.node('account-add-dialog').open, false);
-  env.changed('alipay', 'captured');
+  env.changed('wechat-qr', 'captured');
   assert.equal(env.channel(), null);
   assert.equal(env.node('account-add-dialog').open, false);
 });
@@ -238,56 +234,39 @@ await test('清理函数返回忙碌时不关闭弹窗且保留说明', async ()
 await test('Escape沿用清理路径，继续添加也先清理上一渠道', async () => {
   const env = fixture();
   env.open();
-  env.choose('alipay');
+  env.choose('wechat-qr');
   let prevented = false;
   env.node('account-add-dialog').oncancel({ preventDefault() { prevented = true; } });
   await settle();
   assert.equal(prevented, true);
-  assert.deepEqual(env.cleanup, ['alipay']);
+  assert.deepEqual(env.cleanup, ['wechat-qr']);
   assert.equal(env.node('account-add-dialog').open, false);
   env.open();
   env.choose('phone');
   env.changed('phone', 'saved');
   assert.equal(await env.click('back'), true);
   assert.equal(env.channel(), null);
-  assert.deepEqual(env.cleanup, ['alipay', 'phone']);
+  assert.deepEqual(env.cleanup, ['wechat-qr', 'phone']);
   env.choose('douyin');
   assert.equal(env.channel(), 'douyin');
 });
 
-await test('云端抖音扫码和电脑抖音采集入口独立显示', async () => {
+await test('扫码下线后保留微信扫码、APP 与电脑客户端采集入口', async () => {
   const template = fs.readFileSync(new URL('../src/ui/pages.tsx', import.meta.url), 'utf8');
+  assert.deepEqual([...template.matchAll(/data-login-channel="([^"]+)"/g)].map(match => match[1]),
+    ['wechat-qr', 'phone', 'wechat', 'douyin']);
+  assert.doesNotMatch(template, /id="account-add-(alipay|douyin)"/);
   const page = fs.readFileSync(new URL('../src/page.mjs', import.meta.url), 'utf8');
-  assert.match(template, /data-login-channel="douyin"[\s\S]*电脑抖音采集/);
-  assert.match(template, /data-login-channel="douyin-qr"[\s\S]*抖音扫码/);
-  assert.match(template, /id="account-add-douyin"/);
-  assert.match(page, /douyinLoginScript[\s\S]*douyin-login-ui\.js/);
-  assert.match(page, /\/api\/accounts\/douyin-login/);
-  const scan = fixture(); scan.open(); scan.choose('douyin-qr');
-  assert.equal(scan.focus, 'douyin-start');
-  assert.equal(scan.node('account-add-douyin').hidden, false);
-  assert.equal(scan.node('account-add-capture').hidden, true);
-  assert.equal(scan.captureReads, 0);
-  await scan.click('back');
-  assert.deepEqual(scan.cleanup, ['douyin-qr']);
+  const label = new Function(page.slice(page.indexOf('function accountChannel(source)'), page.indexOf('async function useAccountCard')) + '\nreturn accountChannel;')();
+  assert.equal(label('alipay'), '支付宝');
+  assert.equal(label('douyin'), '抖音小游戏');
+  assert.equal(label('douyin-mitm'), '抖音小游戏');
 
   const env = fixture(); env.open(); env.choose('douyin');
   assert.equal(env.focus, 'cap-douyin');
   assert.equal(env.captureReads, 1);
   assert.equal(env.node('account-add-title').textContent, '电脑抖音采集');
-  assert.equal(env.node('account-add-step').textContent, '采集游戏登录信息');
   await env.click('close'); assert.deepEqual(env.cleanup, ['capture']);
-});
-
-await test('账号来源仍识别抖音，扫码渠道可正常选择', async () => {
-  const page = fs.readFileSync(new URL('../src/page.mjs', import.meta.url), 'utf8');
-  const label = new Function(page.slice(page.indexOf('function accountChannel(source)'), page.indexOf('async function useAccountCard')) + '\nreturn accountChannel;')();
-  assert.equal(label('douyin'), '抖音小游戏');
-  assert.equal(label('douyin-mitm'), '抖音小游戏');
-  const env = fixture(); env.open(); env.choose('douyin-qr');
-  assert.equal(env.channel(), 'douyin-qr');
-  assert.equal(env.node('account-add-douyin').hidden, false);
-  assert.equal(env.captureReads, 0);
 });
 
 console.log(`添加账号弹窗自检通过 ${passed} 项`);

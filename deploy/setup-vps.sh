@@ -15,7 +15,7 @@ apt-get install -y git rsync tar
 echo "==> 创建运行用户与目录"
 id -u "$RUN_USER" >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$RUN_USER"
 mkdir -p "$APP_DIR" "$APP_DIR/protocol" "$APP_DIR/data" "$APP_DIR/backups" \
-  "$APP_DIR/work/douyin-game" "$APP_DIR/work/playwright-browsers"
+  "$APP_DIR/work"
 
 echo "==> 同步代码（先在本机执行 rsync，见 deploy/README.md）"
 if [[ ! -f "$APP_DIR/package.json" ]]; then
@@ -28,7 +28,6 @@ cd "$APP_DIR"
 npm config set registry https://registry.npmmirror.com
 npm ci --no-audit --no-fund
 cd gateway && npm ci --no-audit --no-fund && cd ..
-node node_modules/playwright-core/cli.js install-deps chromium
 
 echo "==> 目录权限"
 chown -R "$RUN_USER:$RUN_USER" "$APP_DIR"
@@ -52,7 +51,7 @@ fi
 
 echo "==> 完成。后续步骤："
 echo "  1. 上传协议包到 $APP_DIR/protocol/_src_chunks_.wxapkg"
-echo "  2. 编辑 /etc/systemd/system/crazywaterworld-gateway.service 核对版本和抖音资源目录"
+echo "  2. 编辑 /etc/systemd/system/crazywaterworld-gateway.service 核对资源版本"
 echo "  3. sudo -u $RUN_USER node gateway/init-admin.mjs <管理员名> <密码>"
 echo "  4. systemctl start crazywaterworld-gateway"
 echo "  5. 配置每晚备份 crontab（见 deploy/backup.sh）"
