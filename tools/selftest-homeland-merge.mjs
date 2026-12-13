@@ -127,6 +127,54 @@ try {
     assert(f.state.writes.some(row => row.name === 'DualCombineSubmitOrderRequest'));
     assert.equal(f.state.orders.length, 1);
   });
+  await test('工坊按实际掉落及后续合成链生产，配置品类与掉落不符也能备料', async () => {
+    const config = structuredClone({ tables: h.config.tables });
+    const { DualCombinePieceCfg, DualCombineProduceCfg, DualCombineProduceLibCfg } = config.tables;
+    DualCombineProduceCfg.data[0].group = '水';
+    DualCombinePieceCfg.data.find(row => row.pieceId === '鱼3').type = '生产器';
+    DualCombinePieceCfg.data.push({ pieceId: '水1', name: '水', pieceGroup: '水', type: '普通', level: 1, nextId: '' });
+    DualCombineProduceCfg.data.push({ produceid: '鱼3', group: '水', libId: '测试水', cost: 1 });
+    DualCombineProduceLibCfg.data.push({ libId: '测试水', pieceId: '水1', weight: 100 });
+
+    for (const [target, detail] of [['鱼4', /生产工坊材料/], ['水1', /生产所缺生产器的合成材料/]]) {
+      const f = setup(['钩1', null, null], [order(target)]);
+      f.settings.homeland.produceMaterials = true;
+      const view = await readHomeland(f.client, config, f.options);
+      assert.equal(view.production.reason, '');
+      assert.match(view.actions.find(row => row.kind === 'produceMaterials').detail, detail);
+    }
+  });
+  await test('订单缺少对应生产器时，用富余空格备料合成，并遵守开关与体力保留值', async () => {
+    const config = structuredClone({ tables: h.config.tables });
+    config.tables.DualCombineProduceCfg.data[0].group = '鱼';
+    config.tables.DualCombinePieceCfg.data.push({ pieceId: '布1', name: '布', pieceGroup: '布', type: '普通', level: 1, nextId: '' });
+    const make = () => {
+      const f = setup(['钩1', ...Array(11).fill(null)], [order('布1')]);
+      f.state.stamina = 300;
+      Object.assign(f.settings.homeland, { autoMerge: true, produceMaterials: true, keepStamina: 298 });
+      return f;
+    };
+    const viewOf = f => readHomeland(f.client, config, f.options);
+    const f = make();
+    assert.match((await viewOf(f)).production.reason, /先备料/);
+    await runHomeland(f.client, config, f.options);
+    assert.deepEqual(f.state.writes.map(row => row.name), ['DualCombineProduceRequest', 'DualCombineProduceRequest', 'DualCombineMoveRequest']);
+    assert.equal(f.state.stamina, 298);
+    assert.equal(f.state.orders.length, 1);
+    const stocked = make();
+    stocked.settings.homeland.keepStamina = 10;
+    await runHomeland(stocked.client, config, stocked.options);
+    assert.equal(stocked.state.writes.filter(row => row.name === 'DualCombineProduceRequest').length, 4);
+    assert(stocked.state.warehouse.some(row => row.pieceCfgId === '鱼4'));
+    for (const stop of ['produceMaterials', 'autoMerge', 'submitOrders', 'workshopEnabled', 'space', 'stock']) {
+      const g = make();
+      if (stop === 'space') g.state.cells.length = 3;
+      else if (stop === 'stock') g.state.warehouse = [{ pieceCfgId: '鱼4', uid: 100 }];
+      else g.settings.homeland[stop] = false;
+      await runHomeland(g.client, config, g.options);
+      assert(!g.state.writes.some(row => row.name === 'DualCombineProduceRequest'), stop);
+    }
+  });
   await test('无订单且缺料生产关闭时，零消耗箱子仍自动开启直至耗尽', async () => {
     for (const item of ['体力箱1', '存钱罐1', '宝箱1']) {
       const f = setup([item, ...Array(12).fill(null)], []);
