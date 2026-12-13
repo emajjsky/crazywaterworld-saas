@@ -28,7 +28,7 @@ add('homeland.enabled','家园总开关','基地',{gates:['loop.world'],configur
 for (const [key,label] of [['workshopEnabled','工坊总开关'],['unlockFloors','开放家园楼层'],['clean','打扫家园'],['tech','家园科技升级'],
  ['upgrade','家园升级'],['buyFurniture','自动购买家园家具'],['autoDecorate','自动铺设地板和墙面']])
  add('homeland.'+key,label,'基地',{gates:homelandGates});
-for (const [key,label] of [['autoMerge','自动合成'],['freeStamina','每日免费工坊体力'],['freeBox','工坊免费宝箱'],['submitOrders','工坊订单交单'],
+for (const [key,label] of [['autoMerge','自动合成'],['autoOrganize','自动整理'],['freeStamina','每日免费工坊体力'],['freeBox','工坊免费宝箱'],['submitOrders','工坊订单交单'],
  ['produceMaterials','缺料时生产工坊材料'],['useStaminaBottles','自动使用满级体力瓶'],['buyWorkshopSupplies','自动购买钻石物品']])
  add('homeland.'+key,label,'基地',{gates:[...homelandGates,'homeland.workshopEnabled']});
 add('gather.enabled','采集总开关','采集',{gates:['loop.world'],help:'在游戏配置 → 采集选择钓鱼、潜水、拾荒、漂浮物和工具养成。关闭总开关会暂停这些项目，保留已选细项。'});

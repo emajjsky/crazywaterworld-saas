@@ -110,7 +110,7 @@ try {
   assert.equal((await h.api('settings')).data.settings.homeland.freeStamina, false);
   assert.equal(posts.length, 3, '保存总开关不执行游戏操作');
   assert.doesNotMatch(await settings.textContent(), /尚未选择执行动作/);
-  for (const key of ['submitOrders']) {
+  for (const key of ['submitOrders', 'autoOrganize']) {
     await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
     const toggle = settings.locator('#config-field-homeland-' + key);
     assert.equal(await toggle.getAttribute('aria-checked'), 'false');

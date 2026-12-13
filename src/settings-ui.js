@@ -400,6 +400,7 @@ const configGroups = [
     configField('homeland.enabled', '家园总开关', 'switch', { help: '同时受基地执行总开关控制。手动查看与操作在杂项 → 家园。' }),
     configField('homeland.workshopEnabled', '工坊总开关', 'switch', { collapsible: false, help: '暂停工坊订单、生产、合成、仓库和商店动作。' }),
     configField('homeland.autoMerge', '自动合成', 'switch', { parent: 'homeland.workshopEnabled', help: '优先合成订单所需物品、解锁半格并升级生产器。没有高阶需求时，主产物合到 5 级，副产物和水合到 3 级。' }),
+    configField('homeland.autoOrganize', '自动整理', 'switch', { parent: 'homeland.workshopEnabled', help: '优先交单和备料，保留有效订单及其生产链所需的棋子，再把其余可合成棋子逐级合到最高级。' }),
     configField('homeland.useStaminaBottles', '自动使用满级体力瓶', 'switch', { parent: 'homeland.workshopEnabled', help: '工坊体力低于 200 时，每次使用一份，再读取最新体力。' }),
     configField('homeland.coinRewardLevel', '自动使用家园币道具的最低等级', 'number', { parent: 'homeland.workshopEnabled', help: '0 表示关闭。默认达到 5 级后自动领取。' }),
     configField('homeland.freeStamina', '领取每日免费工坊体力', 'switch', { parent: 'homeland.workshopEnabled' }),

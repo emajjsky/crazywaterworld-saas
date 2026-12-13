@@ -371,6 +371,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (plain(input) && !Object.hasOwn(input, 'homeland')) input = { ...input, homeland: { ...HOMELAND_DEFAULTS } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'mergeOrders')) input = { ...input, homeland: { ...input.homeland, mergeOrders: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'warehouseBuffer')) input = { ...input, homeland: { ...input.homeland, warehouseBuffer: false } };
+  if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'autoOrganize')) input = { ...input, homeland: { ...input.homeland, autoOrganize: false } };
   // An already-open settings page can still submit the retired fields.
   // Ignore only these known fields; every other setting remains strict.
   input = migrateVersion10Settings(migrateVersion9Settings(migrateVersion8Settings(migrateVersion7Settings(migrateVersion6Settings(migrateVersion5Settings(migrateVersion4Settings(migrateVersion3Settings(migrateVersion2Settings(input)))))))));

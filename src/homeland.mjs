@@ -32,7 +32,7 @@ function automaticAction(action, pref) {
   switch (kind) {
     case 'paidStamina': return pref.buyWorkshopSupplies && expected.bought < pref.dailyPaidStamina;
     case 'paidStaminaBox': return pref.buyWorkshopSupplies && expected.bought < pref.dailyStaminaBoxes;
-    case 'mergeOrders': return pref.autoMerge;
+    case 'mergeOrders': return expected.forOrganize ? pref.autoOrganize : pref.autoMerge;
     case 'takeWarehouse':
     case 'warehouseBuffer': return !action.forMerge || pref.autoMerge;
     case 'takeChest': return pref.freeBox || pref.buyWorkshopSupplies && pref.dailyStaminaBoxes > 0;
@@ -480,13 +480,30 @@ function plan(config, state, options) {
       if (!stock.some(row => row?.pieceGroup === group && row.level >= target.level)) stockTargets.set(piece.id, target);
     }
   }
+  const orderMaterialGroups = new Set();
+  if (pref.autoOrganize) {
+    // Protect entire chains, including inputs for producers that make order materials.
+    const remaining = [...orderStock.demands.keys(), ...unlocks];
+    const seen = new Set(remaining);
+    for (const id of remaining) {
+      const group = pieceConfigs.get(id)?.pieceGroup;
+      if (group) orderMaterialGroups.add(group);
+      for (const quote of paidQuotes) {
+        if (!outputById.get(quote.produceid).length || !canProduceFor(quote, id) || seen.has(quote.produceid)) continue;
+        remaining.push(quote.produceid);
+        seen.add(quote.produceid);
+      }
+    }
+  }
   const cleanup = planHomelandCleanup(state, pieceConfigs, paidQuotes, materialLimits, stockGroups, orderStock,
-    waterMaterial, waterSpaceNeeded);
+    waterMaterial, waterSpaceNeeded, pref, orderMaterialGroups);
   if (cleanup?.kind === 'mergeOrders') {
     const { from, to, nextId } = cleanup;
+    const purpose = cleanup.forOrganize ? '自动整理' : cleanup.unlock ? '解锁半格' : cleanup.forWater ? '水系备料' : '整理棋盘';
     add('mergeOrders', digest([from.uid, to.uid, from.id, nextId]), { fromCellId: from.cellId, toCellId: to.cellId },
-      `${pieceName(config, from.id)} ×2 → ${pieceName(config, nextId)}，${cleanup.unlock ? '解锁半格' : cleanup.forWater ? '水系备料' : '整理棋盘'}`, 0, '',
-      { from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
+      `${pieceName(config, from.id)} ×2 → ${pieceName(config, nextId)}，${purpose}`, 0, '',
+      { from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId,
+        ...(cleanup.forOrganize ? { forOrganize: true } : {}) });
     actions.at(-1).unlock = cleanup.unlock;
     actions.at(-1).waterStep = cleanup.forWater || !!waterSpaceReason && !cleanup.unlock;
   } else if (cleanup) {
@@ -691,7 +708,7 @@ function productionSpace(target, board, byId, protectedUids) {
   return Math.max(1, target.level - occupied);
 }
 
-function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, orderStock, waterMaterial, waterSpaceNeeded) {
+function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, orderStock, waterMaterial, waterSpaceNeeded, pref, orderMaterialGroups) {
   const producerGroups = new Set(quotes.map(row => byId.get(row.produceid)?.pieceGroup));
   const hasSeaFilter = [...state.board, ...state.warehouse].some(piece => piece.id === SEA_FILTER && positive(piece.produceLeft));
   const { available, demands, protectedUids } = orderStock;
@@ -706,7 +723,7 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
     if (!mergeable || !next || next.pieceGroup !== recipe.pieceGroup || next.level !== recipe.level + 1
       || (next.pieceId === SEA_FILTER && hasSeaFilter)
       || protectedUids.has(cell.piece.uid)) continue;
-    const target = state.cells.filter(other => other.piece && [1, 2].includes(other.state)
+    const target = state.cells.filter(other => other.piece && (other.state === 2 || pref.autoMerge && other.state === 1)
       && other.cellId !== cell.cellId && other.piece.id === cell.piece.id && !protectedUids.has(other.piece.uid))
       .sort((a, b) => a.state - b.state || a.cellId - b.cellId)[0];
     if (!target) continue;
@@ -718,14 +735,20 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
       && byId.get(id)?.pieceGroup === recipe.pieceGroup && byId.get(id).level >= next.level)
       || state.cells.some(other => other.state === 1 && byId.get(other.piece?.id)?.pieceGroup === recipe.pieceGroup
         && byId.get(other.piece.id).level >= next.level);
-    if (!unlock && !forProducer && !forWater && !needsWaterSpace && limit && !advancedDemand
+    const forOrganize = pref.autoOrganize && target.state === 2 && !orderMaterialGroups.has(recipe.pieceGroup)
+      && !forWater && !needsWaterSpace && !advancedDemand;
+    if (pref.autoOrganize && orderMaterialGroups.has(recipe.pieceGroup) && !unlock && !forWater && !advancedDemand
+      && !needsWaterSpace) continue;
+    if (!forOrganize && !unlock && !forProducer && !forWater && !needsWaterSpace && limit && !advancedDemand
       && (next.level > limit || (state.emptyCells >= 8 && recipe.level < limit - 1 && !stockGroups.has(recipe.pieceGroup)))) continue;
     pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
-      level: recipe.level, unlock, forProducer, forWater });
+      level: recipe.level, unlock, forProducer, forWater, forOrganize });
   }
-  pairs.sort((a, b) => Number(b.forWater) - Number(a.forWater) || Number(b.unlock) - Number(a.unlock) || Number(b.forProducer) - Number(a.forProducer)
+  pairs.sort((a, b) => Number(a.forOrganize) - Number(b.forOrganize)
+    || Number(b.forWater) - Number(a.forWater) || Number(b.unlock) - Number(a.unlock) || Number(b.forProducer) - Number(a.forProducer)
     || a.level - b.level || a.from.cellId - b.from.cellId);
-  if (pairs.length) return pairs[0];
+  const selected = pairs.find(pair => pref.autoMerge || pair.forOrganize);
+  if (selected) return selected;
   if (state.warehouseCapacity && state.warehouse.length < state.warehouseCapacity) {
     const highest = state.cells.filter(cell => cell.state === 2 && cell.piece && !protectedUids.has(cell.piece.uid))
       .filter(cell => {
@@ -902,11 +925,12 @@ export async function runHomeland(client, config, options) {
       };
       const growth = [...new Set([...current.coinPriority, ...HOMELAND_DEFAULTS.coinPriority])];
       const priority = ['freeStamina', 'freeBox', 'submitOrders', 'orderRecipe', 'waterStep', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
-        ...growth.slice(0, 1), 'unlockFloors', 'clean', ...growth.slice(1), 'autoDecorate', 'produceMaterials', 'paidStaminaBox', 'paidStamina'];
+        ...growth.slice(0, 1), 'unlockFloors', 'clean', ...growth.slice(1), 'autoDecorate', 'produceMaterials', 'organize', 'stock', 'paidStaminaBox', 'paidStamina'];
       const candidates = view.actions.filter(action => automaticAction(action, current));
       const prioritizeWater = candidates.some(action => action.waterStep && !action.reason);
       const priorityOf = action => priority.indexOf(prioritizeWater && (action.recipeStep || action.forMerge && action.orderSlot !== null)
-        ? 'orderRecipe' : action.waterStep ? 'waterStep' : action.kind);
+        ? 'orderRecipe' : action.waterStep ? 'waterStep' : action.expected.forOrganize ? 'organize'
+          : current.autoOrganize && action.expected.forStock ? 'stock' : action.kind);
       const action = candidates.filter(action => !action.reason).sort((a, b) => priorityOf(a) - priorityOf(b)
         || Number(b.recipeStep || b.forMerge) - Number(a.recipeStep || a.forMerge)
         || Number(b.unlock || b.expected.forUnlock || false) - Number(a.unlock || a.expected.forUnlock || false))[0];
@@ -920,7 +944,7 @@ export async function runHomeland(client, config, options) {
       }
       const outcome = await executeHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,
         guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) });
-      report({ ...outcome, taskKey: 'homeland.' + action.kind });
+      report({ ...outcome, taskKey: 'homeland.' + (action.expected.forOrganize ? 'autoOrganize' : action.kind) });
       if (outcome.status !== 'confirmed') break;
       completed++;
       if (i === 19) observeConfigured();

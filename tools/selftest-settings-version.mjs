@@ -834,7 +834,7 @@ try {
       expected.seasonMerit = { enabled: false, targetRank: 0, leadMinutes: 0 };
       expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false, produceMaterials: false, mergeOrders: false, warehouseBuffer: false,
         takeWarehouse: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
-        workshopEnabled: true, autoMerge: true, useStaminaBottles: true, coinRewardLevel: 5,
+        workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, coinRewardLevel: 5,
         buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0, buyFurniture: false,
         furniturePriceOrder: 'highFirst', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
         keepCoins: 0, keepStamina: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };

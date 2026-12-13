@@ -67,6 +67,37 @@ try {
     f.state.orders = [order('鱼6')];
     assert.match((await plan()).actions.find(row => row.kind === 'mergeOrders').detail, /用于订单/);
   });
+  await test('自动整理默认关闭，开启后先交单，再将闲置棋子合到最高级', async () => {
+    const config = structuredClone({ tables: h.config.tables });
+    config.tables.DualCombineProduceCfg.data[0].group = '测试|鱼';
+    const f = setup(['水1', ...Array(8).fill('鱼2')], [order('水1')], Array(5).fill('金币3'));
+    assert.equal(f.settings.homeland.autoOrganize, false);
+    f.settings.homeland.autoMerge = false;
+    assert(!(await readHomeland(f.client, config, f.options)).actions.some(row => /自动整理/.test(row.detail)));
+    f.settings.homeland.autoOrganize = true;
+    const result = await runHomeland(f.client, config, f.options);
+    assert.deepEqual(f.state.writes.map(row => row.name), ['DualCombineSubmitOrderRequest', ...Array(6).fill('DualCombineMoveRequest')]);
+    assert.equal(f.state.cells.filter(row => row.piece?.pieceCfgId === '鱼4').length, 2);
+    assert.equal(result.filter(row => row.taskKey === 'homeland.autoOrganize' && row.ok).length, 6);
+  });
+  await test('自动整理保留当前订单的前置材料，且可以独立于自动合成执行', async () => {
+    const f = setup(['玻璃4', '玻璃4', '水1', '水1', ['鱼1', 1], '鱼1', '鱼1', null], [order('水4')]);
+    Object.assign(f.settings.homeland, { autoOrganize: true, autoMerge: false });
+    await run(f);
+    assert.equal(f.state.writes.length, 1);
+    assert.deepEqual({ ...f.state.writes[0].body }, { fromCellId: 5, toCellId: 6 });
+    assert(f.state.cells.slice(0, 4).every(row => row.piece));
+    assert.equal(f.state.cells[4].state, 1);
+  });
+  await test('自动整理配置兼容未包含开关的旧导出，并严格校验开关值', () => {
+    const document = exportAutomationSettings(setup([], []).settings);
+    delete document.settings.homeland.autoOrganize;
+    assert.equal(importAutomationSettings(document).homeland.autoOrganize, false);
+    document.settings.homeland.autoOrganize = true;
+    assert.equal(importAutomationSettings(document).homeland.autoOrganize, true);
+    document.settings.homeland.autoOrganize = 'true';
+    assert.throws(() => importAutomationSettings(document), error => !!error.fields?.['homeland.autoOrganize']);
+  });
   await test('真实协议多级合成后自动交单，兼容保留源 UID、目标 UID 和新 UID', async () => {
     for (const uid of ['source', 'target', 'new']) {
       const f = setup(Array(8).fill('鱼1'), [order('鱼4')]); f.state.mergeUid = uid;

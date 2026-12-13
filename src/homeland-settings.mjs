@@ -1,6 +1,6 @@
 export const HOMELAND_DEFAULTS = {
   enabled: false, freeStamina: false, freeBox: false, submitOrders: false, produceMaterials: false,
-  workshopEnabled: true, autoMerge: true, useStaminaBottles: true, coinRewardLevel: 5,
+  workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, coinRewardLevel: 5,
   buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0,
   buyFurniture: false, furniturePriceOrder: 'highFirst', autoDecorate: false,
   coinPriority: ['upgrade', 'tech', 'buyFurniture'],
