@@ -23,8 +23,11 @@ export const homelandTables = {
   ],
   HomelandCleanTaskCfg: [1, 2, 3].map(id => ({ id, cost: ['家园币', id + 2], rewards: [['藏品券', 1]] })),
   DualCombineProduceCfg: [{ produceid: '钩1', cost: 1, libId: '测试钩' },
+    { produceid: '塑料5', group: '水', cost: 1, libId: '塑料5' },
+    { produceid: '玻璃5', group: '水', cost: 1, count: 12, libId: '玻璃5' },
     ...['体力箱1', '存钱罐1', '宝箱1'].map(produceid => ({ produceid, cost: 0, count: 5, cd: 0 }))],
-  DualCombineProduceLibCfg: [{ libId: '测试钩', pieceId: '鱼2', weight: 100 }],
+  DualCombineProduceLibCfg: [{ libId: '测试钩', pieceId: '鱼2', weight: 100 },
+    { libId: '塑料5', pieceId: '玻璃1', weight: 100 }, { libId: '玻璃5', pieceId: '水1', weight: 100 }],
   DualCombineStaminaBuyCfg: [1, 2, 3].map(buyCount => ({ buyCount, price: ['RUBY', buyCount * 100] })),
   DualCombineShopItemCfg: [{ shelfId: 1, isRefresh: '否' }],
   HomelandFurnitureCfg: [{ id: 30001, furnitureId: '木地板', type: '地面', name: '木地板' },
@@ -35,6 +38,11 @@ export const homelandTables = {
     ...[1, 2, 3, 4].map(level => ({ pieceId: '鱼' + level, pieceGroup: '鱼', type: level < 3 ? '普通' : '产品',
       name: ['鱼', '生鱼片', '鱼饼', '鱼丸'][level - 1], level, nextId: level < 4 ? '鱼' + (level + 1) : '', price: level })),
     ...[1, 2].map(level => ({ pieceId: '钩' + level, pieceGroup: '钩', type: '生产器', name: '生产器', level, nextId: level === 1 ? '钩2' : '' })),
+    { pieceId: '塑料5', pieceGroup: '塑料', type: '生产器', name: '简易打捞网', level: 5, nextId: '' },
+    ...[['玻璃', '玻璃2'], ['过滤漏斗', '玻璃3'], ['尿液过滤器', '玻璃4'], ['海水提取器', '玻璃5'], ['海水过滤器', '']]
+      .map(([name, nextId], i) => ({ pieceId: '玻璃' + (i + 1), pieceGroup: '玻璃', type: nextId ? '普通' : '生产器', name, level: i + 1, nextId })),
+    ...['海水混合物', '淡水', '净化水', '苏打水'].map((name, i) => ({ pieceId: '水' + (i + 1), pieceGroup: '水',
+      type: i < 2 ? '普通' : '产品', name, level: i + 1, nextId: i < 3 ? '水' + (i + 2) : '' })),
     ...[1, 2].map(level => ({ pieceId: '体力瓶' + level, pieceGroup: '体力', type: '可使用', name: '体力瓶', level, nextId: level === 1 ? '体力瓶2' : '' })),
     ...[1, 2, 3, 4, 5].map(level => ({ pieceId: '金币' + level, pieceGroup: '金币', type: '可使用', name: '家园币', level, nextId: level < 5 ? '金币' + (level + 1) : '' })),
     ...['体力箱1', '存钱罐1', '宝箱1'].map(pieceId => ({ pieceId, pieceGroup: pieceId, type: '生产器', name: pieceId, level: 1, nextId: '' })),
@@ -66,14 +74,17 @@ export function createHomelandClient(protocol, id = 1, shared) {
       const output = state.cells.find(row => row.state === 2 && !row.piece);
       assert(producer?.state === 2 && producer.piece && output);
       const outputs = { '体力箱1': '体力瓶1', '存钱罐1': '金币1', '宝箱1': '鱼1' };
-      const reward = outputs[producer.piece.pieceCfgId];
-      if (reward) {
+      const producerId = producer.piece.pieceCfgId;
+      const reward = outputs[producerId];
+      const product = { '钩1': '鱼2', '塑料5': '玻璃1', '玻璃5': '水1' }[producerId];
+      if (reward || producerId === '玻璃5') {
         assert(producer.piece.produceLeft > 0);
         assert((producer.piece.produceCdTs ?? 0) <= Math.floor((Date.now() + client.serverClockOffsetMs) / 1000));
         producer.piece.produceLeft--;
         if (!producer.piece.produceLeft) delete producer.piece;
-      } else { assert.equal(producer.piece.pieceCfgId, '钩1'); assert(state.stamina >= 1); state.stamina--; }
-      output.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: reward ?? '鱼2' };
+      }
+      if (!reward) { assert(product && state.stamina >= 1); state.stamina--; }
+      output.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: reward ?? product };
       return { cellId: body.cellId, newPiece: output, produceCell: producer };
     }
     if (name === 'DualCombineUsePieceRequest') {
@@ -151,6 +162,7 @@ export function createHomelandClient(protocol, id = 1, shared) {
       const cfg = homelandTables.DualCombinePieceCfg.find(row => row.pieceId === from.piece.pieceCfgId); assert(cfg?.nextId);
       const uid = state.mergeUid === 'source' ? from.piece.uid : state.mergeUid === 'new' ? (state.nextUid = (state.nextUid ?? 10000) + 1) : to.piece.uid;
       delete from.piece; to.state = 2; to.piece = { uid, pieceCfgId: cfg.nextId };
+      if (cfg.nextId === '玻璃5') to.piece.produceLeft = 12;
       return { cells: [from, to] };
     }
     if (name === 'DualCombineSubmitOrderRequest') {

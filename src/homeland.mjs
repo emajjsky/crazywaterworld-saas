@@ -7,6 +7,7 @@ import { planHomelandMerges, sortHomelandOrders } from './homeland-merge.mjs';
 
 const COIN = '家园币', SHOP = 15, SEA_FILTER = '玻璃5';
 const STOCK_MIN_EMPTY_CELLS = 4;
+const WATER = '水', GLASS = '玻璃';
 const requests = {
   freeStamina: ['DualCombineBuyStaminaRequest', 'DualCombineBuyStaminaResponse'],
   paidStamina: ['DualCombineBuyStaminaRequest', 'DualCombineBuyStaminaResponse'],
@@ -413,6 +414,27 @@ function plan(config, state, options) {
   const needsProduction = productionOrders.length > 0 || pref.autoMerge && unlocks.length > 0;
   const producers = state.cells.filter(cell => cell.state === 2 && pieceConfigs.get(cell.piece?.id)?.type === '生产器');
   const paidProducers = producers.filter(cell => positive(quoteById.get(cell.piece.id)?.cost));
+  const producerReason = (cell, quote) => !natural(quote?.cost) ? '生产消耗配置缺失'
+    : cell.piece.produceCdTs > state.now ? '生产器正在冷却'
+    : positive(quote.count) && !positive(cell.piece.produceLeft) ? '生产器剩余次数不足'
+    : state.stamina - quote.cost < pref.keepStamina && quote.cost > 0 ? `工坊体力不足，已达到保留值 ${pref.keepStamina}` : '';
+  const orderStock = homelandOrderStock(state, orders);
+  const seaFilter = pieceConfigs.get(SEA_FILTER);
+  const waterTarget = pref.workshopEnabled && pref.produceMaterials && pref.autoMerge && seaFilter && outputById.get(SEA_FILTER)?.length
+    ? (pref.submitOrders ? shortages : []).concat(unlocks).map(id => pieceConfigs.get(id)).find(piece => piece?.pieceGroup === WATER)
+    : null;
+  const boardFilter = paidProducers.find(cell => cell.piece.id === SEA_FILTER && positive(cell.piece.produceLeft));
+  const storedFilter = state.warehouse.find(piece => piece.id === SEA_FILTER && positive(piece.produceLeft));
+  const waterMaterial = waterTarget && (boardFilter || storedFilter ? waterTarget : seaFilter);
+  const waterSpace = waterMaterial ? productionSpace(waterMaterial, state.board, pieceConfigs, orderStock.protectedUids) : 0;
+  const waterSpaceNeeded = waterSpace + Number(!!(waterTarget && !boardFilter && storedFilter));
+  const waterSpaceReason = waterTarget && state.emptyCells < waterSpaceNeeded
+    ? `水系合成需要 ${waterSpaceNeeded} 个棋盘空位，当前有 ${state.emptyCells} 个` : '';
+  if (waterTarget && !boardFilter && storedFilter) {
+    add('takeWarehouse', storedFilter.uid, { pieceUid: storedFilter.uid }, '取出海水过滤器，用于生产水', 0,
+      state.emptyCells <= waterSpace ? `取出海水过滤器和制水至少需要 ${waterSpace + 1} 个棋盘空位` : '', { forMerge: true });
+    actions.at(-1).waterStep = true;
+  }
   const producerNeeds = ids => pref.autoMerge ? paidQuotes
     .filter(quote => outputById.get(quote.produceid).length && ids.some(id => canProduceFor(quote, id)
       && !paidProducers.some(cell => canProduceFor(quoteById.get(cell.piece.id), id))))
@@ -424,6 +446,11 @@ function plan(config, state, options) {
   const stockTargets = new Map();
   const productionChoices = paidProducers.map(cell => {
     const quote = quoteById.get(cell.piece.id);
+    if (waterTarget) {
+      if (waterMaterial === waterTarget ? cell !== boardFilter : !outputById.get(quote.produceid).length || !canProduceFor(quote, SEA_FILTER)) return null;
+      return { cell, quote, forUnlock: unlocks.includes(waterTarget.pieceId), forOrder: shortages.includes(waterTarget.pieceId),
+        forProducer: waterMaterial.pieceGroup === GLASS };
+    }
     const matches = ids => ids.some(id => canProduceFor(quote, id));
     const forUnlock = pref.autoMerge && matches(unlocks), forOrder = matches(shortages);
     if (forUnlock || forOrder && pref.submitOrders) return { cell, quote, forUnlock, forOrder };
@@ -432,9 +459,9 @@ function plan(config, state, options) {
       return { cell, quote, forUnlock: unlockProducer, forOrder: orderProducer, forProducer: true };
     }
     return { cell, quote, forUnlock, forOrder };
-  }).filter(choice => choice.forUnlock || choice.forOrder);
+  }).filter(choice => choice?.forUnlock || choice?.forOrder);
   const forStock = pref.workshopEnabled && pref.produceMaterials && pref.submitOrders && pref.autoMerge
-    && productionOrders.length > 0 && productionChoices.length === 0;
+    && productionOrders.length > 0 && !waterTarget && productionChoices.length === 0;
   if (forStock) {
     const stock = [...state.board, ...state.warehouse].map(row => pieceConfigs.get(row.id));
     for (const { piece } of paidProducers) {
@@ -453,22 +480,21 @@ function plan(config, state, options) {
       if (!stock.some(row => row?.pieceGroup === group && row.level >= target.level)) stockTargets.set(piece.id, target);
     }
   }
-  const cleanup = planHomelandCleanup(state, orders, pieceConfigs, paidQuotes, materialLimits, stockGroups);
+  const cleanup = planHomelandCleanup(state, pieceConfigs, paidQuotes, materialLimits, stockGroups, orderStock,
+    waterMaterial, waterSpaceNeeded);
   if (cleanup?.kind === 'mergeOrders') {
     const { from, to, nextId } = cleanup;
     add('mergeOrders', digest([from.uid, to.uid, from.id, nextId]), { fromCellId: from.cellId, toCellId: to.cellId },
-      `${pieceName(config, from.id)} ×2 → ${pieceName(config, nextId)}，${cleanup.unlock ? '解锁半格' : '整理棋盘'}`, 0, '',
+      `${pieceName(config, from.id)} ×2 → ${pieceName(config, nextId)}，${cleanup.unlock ? '解锁半格' : cleanup.forWater ? '水系备料' : '整理棋盘'}`, 0, '',
       { from: { uid: from.uid, cellId: from.cellId, id: from.id }, to: { uid: to.uid, cellId: to.cellId, state: to.state }, nextId });
     actions.at(-1).unlock = cleanup.unlock;
+    actions.at(-1).waterStep = cleanup.forWater || !!waterSpaceReason && !cleanup.unlock;
   } else if (cleanup) {
     const { piece } = cleanup, target = digest([piece.uid, state.cells, state.warehouse]);
     add('warehouseBuffer', target, { cellId: piece.cellId }, `暂存最高级物品 ${pieceName(config, piece.id)} 到仓库`, 0, '',
       { pieceUid: piece.uid, pieceId: piece.id, cellId: piece.cellId, warehouseCapacity: state.warehouseCapacity });
+    actions.at(-1).waterStep = !!waterSpaceReason;
   }
-  const producerReason = (cell, quote) => !natural(quote?.cost) ? '生产消耗配置缺失'
-    : cell.piece.produceCdTs > state.now ? '生产器正在冷却'
-    : positive(quote.count) && !positive(cell.piece.produceLeft) ? '生产器剩余次数不足'
-    : state.stamina - quote.cost < pref.keepStamina && quote.cost > 0 ? `工坊体力不足，已达到保留值 ${pref.keepStamina}` : '';
   const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
   for (const cell of state.cells.filter(cell => cell.state === 2 && cell.piece)) {
     const piece = pieceConfigs.get(cell.piece.id);
@@ -483,7 +509,8 @@ function plan(config, state, options) {
     const quote = quoteById.get(cell.piece.id);
     if (quote?.cost !== 0) continue;
     add('openBox', digest([cell.piece, state.cells]), { cellId: cell.cellId }, `自动打开${pieceName(config, cell.piece.id)}`, 0,
-      producerReason(cell, quote) || (state.emptyCells ? '' : '棋盘没有空位，先整理棋盘后开箱'),
+      producerReason(cell, quote) || (state.emptyCells <= waterSpaceNeeded && waterTarget ? '棋盘空位优先用于水系合成'
+        : state.emptyCells ? '' : '棋盘没有空位，先整理棋盘后开箱'),
       { staminaBefore: state.stamina, beforeUids, producerCellId: cell.cellId,
         pieceUid: cell.piece.uid, produceLeft: cell.piece.produceLeft });
   }
@@ -509,20 +536,32 @@ function plan(config, state, options) {
         .map(cell => ({ cell, quote: quoteById.get(cell.piece.id), stockTarget: stockTargets.get(cell.piece.id) })) : []),
     ]) {
       const target = digest([cell.cellId, state.stamina, beforeUids, state.emptyCells]);
-      const detail = stockTarget ? `用空位备料，合成${stockTarget.name}` : forProducer ? '生产所缺生产器的合成材料'
+      const detail = waterTarget ? (forProducer ? '打捞玻璃，合成海水过滤器' : `使用海水过滤器制水，合成${waterTarget.name}`)
+        : stockTarget ? `用空位备料，合成${stockTarget.name}` : forProducer ? '生产所缺生产器的合成材料'
         : forUnlock ? '生产半格解锁材料' : '生产工坊材料';
-      add('produceMaterials', target, { cellId: cell.cellId }, detail, 0, producerReason(cell, quote),
+      const reason = producerReason(cell, quote) || waterSpaceReason;
+      add('produceMaterials', target, { cellId: cell.cellId }, detail, 0, reason,
         { staminaBefore: state.stamina, staminaCost: quote.cost, beforeUids, producerCellId: cell.cellId,
           producerUid: cell.piece.uid, producerId: cell.piece.id, producerLeft: cell.piece.produceLeft, beforeWarehouseUids,
           forUnlock, forOrder, forProducer, forStock: !!stockTarget });
+      actions.at(-1).waterStep = !!waterTarget;
     }
   }
   if (!production.reason) {
     const planned = actions.filter(action => action.kind === 'produceMaterials' && automaticAction(action, pref));
     if (!planned.length) {
-      production.reason = forStock && stockTargets.size ? `备料需要至少 ${STOCK_MIN_EMPTY_CELLS} 个棋盘空位` : '现有生产器无法产出所缺材料';
+      production.reason = waterTarget ? (storedFilter && !boardFilter ? '等待取出仓库里的海水过滤器' : '水系缺料，等待合成海水过滤器或取得打捞网')
+        : forStock && stockTargets.size ? `备料需要至少 ${STOCK_MIN_EMPTY_CELLS} 个棋盘空位` : '现有生产器无法产出所缺材料';
     } else if (planned.every(row => row.reason)) production.reason = planned[0].reason;
     else if (forStock) production.reason = '所缺材料暂时无法生产，工坊会利用空位先备料';
+  }
+  if (waterSpaceReason && production.reason === '棋盘没有空位') production.reason = waterSpaceReason;
+  if (waterTarget && state.emptyCells <= waterSpaceNeeded) {
+    for (const action of actions) {
+      if (['takeChest', 'takeWarehouse'].includes(action.kind) && !action.waterStep && !action.recipeStep && !action.forMerge) {
+        action.reason ||= '棋盘空位优先用于水系合成';
+      }
+    }
   }
   if (next) add('upgrade', next.level, {}, `家园 ${state.level} → ${next.level} 级`, 0,
     state.level === 0 ? '请先在游戏完成家园开启引导' : conditions.filter(row => !row.met).map(row => `${row.label} ${row.have}/${row.need}`).join('；'));
@@ -611,9 +650,7 @@ function plan(config, state, options) {
   };
 }
 
-function planHomelandCleanup(state, orders, byId, quotes, materialLimits, stockGroups) {
-  const producerGroups = new Set(quotes.map(row => byId.get(row.produceid)?.pieceGroup));
-  const hasSeaFilter = state.cells.some(cell => cell.piece?.id === SEA_FILTER) || state.warehouse.some(piece => piece.id === SEA_FILTER);
+function homelandOrderStock(state, orders) {
   const available = new Map(), protectedUids = new Set();
   // Half-locked pieces cannot be submitted until a merge unlocks their cell.
   // Reserve deliverable order stock, allowing incomplete subrecipes to advance.
@@ -632,12 +669,33 @@ function planHomelandCleanup(state, orders, byId, quotes, materialLimits, stockG
     if (order.expiresAt && order.expiresAt <= state.now) continue;
     for (const requirement of order.requirements) demands.set(requirement.id, (demands.get(requirement.id) ?? 0) + requirement.num);
   }
-  const descending = [...demands.keys()].sort((a, b) => (byId.get(b)?.level ?? 0) - (byId.get(a)?.level ?? 0));
-  for (const id of descending) {
+  for (const id of demands.keys()) {
     const demand = demands.get(id) ?? 0, stock = available.get(id) ?? [];
     const reserved = Math.min(demand, stock.length);
     for (const piece of stock.slice(0, reserved)) protectedUids.add(piece.uid);
   }
+  return { available, demands, protectedUids };
+}
+
+function productionSpace(target, board, byId, protectedUids) {
+  // A binary merge chain peaks at one piece of every lower level plus the next drop.
+  let occupied = 0, units = 0;
+  for (const piece of board) {
+    const cfg = byId.get(piece.id);
+    if (cfg?.pieceGroup === target.pieceGroup && cfg.level < target.level && !protectedUids.has(piece.uid)) {
+      occupied++;
+      units += 2 ** (cfg.level - 1);
+    }
+  }
+  if (units >= 2 ** (target.level - 1)) return 1;
+  return Math.max(1, target.level - occupied);
+}
+
+function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, orderStock, waterMaterial, waterSpaceNeeded) {
+  const producerGroups = new Set(quotes.map(row => byId.get(row.produceid)?.pieceGroup));
+  const hasSeaFilter = [...state.board, ...state.warehouse].some(piece => piece.id === SEA_FILTER && positive(piece.produceLeft));
+  const { available, demands, protectedUids } = orderStock;
+  const needsWaterSpace = waterMaterial && state.emptyCells < waterSpaceNeeded;
   const pairs = [];
   for (const cell of state.cells) {
     if (!cell.piece || cell.state !== 2) continue;
@@ -654,24 +712,26 @@ function planHomelandCleanup(state, orders, byId, quotes, materialLimits, stockG
     if (!target) continue;
     const unlock = target.state === 1;
     const forProducer = producerGroups.has(recipe.pieceGroup);
+    const forWater = recipe.pieceGroup === waterMaterial?.pieceGroup && next.level <= waterMaterial.level;
     const limit = materialLimits.get(recipe.pieceGroup);
     const advancedDemand = [...demands].some(([id, amount]) => (available.get(id)?.length ?? 0) < amount
       && byId.get(id)?.pieceGroup === recipe.pieceGroup && byId.get(id).level >= next.level)
       || state.cells.some(other => other.state === 1 && byId.get(other.piece?.id)?.pieceGroup === recipe.pieceGroup
         && byId.get(other.piece.id).level >= next.level);
-    if (!unlock && !forProducer && limit && !advancedDemand
+    if (!unlock && !forProducer && !forWater && !needsWaterSpace && limit && !advancedDemand
       && (next.level > limit || (state.emptyCells >= 8 && recipe.level < limit - 1 && !stockGroups.has(recipe.pieceGroup)))) continue;
     pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
-      level: recipe.level, unlock, forProducer });
+      level: recipe.level, unlock, forProducer, forWater });
   }
-  pairs.sort((a, b) => Number(b.unlock) - Number(a.unlock) || Number(b.forProducer) - Number(a.forProducer)
+  pairs.sort((a, b) => Number(b.forWater) - Number(a.forWater) || Number(b.unlock) - Number(a.unlock) || Number(b.forProducer) - Number(a.forProducer)
     || a.level - b.level || a.from.cellId - b.from.cellId);
   if (pairs.length) return pairs[0];
   if (state.warehouseCapacity && state.warehouse.length < state.warehouseCapacity) {
     const highest = state.cells.filter(cell => cell.state === 2 && cell.piece && !protectedUids.has(cell.piece.uid))
       .filter(cell => {
         const piece = byId.get(cell.piece.id);
-        return piece && ['普通', '产品'].includes(piece.type) && (!piece.nextId
+        return piece && ['普通', '产品'].includes(piece.type) && !(waterMaterial && [WATER, GLASS].includes(piece.pieceGroup))
+          && (!piece.nextId || needsWaterSpace
           || state.emptyCells === 0 && materialLimits.get(piece.pieceGroup) === piece.level);
       }).sort((a, b) => (byId.get(b.piece.id).level ?? 0) - (byId.get(a.piece.id).level ?? 0))[0];
     if (highest) return { kind: 'warehouseBuffer', piece: { ...highest.piece, cellId: highest.cellId } };
@@ -680,7 +740,7 @@ function planHomelandCleanup(state, orders, byId, quotes, materialLimits, stockG
 }
 const publicView = (view, options) => ({ ...view, actions: view.actions
   .filter(action => !options.automaticPreview || automaticAction(action, settingsOf(options)))
-  .map(({ body, expected, key, ...action }) => ({ ...action, rubyCost: expected.rubyCost ?? 0 })) });
+  .map(({ body, expected, key, waterStep, ...action }) => ({ ...action, rubyCost: expected.rubyCost ?? 0 })) });
 export async function readHomeland(client, config, options) {
   check(options);
   const reason = available(client, config, options.player);
@@ -774,8 +834,8 @@ export async function executeHomeland(client, config, options) {
       const piece = confirmedProduction(action.expected, after, config);
       if (piece) {
         const name = pieceName(config, piece.id);
-      const produced = action.expected.forStock ? '已备料' : '已生产材料';
-      message = `家园工坊${produced}（${name}），消耗 ${action.expected.staminaCost} 点体力，当前体力 ${after.stamina}，保留体力 ${settingsOf(options).keepStamina}`;
+        const produced = action.expected.forStock ? '已备料' : '已生产材料';
+        message = `家园工坊${produced}（${name}），消耗 ${action.expected.staminaCost} 点体力，当前体力 ${after.stamina}，保留体力 ${settingsOf(options).keepStamina}`;
       }
     }
     const result = { status: 'confirmed', ok: true, message, label: message };
@@ -841,10 +901,13 @@ export async function runHomeland(client, config, options) {
         }
       };
       const growth = [...new Set([...current.coinPriority, ...HOMELAND_DEFAULTS.coinPriority])];
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
+      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'orderRecipe', 'waterStep', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
         ...growth.slice(0, 1), 'unlockFloors', 'clean', ...growth.slice(1), 'autoDecorate', 'produceMaterials', 'paidStaminaBox', 'paidStamina'];
       const candidates = view.actions.filter(action => automaticAction(action, current));
-      const action = candidates.filter(action => !action.reason).sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind)
+      const prioritizeWater = candidates.some(action => action.waterStep && !action.reason);
+      const priorityOf = action => priority.indexOf(prioritizeWater && (action.recipeStep || action.forMerge && action.orderSlot !== null)
+        ? 'orderRecipe' : action.waterStep ? 'waterStep' : action.kind);
+      const action = candidates.filter(action => !action.reason).sort((a, b) => priorityOf(a) - priorityOf(b)
         || Number(b.recipeStep || b.forMerge) - Number(a.recipeStep || a.forMerge)
         || Number(b.unlock || b.expected.forUnlock || false) - Number(a.unlock || a.expected.forUnlock || false))[0];
       if (!action) {
