@@ -96,6 +96,27 @@ try {
     assert.equal(f.state.warehouse[0].pieceCfgId, '玻璃1');
     assert.equal(f.state.orders.length, 0);
   });
+  await test('高体力小棋盘先暂存体力箱，不把待合成的低级鱼连续塞满仓库', async () => {
+    const f = setup(['体力瓶1', '体力箱1', '体力箱1', '鱼2', '钩1'], [order('鱼4')], ['宝箱1']);
+    Object.assign(f.state, { stamina: 500, chests: 3 });
+    for (const i of [1, 2]) f.state.cells[i].piece.produceLeft = 5;
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true, freeBox: false });
+    await run(f);
+    assert.equal(f.state.writes[0].name, 'DualCombinePutToWarehouseRequest');
+    assert.equal(f.state.writes[0].body.cellId, 1);
+    assert(!f.state.warehouse.some(p => p.pieceCfgId === '鱼2'));
+    assert.equal(f.state.orders.length, 0);
+    assert.equal(f.state.stamina, 497);
+  });
+  await test('尚不够完成整单时，腾出一格即可取回仓库中的同级鱼进行合成', async () => {
+    const f = setup(['体力箱1', '体力箱1', '鱼1', '钩1', null], [order('鱼4')], ['宝箱1', '鱼1', '鱼1', '鱼1', '鱼1']);
+    f.state.stamina = 496;
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });
+    await run(f);
+    assert.deepEqual(f.state.writes.slice(0, 2).map(row => row.name), ['DualCombineTakeFromWarehouseRequest', 'DualCombineMoveRequest']);
+    assert(!f.state.writes.some(row => row.name === 'DualCombineUsePieceRequest'));
+    assert(f.state.stamina < 496);
+  });
   await test('满盘不卖棋子、不扩仓，不挪用订单成品', async () => {
     const f = setup(['钩1', '鱼1'], [order('鱼1', 0, 2)], Array(5).fill('玻璃1'));
     Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });

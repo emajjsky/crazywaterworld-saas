@@ -62,7 +62,7 @@ function automaticAction(action, pref) {
     case 'paidStaminaBox': return pref.buyWorkshopSupplies && expected.bought < pref.dailyStaminaBoxes;
     case 'mergeOrders': return expected.forOrganize ? pref.autoOrganize : pref.autoMerge;
     case 'takeWarehouse':
-    case 'warehouseBuffer': return !action.forMerge || pref.autoMerge;
+    case 'warehouseBuffer': return (!action.forMerge || pref.autoMerge) && (!expected.forSpace || pref.autoOrganize && pref.produceMaterials && pref.submitOrders);
     case 'takeChest': return pref.freeBox || pref.buyWorkshopSupplies && pref.dailyStaminaBoxes > 0;
     case 'useReward': return expected.group === '体力' ? pref.useStaminaBottles : expected.level >= pref.coinRewardLevel && pref.coinRewardLevel > 0;
     case 'produceMaterials': return pref.produceMaterials && (expected.forStock ? pref.submitOrders && pref.autoMerge
@@ -549,10 +549,15 @@ function plan(config, state, options) {
         ...(cleanup.forOrganize ? { forOrganize: true } : {}) });
     actions.at(-1).unlock = cleanup.unlock;
     actions.at(-1).waterStep = cleanup.forWater || !!waterSpaceReason && !cleanup.unlock;
+  } else if (cleanup?.kind === 'takeWarehouse') {
+    const { piece } = cleanup;
+    add('takeWarehouse', piece.uid, { pieceUid: piece.uid }, `取回${pieceName(config, piece.id)}，与棋盘上的同级材料合成`, 0, '',
+      { forMerge: true, forSpace: true });
   } else if (cleanup) {
     const { piece } = cleanup, target = digest([piece.uid, state.cells, state.warehouse]);
     add('warehouseBuffer', target, { cellId: piece.cellId }, `暂存${pieceName(config, piece.id)}到仓库，为棋盘腾位`, 0, '',
-      { pieceUid: piece.uid, pieceId: piece.id, cellId: piece.cellId, warehouseCapacity: state.warehouseCapacity });
+      { pieceUid: piece.uid, pieceId: piece.id, cellId: piece.cellId, warehouseCapacity: state.warehouseCapacity,
+        ...(cleanup.forSpace ? { forSpace: true, forMerge: true } : {}) });
     actions.at(-1).waterStep = !!waterSpaceReason;
   }
   const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
@@ -618,11 +623,11 @@ function plan(config, state, options) {
   if (production.reason === '棋盘没有空位') {
     const capacity = state.warehouseCapacity;
     const storage = capacity ? `仓库 ${state.warehouse.length}/${capacity}` : '仓库容量未同步';
-    production.reason = waterSpaceReason || `棋盘没有空位，${storage}，${cleanup ? '等待整理腾位' : '暂无可安全合成或暂存的物品'}`;
+    production.reason = waterSpaceReason || `棋盘没有空位，${storage}，${cleanup ? '等待整理腾位' : '暂无可安全合成或暂存的物品，请在游戏中先腾出一格'}`;
   }
-  // 腾出的最后一格优先用于缺料生产，避免奖励区宝箱再次占满棋盘。
-  if (state.emptyCells === 1 && actions.some(action => action.kind === 'produceMaterials' && !action.reason && automaticAction(action, pref))) {
-    for (const action of actions) if (['takeChest', 'openBox'].includes(action.kind)) action.reason ||= '最后一格保留给工坊生产';
+  // 剩余一至两格时给缺料生产和后续合成留位。
+  if (state.emptyCells > 0 && state.emptyCells <= 2 && actions.some(action => action.kind === 'produceMaterials' && !action.reason && automaticAction(action, pref))) {
+    for (const action of actions) if (['takeChest', 'openBox'].includes(action.kind)) action.reason ||= '剩余空位优先用于工坊生产';
   }
   if (waterTarget && state.emptyCells <= waterSpaceNeeded) {
     for (const action of actions) {
@@ -808,16 +813,41 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
     || a.level - b.level || a.from.cellId - b.from.cellId);
   const selected = pairs.find(pair => pref.autoMerge || pair.forOrganize);
   if (selected) return selected;
+  const needSpace = pref.autoMerge && pref.autoOrganize && pref.produceMaterials && pref.submitOrders && demands.size > 0;
+  // 完整订单尚不可合成时，仍可逐对取回同级原料。只取能立即合并的一份，避免来回搬运。
+  if (needSpace && state.emptyCells > 0 && !waterMaterial) {
+    const match = state.warehouse.find(piece => {
+      const row = byId.get(piece.id), next = byId.get(row?.nextId);
+      if (!next || next.pieceGroup !== row.pieceGroup || next.level !== row.level + 1 || (next.pieceId === SEA_FILTER && hasSeaFilter)
+        || !['普通', '产品'].includes(row.type) || protectedUids.has(piece.uid)) return false;
+      const half = state.cells.some(c => c.state === 1 && c.piece?.id === piece.id);
+      if (half) return true;
+      return state.board.some(p => p.id === piece.id && !protectedUids.has(p.uid))
+        && [...demands].some(([id, count]) => byId.get(id)?.pieceGroup === row.pieceGroup && byId.get(id).level >= next.level
+          && (available.get(id)?.length ?? 0) < count);
+    });
+    if (match) return { kind: 'takeWarehouse', piece: match };
+  }
   if (state.warehouseCapacity && state.warehouse.length < state.warehouseCapacity) {
+    if (needSpace && !state.emptyCells && state.stamina >= 200) {
+      // 高体力时保留鱼桶等生产器及待合成材料，先挪走暂时用不上的体力箱和瓶子。
+      const spare = state.cells.filter(cell => cell.state === 2 && cell.piece && !protectedUids.has(cell.piece.uid));
+      const idle = spare.find(c => c.piece.id === '体力箱1') ?? spare.find(c => byId.get(c.piece.id)?.pieceGroup === '体力');
+      if (idle) return { kind: 'warehouseBuffer', piece: { ...idle.piece, cellId: idle.cellId }, forSpace: true };
+    }
     const highest = state.cells.filter(cell => cell.state === 2 && cell.piece && !protectedUids.has(cell.piece.uid))
       .filter(cell => {
         const piece = byId.get(cell.piece.id);
         return piece && ['普通', '产品'].includes(piece.type) && !(waterMaterial && [WATER, GLASS].includes(piece.pieceGroup))
           && (!piece.nextId || needsWaterSpace
           || state.emptyCells === 0 && (materialLimits.get(piece.pieceGroup) === piece.level
-            || pref.autoOrganize && pref.produceMaterials && pref.submitOrders && demands.size > 0));
+            || needSpace && !orderMaterialGroups.has(piece.pieceGroup)));
       }).sort((a, b) => (byId.get(b.piece.id).level ?? 0) - (byId.get(a.piece.id).level ?? 0))[0];
-    if (highest) return { kind: 'warehouseBuffer', piece: { ...highest.piece, cellId: highest.cellId } };
+    if (highest) {
+      const cfg = byId.get(highest.piece.id);
+      const forSpace = !!cfg.nextId && !needsWaterSpace && materialLimits.get(cfg.pieceGroup) !== cfg.level;
+      return { kind: 'warehouseBuffer', piece: { ...highest.piece, cellId: highest.cellId }, forSpace };
+    }
   }
   return null;
 }
