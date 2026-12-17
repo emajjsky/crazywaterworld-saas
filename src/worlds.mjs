@@ -79,3 +79,49 @@ export async function enterWorld({ url, login, protocol, client = new GameClient
     throw error;
   }
 }
+
+// 区服入口和实际所在服可能不同。只接受列表中唯一且属于原角色的入口。
+export async function connectSavedRole(client, account, { active, canRefresh, onRefresh }) {
+  const { login } = account;
+  const expected = uidText(account.roleId);
+  const check = () => {
+    if (!active()) throw Object.assign(Error('区服刷新已取消'), { recoverable: false });
+  };
+  const matches = reply => !reply?.playerInfo?.newRole && expected &&
+    uidText(reply?.playerInfo?.playerId ?? reply?.playerInfo?.id) === expected;
+  const mismatch = () => Object.assign(Error('登录返回的角色与保存记录不一致，无法唯一确认入口，请在添加账号时核对角色'), { recoverable: false });
+  let response;
+  try {
+    response = await client.connect(login);
+  } catch (error) {
+    const rejection = error.loginResponse;
+    const result = client.protocol?.LoginResult;
+    const worldRejected = [result?.FORBIDDEN_NEW_ROLE ?? 5, result?.SERVER_NOT_OPEN ?? 101].includes(rejection?.result)
+      || [result?.PARAM_ERROR ?? 2, result?.LOGIN_UNKNOWN_ERROR ?? 100].includes(rejection?.result)
+        && /合服|区服|服务器不存在|world|server not open/i.test(rejection?.errorMessage ?? '');
+    if (!expected || !toNumber(login.worldId) || !worldRejected || !canRefresh()) throw error;
+  }
+  check();
+  if (response && (!account.roleId && !response.playerInfo?.newRole || matches(response))) return { response };
+  if (!expected || !canRefresh()) throw mismatch();
+  onRefresh();
+  // 最近角色只用于读取角色列表，禁止对它执行挂机或发送登录完成通知。
+  if (!response) {
+    response = await client.connect({ ...login, worldId: CURRENT_WORLD });
+    check();
+  }
+  const { recentWorlds } = await listWorlds(client);
+  check();
+  const choices = recentWorlds.filter(row => uidText(row.role?.id) === expected);
+  const worldId = choices[0]?.worldId;
+  if (choices.length !== 1 || !Number.isSafeInteger(worldId) || worldId <= 0
+    || recentWorlds.filter(row => row.worldId === worldId).length !== 1 || !canRefresh(worldId)) throw mismatch();
+  if (!matches(response)) {
+    if (worldId === toNumber(login.worldId)) throw mismatch();
+    client.stop();
+    response = await client.connect({ ...login, worldId });
+    check();
+  }
+  if (!matches(response)) throw mismatch();
+  return { response, worldId };
+}

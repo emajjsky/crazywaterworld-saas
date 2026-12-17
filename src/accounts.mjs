@@ -33,14 +33,30 @@ export function loginProfiles(store, credential) {
 }
 
 // 合服后的实际区服可能相同，登录入口（出生服）仍能区分两个角色。
-export function worldProfileId(credential) {
-  const world = worldNumber(credential.login?.worldId);
+export function worldProfileId(credential, entry = credential.login?.worldId) {
+  const world = worldNumber(entry);
   if (!Number.isSafeInteger(world) || world <= 0) return null;
   return 'role:' + createHash('sha256').update(JSON.stringify([accountId(credential), world])).digest('hex');
 }
 
-export function matchingProfile(store, credential, world = credential.login?.worldId) {
+// 合服后保留原本地标识，避免配置、配额及待确认的消费记录脱离角色。
+export function updateWorldEntry(profile, worldId) {
+  if (worldNumber(profile.login.worldId) === worldId) return;
+  if (profile.id === worldProfileId(profile)) profile.profileWorldId = worldNumber(profile.login.worldId);
+  profile.login = { ...profile.login, worldId };
+  profile.loginFrameHex = null;
+}
+
+export function matchingProfile(store, credential, world = credential.login?.worldId, roleId = null) {
   const profiles = loginProfiles(store, credential);
+  if (roleId) {
+    const byRole = profiles.filter(row => row.roleId === roleId);
+    const byEntry = profiles.find(row => worldNumber(row.login.worldId) === worldNumber(world));
+    if (byRole.length > 1 || byRole.length && byEntry && byRole[0] !== byEntry) {
+      throw Error('区服入口与已保存的角色编号冲突，请核对角色');
+    }
+    if (byRole.length === 1) return byRole[0];
+  }
   if (!worldNumber(world)) return profiles.find(row => row.id === store.activeId) ?? profiles[0];
   return profiles.find(row => worldNumber(row.login.worldId) === worldNumber(world))
     ?? profiles.find(row => !worldNumber(row.login.worldId));
@@ -116,10 +132,11 @@ export function refreshProfileLogin(profile, credential, worldId = profile.login
 }
 
 // 抓到同一账号的新凭证就地刷新，各角色保留自己的登录入口、人工备注和配置。
-export function upsertAccount(store, credential, { label = null, now = new Date().toISOString(), refreshCredentials = true } = {}) {
+export function upsertAccount(store, credential, { label = null, now = new Date().toISOString(), refreshCredentials = true, roleId = null } = {}) {
   const fresh = accountFromCredential(credential, { label, now });
   const profiles = loginProfiles(store, credential);
-  const existing = matchingProfile(store, credential);
+  const existing = matchingProfile(store, credential, credential.login.worldId, roleId);
+  if (existing && roleId && worldNumber(fresh.login.worldId)) updateWorldEntry(existing, worldNumber(fresh.login.worldId));
   if (!existing && ACCOUNT_BINDING_LIMIT !== null && store.accounts.length >= ACCOUNT_BINDING_LIMIT) {
     throw new Error(`每位平台用户最多绑定 ${ACCOUNT_BINDING_LIMIT} 个游戏角色，请先移除一个已有角色`);
   }

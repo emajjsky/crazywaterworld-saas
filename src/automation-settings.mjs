@@ -18,6 +18,7 @@ import { cityWarFleetStrategy, cityWarUsesGlobalStrategy, validateCityWarFleetSt
 import { WEEKLY_ACTIVITY_DEFAULTS, WEEKLY_ACTIVITY_CONSTRAINTS, validateWeeklyActivitySettings, migrateWeeklyActivitySettings } from './weekly-activity-settings.mjs';
 import { resourceFieldIds, defaultResourceFieldAmounts } from './resource-field-allocation.mjs';
 import { migrateMerchantPreset } from './merchant-preset-settings.mjs';
+import { guildTechCatalog } from './guild-tech-settings.mjs';
 import { HOMELAND_DEFAULTS, homelandEnabled } from './homeland-settings.mjs';
 
 // 设置与登录凭据分开保存。导出只包含设置，不包含账号、凭据或用量账本。
@@ -25,7 +26,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 82;
+export const SETTINGS_SCHEMA_VERSION = 84;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -181,7 +182,8 @@ const constraints = {
   'homeland.keepCoins': int(), 'homeland.keepStamina': int(), 'homeland.dailyCoinLimit': int(),
   'homeland.coinRewardLevel': int(5), 'homeland.dailyPaidStamina': int(3), 'homeland.dailyStaminaBoxes': int(100),
   'homeland.coinPriority': { ...strings(3), values: HOMELAND_DEFAULTS.coinPriority },
-  'homeland.furniturePriceOrder': { kind: 'choice', values: ['highFirst', 'lowFirst'] },
+  'homeland.furniturePriceOrder': { kind: 'choice', values: ['collectionFirst', 'highFirst', 'lowFirst'] },
+  'homeland.cardAutomation': { kind: 'choice', values: ['detect', 'merge', 'submit', 'both'] },
   'homeland.targetLevel': int(1000, 1), 'homeland.targetTech': int(10000), 'homeland.checkEverySeconds': int(86400, 30),
   'museum.factorMode': { kind: 'choice', values: ['materials', 'recommended'] },
   'museum.fullRecommendedFactor': int(3, 1), 'museum.partialRecommendedFactor': int(3, 1), 'museum.noRecommendedFactor': int(3, 1),
@@ -304,7 +306,7 @@ export function settingsFromLegacyNative(tasks, options) {
     'building.enabled': ['collect', 'finishUpgrade', 'build', 'buildSupply', 'upgrade', 'speedUp', 'adSpeedUpBuilding'],
     'factory.enabled': ['collect', 'startProduce', 'buildSupply', 'speedUp', 'adSpeedUpProduce'],
     'gather.enabled': ['autoFish', 'fishEnhance', 'floaters', 'antiqueFloaters', 'autoDive', 'diveEnhance', 'autoSalvage', 'salvageEnhance'],
-    'dailies.enabled': ['dailyRewards', 'chests', 'gift', 'monthCardDaily', 'seasonCardDaily', 'freeGold', 'freeRecruit', 'arena'],
+    'dailies.enabled': ['dailyRewards', 'chests', 'gift', 'onlineRewards', 'monthCardDaily', 'seasonCardDaily', 'freeGold', 'freeRecruit', 'arena'],
     'loop.dailies': ['freeGold', 'freeRecruit', 'arena', 'paidGold'],
     'museum.runEnabled': ['museumCollect', 'museumExplore', 'museumRevenue', 'museumAchievements'],
     'radar.runEnabled': ['radarAuto', 'radarRepair'],
@@ -372,6 +374,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'mergeOrders')) input = { ...input, homeland: { ...input.homeland, mergeOrders: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'warehouseBuffer')) input = { ...input, homeland: { ...input.homeland, warehouseBuffer: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'autoOrganize')) input = { ...input, homeland: { ...input.homeland, autoOrganize: false } };
+  input = migrateVersion83Settings(migrateVersion82Settings(input));
   // An already-open settings page can still submit the retired fields.
   // Ignore only these known fields; every other setting remains strict.
   input = migrateVersion10Settings(migrateVersion9Settings(migrateVersion8Settings(migrateVersion7Settings(migrateVersion6Settings(migrateVersion5Settings(migrateVersion4Settings(migrateVersion3Settings(migrateVersion2Settings(input)))))))));
@@ -462,6 +465,12 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
       } else if (rule?.kind === 'choice') {
         if (!rule.values.includes(value)) errors[name] = '请选择有效选项';
         else output[group][key] = value;
+      } else if (rule?.kind === 'techLevels') {
+        if (!plain(value) || Object.keys(value).length > 100 || Object.entries(value).some(([id, level]) =>
+          !/^[1-9]\d{0,9}$/.test(id) || !Number.isSafeInteger(level) || level < 1 || level > 10000
+          || catalog && !(level <= catalog.guildTechLimits?.[id]))) {
+          errors['alliance.techIds'] = '每项科技的等级上限须为正整数，且不能超过游戏满级';
+        } else output[group][key] = copy(value);
       } else if (rule?.kind === 'resourceAmounts') {
         if (!plain(value)) { errors[name] = '请输入三种资源的数量'; continue; }
         for (const field of Object.keys(value)) {
@@ -540,6 +549,12 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   }
   output.appointments.priorities = normalizeAppointmentPriorities(output.appointments.priorities);
   validateWeeklyActivitySettings(output.weeklyActivity, errors);
+  if (Object.keys(output.alliance.techLevels).some(id => !output.alliance.techIds.includes(id))) {
+    errors['alliance.techIds'] = '请只为已选择的科技设置等级上限';
+  }
+  if (catalog && output.alliance.techIds.some(id => !Object.hasOwn(catalog.guildTechLimits ?? {}, id))) {
+    errors['alliance.techIds'] = '当前游戏配置中已不存在所选科技，请重新选择';
+  }
   if (output.heroes.heroIds.length) output.heroes.needsSelection = false;
   if (output.progression.trials && !output.progression.raidIds.length) errors['progression.raidIds'] = '请选择自动推关的试炼副本';
   if (output.seasonMerit.enabled && !output.seasonMerit.targetRank) errors['seasonMerit.targetRank'] = '请填写目标名次';
@@ -615,7 +630,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
       'pirateHunt.fleetIds': 'expeditionFleets',
       'forge.buildingIds': 'forgeBuildings', 'forge.recipeIds': 'forgeRecipes',
       'alliance.allowedMaterials': 'materials', 'alliance.blockedMaterials': 'materials',
-      'alliance.requestMaterials': 'materials', 'alliance.techIds': 'guildTech',
+      'alliance.requestMaterials': 'materials',
       'guildShip.rewardItems': 'materials', 'guildShip.disabledMaterials': 'materials',
       'guildFort.materials': 'materials', 'guildFort.blockedMaterials': 'materials',
     })) {
@@ -634,7 +649,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   return output;
 }
 
-export function settingsCatalog(config) {
+export function settingsCatalog(config, { season } = {}) {
   const rows = name => config?.tables?.[name]?.data ?? [];
   const option = (value, label = value) => ({ value: String(value), label: String(label) });
   const unique = list => [...new Map(list.map(x => [x.value, x])).values()];
@@ -663,7 +678,7 @@ export function settingsCatalog(config) {
       factoryType: r.buildType,
     }))),
     collectionBuildings: buildings.filter(r => collectionTypes.has(r.value)),
-    guildTech: unique(rows('GuildTechCfg').map(r => option(r.techId, r.name || '科技 ' + r.techId))),
+    ...guildTechCatalog(config, season),
     materials, treasureRewards: treasureRewardOptions(config, materials),
     discountItems: [...shopIds].map(id => option(id, materialLabels.get(id) ?? id)),
     treasureQualities: Object.entries(treasureQualityLabels).map(([value, label]) => option(value, label)),
@@ -887,6 +902,21 @@ settingsMigrations.set(80, settings => plain(settings?.schedule) && !Object.hasO
   ? { ...settings, schedule: { ...settings.schedule, expedition: false } } : settings);
 settingsMigrations.set(81, settings => plain(settings) && !Object.hasOwn(settings, 'expedition')
   ? { ...settings, expedition: { ...DEFAULT_SETTINGS.expedition } } : settings);
+function migrateVersion82Settings(settings) {
+  if (plain(settings?.schedule) && !Object.hasOwn(settings.schedule, 'onlineRewards')) {
+    settings = { ...settings, schedule: { ...settings.schedule, onlineRewards: false } };
+  }
+  if (plain(settings?.homeland) && !Object.hasOwn(settings.homeland, 'cardAutomation')) {
+    settings = { ...settings, homeland: { ...settings.homeland, cardAutomation: 'detect' } };
+  }
+  return settings;
+}
+settingsMigrations.set(82, migrateVersion82Settings);
+function migrateVersion83Settings(settings) {
+  if (!plain(settings?.alliance) || Object.hasOwn(settings.alliance, 'techLevels')) return settings;
+  return { ...settings, alliance: { ...settings.alliance, techLevels: {} } };
+}
+settingsMigrations.set(83, migrateVersion83Settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

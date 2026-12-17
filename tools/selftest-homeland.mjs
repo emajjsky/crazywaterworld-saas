@@ -114,7 +114,7 @@ try {
   });
   await test('家具按已保存的价格顺序购买，已清理楼层仅铺设空闲的地板和墙面', async () => {
     const f = h.fixture();
-    Object.assign(f.settings.homeland, { enabled: true, workshopEnabled: false, buyFurniture: true, autoDecorate: true });
+    Object.assign(f.settings.homeland, { enabled: true, workshopEnabled: false, buyFurniture: true, furniturePriceOrder: 'highFirst', autoDecorate: true });
     f.state.home.task = [1, 2];
     f.state.furnitureShop = [['木地板', 20], ['铁皮墙', 40]].map(([id, num], index) => ({
       id: index + 1, asset: { id, num: 1 }, price: { id: '家园币', num }, buyTimes: 0, limitBuyTimes: 1,
@@ -124,6 +124,49 @@ try {
     assert.deepEqual(f.state.home.orna.map(row => row.ornaId), [30001, 40001]);
     assert.equal(f.ledger.snapshot().counters.homelandCoins, 60);
     assert.equal((await read(f)).actions.some(row => row.kind === 'autoDecorate'), false);
+  });
+  await test('收集优先按套装和价格逐件补缺，已摆放、库存和购买记录均可防重', async () => {
+    const f = h.fixture();
+    Object.assign(f.settings.homeland, { enabled: true, workshopEnabled: false, buyFurniture: true });
+    const prices = [10, 40, 20, 2, 3, 4];
+    const pieces = prices.map((price, i) => ({ id: 30001 + i, name: '家具' + i, furnitureId: '家具' + i, suitId: i === 0 ? 2 : 1 }));
+    const config = { ...h.config, tables: { ...h.config.tables, HomelandHouseSuitCfg: { data: [{ id: 1, name: '铁皮房' }, { id: 2, name: '圣托里尼' }] },
+      HomelandFurnitureCfg: { data: pieces }, HomelandShopCfg: { data: pieces.map((p, i) => ({ id: i + 1, furnitureId: p.furnitureId, unlockLevel: 1, price: ['家园币', prices[i]] })) } } };
+    f.state.furnitureShop = pieces.map((p, i) => ({ id: i + 1, asset: { id: p.furnitureId, num: 1 }, price: { id: '家园币', num: prices[i] }, buyTimes: i === 5 ? 1 : 0, limitBuyTimes: 5 }));
+    f.state.furnitureStock = { 家具3: 1 };
+    f.state.home.orna = [{ ornaId: pieces[4].id, floor: 1, index: 1 }];
+    await runHomeland(f.client, config, f.options);
+    assert.deepEqual(f.state.writes.map(row => row.body.id), [3, 2, 1]);
+    assert.equal(f.ledger.snapshot().counters.homelandCoins, 70);
+  });
+  await test('月卡自动提交与手动接管设置均会阻止重复交单，发送前重新核对', async () => {
+    for (const mode of ['both', 'submit', 'detect']) {
+      const f = h.fixture();
+      Object.assign(f.settings.homeland, { enabled: true, submitOrders: true, cardAutomation: mode });
+      f.state.finishOrderCount = 20;
+      f.state.cards = [{ type: 1, endTime: Math.floor(Date.now() / 1000) + 3600 }];
+      f.state.beforeRead = name => {
+        if (name === 'DualCombineInfoRequest' && f.state.calls.includes('MonthCardRequest')) {
+          f.state.finishOrderCount++;
+          f.state.orders = [];
+        }
+      };
+      const result = await runHomeland(f.client, h.config, f.options);
+      if (mode === 'detect') assert(result.some(row => /让出本次/.test(row.message)));
+      assert(!f.state.writes.some(row => row.name === 'DualCombineSubmitOrderRequest'));
+      assert.equal(f.ledger.snapshot().uncertain, 0);
+    }
+  });
+  await test('未满20单、月卡过期及月卡有效但棋盘稳定时脚本继续交单', async () => {
+    for (const [count, endTime] of [[19, -1], [20, 1], [20, -1]]) {
+      const f = h.fixture();
+      Object.assign(f.settings.homeland, { enabled: true, submitOrders: true });
+      f.state.finishOrderCount = count;
+      f.state.cards = [{ type: 1, endTime }];
+      assert.equal((await execute(f, 'submitOrders', { automatic: true })).status, 'confirmed');
+      assert.equal(f.state.calls.includes('MonthCardRequest'), count >= 20);
+      assert.equal(f.state.writes.filter(row => row.name === 'DualCombineSubmitOrderRequest').length, 1);
+    }
   });
   await test('现货交单与仓库取出不会消费锁定物品，不同批次同一订单仍可完成', async () => {
     const f = h.fixture(); assert.equal((await execute(f, 'submitOrders')).status, 'confirmed');

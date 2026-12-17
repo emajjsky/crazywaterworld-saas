@@ -16,6 +16,7 @@ const plain = value => value !== null && typeof value === 'object' && !Array.isA
 function portableAccount(account) {
   return structuredClone({ ...Object.fromEntries(['id', 'label', 'url', 'login', 'loginFrameHex',
     'source', 'capturedAt', 'addedAt', 'lastSeen'].map(key => [key, account[key] ?? null])),
+    ...(account.profileWorldId ? { profileWorldId: account.profileWorldId } : {}),
     ...(account.roleId ? { roleId: account.roleId } : {}) });
 }
 
@@ -77,7 +78,12 @@ export function parseAccountBackup(document) {
     delete account.automation;
     accountKey(account.id);
     const roleId = worldProfileId(account);
-    if (row.id !== account.id && !(roleId && row.id === roleId)) fail('账号标识与登录凭据或渠道不一致');
+    if (row.profileWorldId != null) {
+      if (!account.roleId || !Number.isSafeInteger(row.profileWorldId) || row.profileWorldId <= 0
+        || row.id !== worldProfileId(account, row.profileWorldId)) fail('原始角色入口无效');
+      account.profileWorldId = row.profileWorldId;
+    }
+    if (!account.profileWorldId && row.id !== account.id && !(roleId && row.id === roleId)) fail('账号标识与登录凭据或渠道不一致');
     account.id = row.id;
     if (ids.has(account.id) || roleId && roles.has(roleId)) fail('文件中包含重复账号');
     if (roleId) roles.add(roleId);
@@ -117,14 +123,19 @@ function importPlan(document) {
   for (const { account, settings } of backup.accounts) {
     const importedId = account.id;
     const profiles = loginProfiles(next, account);
-    const existing = matchingProfile(next, account);
+    const existing = matchingProfile(next, account, account.login.worldId, account.roleId);
     if (existing) {
+      if (existing.roleId && account.roleId && existing.roleId !== account.roleId) throw Error('备份角色编号与本机角色不一致');
       account.id = existing.id;
-      if (!worldNumber(account.login.worldId) && worldNumber(existing.login.worldId)) {
+      delete account.profileWorldId;
+      if ((!worldNumber(account.login.worldId) || existing.roleId && account.roleId === existing.roleId) && worldNumber(existing.login.worldId)) {
         account.login.worldId = existing.login.worldId;
         account.loginFrameHex = null;
       }
-    } else if (profiles.some(row => row.id === importedId)) account.id = worldProfileId(account);
+    } else if (profiles.some(row => row.id === importedId)) {
+      account.id = worldProfileId(account);
+      delete account.profileWorldId;
+    }
     baseline.push(profiles.map(row => [row.id, row.login.worldId]));
     if (importedId === backup.activeId) activeId = account.id;
     const index = next.accounts.findIndex(row => row.id === account.id);

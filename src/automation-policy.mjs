@@ -121,6 +121,7 @@ export function nativePreferenceEnabled(settings, key) {
     dailyRewards: () => settings.dailies.enabled && (settings.dailies.claimTasks || settings.arena?.claimTask || settings.league?.claimTask),
     chests: () => settings.dailies.enabled && (settings.dailies.claimDailyChest || settings.dailies.claimWeeklyChest),
     gift: () => settings.dailies.enabled && settings.dailies.claimGift,
+    onlineRewards: () => settings.dailies.enabled && settings.schedule.onlineRewards,
     monthCardDaily: () => settings.dailies.enabled && settings.schedule.monthCardDaily,
     seasonCardDaily: () => settings.dailies.enabled && settings.schedule.seasonCardDaily,
     tasks: () => settings.loop.tasks || (settings.loop.world && settings.resident.rewards),

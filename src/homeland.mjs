@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { clock, dayOf, digest, natural, positive, table } from './activity-actions.mjs';
 import { exactAutomationId, createActionGuard } from './automation-policy.mjs';
 import { toNumber } from './client.mjs';
@@ -25,11 +26,38 @@ const requests = {
   buyFurniture: ['HomelandShopBuyRequest'], autoDecorate: ['HomelandPutRequest', 'HomelandPutResponse'],
 };
 const settingsOf = options => ({ ...HOMELAND_DEFAULTS, ...(options.getSettings?.() ?? options.settings)?.homeland });
+// 微信第 80 版的两个开关仅保存在客户端，工坊界面每 500 毫秒检查一次。
+// 手动指定接管范围时始终让出对应操作。其余操作在月卡生效时给游戏留出一个周期。
+const workshopMoves = new Set(['mergeOrders', 'takeWarehouse', 'warehouseBuffer']);
+function cardReason(kind, pref) {
+  if (workshopMoves.has(kind) && ['merge', 'both'].includes(pref.cardAutomation)) return '已指定游戏接管自动合成，脚本暂停合成和仓库调度';
+  if (kind === 'submitOrders' && ['submit', 'both'].includes(pref.cardAutomation)) return '已指定游戏接管自动交单';
+  return '';
+}
+const workshopStamp = info => digest([info.cells, info.warehouse, info.orders, info.finishOrderCount]);
+async function checkWorkshopActivity(client, options, kind, state, final) {
+  if (!options.automatic || !(workshopMoves.has(kind) || kind === 'submitOrders') || !final.workshopStamp) return;
+  const normal = client.protocol.MonthCardType?.MONTH_CARD_NORMAL;
+  if (!positive(normal)) throw Error('普通月卡类型未同步，暂停工坊操作');
+  const cards = list((await read(client, options, 'MonthCard')).cardItem, '普通月卡');
+  const matches = cards.filter(card => card.type === normal);
+  if (!matches.length) return;
+  const end = matches[0].endTime;
+  if (matches.length !== 1 || !Number.isSafeInteger(end)) throw Error('普通月卡有效期未确认，暂停工坊操作');
+  if (end !== -1 && end <= clock(client)) return;
+  const changed = '游戏内棋盘或订单已变化，脚本已让出本次工坊操作';
+  if (state.workshopStamp !== final.workshopStamp) throw Error(changed);
+  const remaining = 600 - (performance.now() - final.workshopReadAt);
+  if (remaining > 0) await delay(remaining);
+  const current = await read(client, options, 'DualCombineInfo');
+  if (workshopStamp(current) !== final.workshopStamp) throw Error(changed);
+}
 const homeKinds = new Set(['upgrade', 'unlockFloors', 'clean', 'tech', 'buyFurniture', 'autoDecorate']);
 function automaticAction(action, pref) {
   const { kind, expected } = action;
   if (!homeKinds.has(kind) && !pref.workshopEnabled) return false;
   switch (kind) {
+    case 'buyFurniture': return pref.buyFurniture && pref.furniturePriceOrder === expected.orderMode;
     case 'paidStamina': return pref.buyWorkshopSupplies && expected.bought < pref.dailyPaidStamina;
     case 'paidStaminaBox': return pref.buyWorkshopSupplies && expected.bought < pref.dailyStaminaBoxes;
     case 'mergeOrders': return expected.forOrganize ? pref.autoOrganize : pref.autoMerge;
@@ -108,6 +136,8 @@ async function snapshot(client, config, options) {
   const task = list(home.task ?? [], '打扫进度').map(id => count(id, '打扫任务编号'));
   const feat = count(home.feat ?? 0, '家园功勋');
   const workshop = await read(client, options, 'DualCombineInfo');
+  const workshopReadAt = performance.now();
+  const stamp = options.automatic && workshop.finishOrderCount >= 20 ? workshopStamp(workshop) : null;
   const cells = list(workshop.cells, '工坊棋盘');
   const cellIds = cells.map(cell => count(cell.cellId, '棋盘格子'));
   if (new Set(cellIds).size !== cellIds.length || cells.some(cell => ![0, 1, 2].includes(cell.state))) throw Error('棋盘格子状态无效');
@@ -145,7 +175,7 @@ async function snapshot(client, config, options) {
   if (coins.length > 1) throw Error('家园币库存记录重复');
   const now = clock(client);
   if (dayOf(now) !== startingDay) throw Error('家园读取期间跨日，请重新检查');
-  return { level, floor, techLevel, task, feat, board, cells: mergeCells, warehouse, warehouseCapacity, orders, products, spent, heroes,
+  return { workshopReadAt, workshopStamp: stamp, level, floor, techLevel, task, feat, board, cells: mergeCells, warehouse, warehouseCapacity, orders, products, spent, heroes,
     coins: coins.length ? count(coins[0].num, '家园币') : 0, stamina, items, furnitureShop, ornas,
     diamonds: diamonds.length === 1 && natural(toNumber(diamonds[0].amount)) ? toNumber(diamonds[0].amount) : null,
     freeStaminaTime: count(workshop.lastFreeStaminaTime ?? 0, '免费体力时间'),
@@ -256,6 +286,7 @@ function plan(config, state, options) {
   const pending = recordsFor(options).filter(([, row]) => !fullyConfirmed(row.details?.expected ?? {}, state, config) && !oldDailyClaim(row.details?.expected, state));
   const used = options.ledger?.snapshot().counters.homelandCoins ?? 0;
   const add = (kind, target, body, detail, coinCost = 0, reason = '', evidence = {}) => {
+    reason ||= cardReason(kind, pref);
     if (kind === 'takeWarehouse') evidence = { ...evidence, transferState: digest([state.cells, state.warehouse]) };
     const expected = { kind, target, ...evidence, ...(coinCost ? { coinCost, coinsBefore: state.coins } : {}) };
     const token = digest([scope, expected, body, coinCost]);
@@ -608,6 +639,8 @@ function plan(config, state, options) {
     return stock.length === 1 && natural(toNumber(stock[0].num)) ? toNumber(stock[0].num) : null;
   };
   if (pref.buyFurniture) {
+    const collect = pref.furniturePriceOrder === 'collectionFirst';
+    const suits = new Map((config.tables.HomelandHouseSuitCfg?.data ?? []).filter(row => positive(row.id)).map(row => [row.id, row.name]));
     const offers = table(config, 'HomelandShopCfg').flatMap(row => {
       const matches = state.furnitureShop.filter(product => product.id === row.id);
       const [product] = matches;
@@ -619,12 +652,18 @@ function plan(config, state, options) {
         || product.asset?.id !== row.furnitureId || product.asset.type !== 0 || toNumber(product.asset.num) !== 1
         || state.level < Math.max(row.unlockLevel, product.homelandLv) || product.vipLevel !== 0 || product.dan !== 0
         || !natural(product.buyTimes) || !positive(product.limitBuyTimes) || product.buyTimes >= product.limitBuyTimes) return [];
+      if (owned > 0 || product.buyTimes > 0 || state.ornas.some(orna => orna.ornaId === piece.id)) return [];
+      if (collect && !suits.has(piece.suitId)) return [];
       return [{ row, product, piece, price, owned }];
     });
-    offers.sort((a, b) => (pref.furniturePriceOrder === 'lowFirst' ? a.price - b.price : b.price - a.price) || a.row.id - b.row.id);
+    offers.sort((a, b) => (collect ? a.piece.suitId - b.piece.suitId : 0)
+      || (pref.furniturePriceOrder === 'highFirst' ? b.price - a.price : a.price - b.price) || a.row.id - b.row.id);
     for (const { row, product, piece, price, owned } of offers) {
-      add('buyFurniture', row.id, { id: row.id, num: 1 }, `购买${piece.name}`, price, '',
-        { bought: product.buyTimes, assetId: row.furnitureId, owned, spentBefore: state.spent });
+      const prefix = collect ? `${suits.get(piece.suitId)} · ` : '';
+      add('buyFurniture', row.id, { id: row.id, num: 1 }, `${prefix}购买${piece.name}`, price, '',
+        { bought: product.buyTimes, assetId: row.furnitureId, owned, spentBefore: state.spent, orderMode: pref.furniturePriceOrder });
+      // 每次只规划一件，确认库存和预算后重新排序，不跨套装抢购更廉价的单品。
+      if (collect) break;
     }
   }
   if (pref.autoDecorate && state.placed < Math.floor((current?.capacity ?? 0) / 100)) {
@@ -805,12 +844,13 @@ export async function executeHomeland(client, config, options) {
     const fresh = plan(config, final, { ...options, clientProtocol: client.protocol,
       heldKey: action.expected.rubyCost ? action.key : undefined }).actions.find(row => row.id === id);
     if (!fresh || fresh.token !== token || fresh.reason) throw Object.assign(Error(fresh?.reason || '发送前家园状态已变化'), { notSent: true });
+    await checkWorkshopActivity(client, { ...options, enabled: permitted }, action.kind, state, final);
     hold = action.expected.rubyCost ? ticket : ledger.reserve(action.coinCost ? { homelandCoins: action.coinCost } : {},
       { homelandCoins: settingsOf(options).dailyCoinLimit }, {}, reservation);
     const beforeSend = () => {
       const latest = settingsOf(options);
       const current = options.getSettings?.() ?? options.settings;
-      if (!permitted() || (action.expected.day !== undefined && dayOf(clock(client)) !== action.expected.day)
+      if (!permitted() || cardReason(action.kind, latest) || (action.expected.day !== undefined && dayOf(clock(client)) !== action.expected.day)
         || (action.expected.rubyCost && (!current?.resources?.allowDiamonds || final.diamonds === null
           || final.diamonds - (ledger.pendingCounters().diamonds ?? 0) < current.resources.diamondThreshold
           || ledger.snapshot().counters.diamonds > current.resources.diamondDailyLimit
@@ -890,6 +930,15 @@ export async function runHomeland(client, config, options) {
       reconcile(options, state, config);
       const view = plan(config, state, { ...options, clientProtocol: client.protocol });
       const current = settingsOf(options);
+      if (i === 0) {
+        for (const [key, kind] of [['autoMerge', 'mergeOrders'], ['submitOrders', 'submitOrders']]) {
+          const message = cardReason(kind, current);
+          if (current.workshopEnabled && current[key] && message) report({ skipped: true, taskKey: 'homeland.' + key, message });
+        }
+        if (current.buyFurniture && current.furniturePriceOrder === 'collectionFirst' && !config.tables.HomelandHouseSuitCfg?.data?.length) {
+          report({ skipped: true, taskKey: 'homeland.buyFurniture', message: '缺少家具套装配置，请更新游戏资源，已暂停补齐收集' });
+        }
+      }
       const configuredKinds = ['freeStamina', 'freeBox', 'submitOrders', 'produceMaterials', 'upgrade', 'unlockFloors', 'clean', 'tech', 'buyFurniture', 'autoDecorate']
         .filter(kind => current[kind] === true);
       const observeConfigured = () => {

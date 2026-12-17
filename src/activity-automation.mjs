@@ -77,7 +77,7 @@ export function weeklyActivityEnabled(settings, type) {
 const supplyTypes = [4, 6, 7];
 
 export function activityTaskEnabled(settings, key) {
-  if (key === 'weekSupplyFree') return supplyTypes.some(type => weeklyActivityEnabled(settings, type));
+  if (key === 'weekSupplyFree') return settings?.schedule?.weekSupplyFree === true || supplyTypes.some(type => weeklyActivityEnabled(settings, type));
   const control = taskControls.get(key);
   return !control || controlEnabled(settings, control.key);
 }

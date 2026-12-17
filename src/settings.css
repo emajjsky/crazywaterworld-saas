@@ -313,3 +313,29 @@
 #config-history-dialog[aria-busy=true] .history-action { opacity:.55; cursor:wait }
 .history-full { padding:8px 10px; border:1px solid var(--border); border-radius:8px }
 .history-full pre { max-height:36dvh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:8px; font-size:12px }
+
+/* 联盟科技按游戏分类展开，每项只显示一个勾选框和独立的目标等级。 */
+.config-tech { min-width:0; font-size:14px }
+.config-tech-tools,.config-tech-category>summary,.config-tech-item,.config-tech-item label { display:flex; align-items:center; gap:8px }
+.config-tech-tools { min-height:32px; flex-wrap:wrap; color:var(--muted-foreground); font-size:13px }
+.config-tech-tools>span { flex:1; min-width:9em }
+.config-tech-tools button { background:transparent; padding:4px 6px; font-size:13px; color:var(--foreground); cursor:pointer }
+.config-tech-tools button:disabled { color:var(--muted-foreground); opacity:.55; cursor:default }
+.config-tech-tools button:enabled:hover { text-decoration:underline }
+.config-tech-category { margin-top:6px; background:var(--background); border:1px solid var(--border); border-radius:8px }
+.config-tech-category>summary { padding:11px 14px; cursor:pointer; list-style:none }
+.config-tech-category>summary::-webkit-details-marker { display:none }
+.config-tech-category>summary strong { font-weight:500; flex:1 }
+.config-tech-category>summary span { font-size:13px; color:var(--muted-foreground); font-variant-numeric:tabular-nums }
+.config-tech-category>summary::after { content:''; width:7px; height:7px; margin:0 3px 3px 6px; border:0; border-right:2px solid var(--muted-foreground); border-bottom:2px solid var(--muted-foreground); transform:rotate(45deg) }
+.config-tech-category[open]>summary::after { transform:rotate(225deg); margin:3px 3px 0 6px }
+.config-tech-category .config-tech-tools { padding:0 8px; justify-content:flex-end; border-top:1px solid var(--border) }
+.config-tech-group { padding:0 14px 10px }
+.config-tech-group-title { font-size:13px; color:var(--muted-foreground); padding:3px 0 }
+.config-tech-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); column-gap:24px }
+.config-tech-item { min-height:40px; justify-content:space-between; border-bottom:1px solid var(--border) }
+.config-tech-item label:first-child { flex:1; cursor:pointer; min-height:36px; min-width:0 }
+.config-tech-item input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--foreground) }
+.config-tech-item .config-tech-target { flex:none; gap:5px; color:var(--muted-foreground); font-size:12px }
+.config-tech-target[hidden] { display:none }
+.config-tech-item .config-tech-target input { width:60px; height:30px; min-width:0; padding:3px 5px; border-radius:6px; font-size:14px; color:var(--foreground); border:1px solid var(--border); background:var(--background) }

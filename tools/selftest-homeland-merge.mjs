@@ -24,6 +24,25 @@ const mergeAction = async f => (await read(f)).actions.find(row => row.kind === 
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('通过：' + name); };
 try {
+  await test('月卡已接管合成时脚本让出整理与合成，单独开启月卡交单不会误停合成', async () => {
+    for (const mode of ['merge', 'both', 'detect', 'submit']) {
+      const f = setup(['鱼1', '鱼1'], []);
+      Object.assign(f.settings.homeland, { cardAutomation: mode, autoOrganize: true });
+      if (mode === 'detect') {
+        f.state.finishOrderCount = 20;
+        f.state.cards = [{ type: 1, endTime: -1 }];
+        f.state.beforeRead = name => {
+          if (name === 'DualCombineInfoRequest' && f.state.calls.includes('MonthCardRequest')) {
+            f.state.cells[0].piece = undefined;
+            f.state.cells[1].piece = { uid: 10, pieceCfgId: '鱼2' };
+          }
+        };
+      }
+      const result = await run(f);
+      if (mode === 'detect') assert(result.some(row => /让出本次/.test(row.message)));
+      assert.equal(f.state.writes.some(row => row.name === 'DualCombineMoveRequest'), mode === 'submit');
+    }
+  });
   await test('闲置棋子整理保留非零来源格号，并支持合成半格棋子', async () => {
     for (const targetState of [1, 2]) {
       const f = setup([], []);

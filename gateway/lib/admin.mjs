@@ -26,7 +26,7 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
       id: account.id,
       label: account.label ?? '',
       nickname: account.lastSeen?.nickname ?? '',
-      worldId: account.login?.worldId ?? account.lastSeen?.worldId ?? null,
+      worldId: account.lastSeen?.worldId || account.login?.worldId || null,
       level: account.lastSeen?.level ?? null,
       source: account.source ?? '',
       addedAt: account.addedAt ?? null,

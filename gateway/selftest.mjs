@@ -465,9 +465,10 @@ try {
     const userDir = path.join(dataDir, 'users', uid);
     fs.mkdirSync(userDir, { recursive: true });
     fs.writeFileSync(path.join(userDir, 'accounts.json'), JSON.stringify({ version: 1, activeId: 'acc1',
-      accounts: [{ id: 'acc1', label: '已有账号', url: 'ws://fixture.invalid', source: 'phone',
+      accounts: [{ id: 'acc1', label: '已有账号', url: 'ws://fixture.invalid', source: 'phone', lastSeen: { worldId: 1001022 },
         login: { worldId: 1001001, eworldParams: { openId: 'fixture' } } }] }));
     const adminUsers = await (await jsonRequest(adminBase, '/api/admin/users', 'GET', undefined, adminJar)).json();
+    assert.equal(adminUsers.users.find(row => row.id === uid).gameAccount.worldId, 1001022, '后台展示合服后的实际区服');
     assert.equal(adminUsers.users.find(row => row.id === uid).gameAccountCount, 1, '管理员应看到用户已绑定角色数量');
     const res = await fetch(`${userBase}/api/accounts/phone-login/save`, { method: 'POST', headers: { 'content-type': 'application/json', ...userJar.header() }, body: '{}' });
     assert.equal(res.status, 400);

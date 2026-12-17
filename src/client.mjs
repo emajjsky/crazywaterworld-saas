@@ -199,6 +199,7 @@ export class GameClient extends EventEmitter {
     socket.onclose = (event) => { if (this.socket === socket) this.onClose(event); };
     socket.onerror = () => { if (this.socket === socket) this.failConnection('游戏连接网络异常', 'network'); };
 
+    this.onlineSinceMs = Date.now();
     this.setState('READY', `player=${body.playerInfo?.nickname ?? ''} initSeqNo=${body.initSeqNo}`);
     if (this.stopping || this.socket !== socket) throw Object.assign(new Error('client stopped'), { recoverable: false });
     this.lastPingTimestamp = 0;

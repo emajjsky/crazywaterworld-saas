@@ -691,7 +691,7 @@ test('任务与领奖沿用图鉴偏好，VIP 全部档位共用一个开关', (
   draft.schedule.fishBook = true;
   f.renderPage();
   const rewards = f.editor.groups.get('rewards');
-  for (const key of ['schedule.monthCardDaily', 'schedule.seasonCardDaily']) {
+  for (const key of ['schedule.onlineRewards', 'schedule.monthCardDaily', 'schedule.seasonCardDaily']) {
     const cards = rewards.fields.filter(field => field.key === key);
     assert.equal(cards.length, 1);
     assert.equal(cards[0].kind, 'switch');
@@ -735,7 +735,7 @@ test('世界Boss领奖只在世界分组出现，首战派遣与领奖独立控�
   assert(visible(reward.node), '关闭首战后领奖仍可编辑');
   const ids = [...f.editor.groups.values()].filter(item => item.category === 'daily').map(item => item.id);
   const daily = ids.indexOf('daily-actions');
-  assert.deepEqual(ids.slice(daily - 2, daily + 3), ['league', 'arena', 'daily-actions', 'discount-shop', 'ad-rewards']);
+  assert.deepEqual(ids.slice(daily - 3, daily + 3), ['league', 'arena', 'expedition', 'daily-actions', 'discount-shop', 'ad-rewards']);
   assert.deepEqual(f.editor.groups.get('arena').fields.map(field => field.key), ['schedule.arena', 'arena.challengeHigher', 'arena.challengeLimit', 'arena.target', 'arena.maxPowerRatio', 'arena.fallbackWeakest', 'arena.sweepLower', 'arena.sweepLimit', 'arena.claimTask']);
   assert.deepEqual(f.editor.groups.get('league').fields.map(field => field.key),
     ['schedule.leagueChallenge', 'league.maxPowerRatio', 'league.dailyBattleLimit', 'league.claimTask', 'schedule.leagueCollect', 'schedule.leaguePassRewards']);

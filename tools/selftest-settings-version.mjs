@@ -836,7 +836,7 @@ try {
         takeWarehouse: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
         workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, coinRewardLevel: 5,
         buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0, buyFurniture: false,
-        furniturePriceOrder: 'highFirst', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
+        furniturePriceOrder: 'collectionFirst', cardAutomation: 'detect', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
         keepCoins: 0, keepStamina: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };
       expected.cityWar.followAssembly = false;
       expected.schedule.afkUpgrade = false;
@@ -847,11 +847,14 @@ try {
       Object.assign(expected.pet, { levelUp: false, levelUids: [] });
       expected.treasure.chasePlayerIds = [];
       expected.alliance.memberIds = [];
+      expected.alliance.techLevels = {};
       for (const group of ['alliance', 'pirate', 'worldBoss']) expected[group].windows = [];
       expected.treasure.largeShips = ['1', '2'];
       expected.treasure.migrateIdleFleets = false;
       expected.resourceFields.autoUpgrade = false;
       expected.schedule.expedition = false;
+      expected.expedition = defaultSettings().expedition;
+      expected.schedule.onlineRewards = false;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       Object.assign(expected.farm, { plantingEnabled: false, plantMode: 'demand', seedFactory: false, speedUpSources: [] });
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
@@ -967,8 +970,20 @@ try {
     settings.schedule.expedition = true;
     assert.equal(migrateSettingsVersion(settings, 80).schedule.expedition, true);
   });
+  test('旧版家具价格顺序保持不变，在线奖励默认关闭，月卡默认为自动识别', () => {
+    for (const order of ['highFirst', 'lowFirst']) {
+      const settings = defaultSettings();
+      delete settings.schedule.onlineRewards;
+      delete settings.homeland.cardAutomation;
+      settings.homeland.furniturePriceOrder = order;
+      const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 82, settings });
+      assert.equal(migrated.homeland.furniturePriceOrder, order);
+      assert.equal(migrated.schedule.onlineRewards, false);
+      assert.equal(migrated.homeland.cardAutomation, 'detect');
+    }
+  });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 81);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 84);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

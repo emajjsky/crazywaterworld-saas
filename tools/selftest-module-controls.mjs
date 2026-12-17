@@ -198,7 +198,7 @@ try {
         'schedule.tradeTasks':'merchantRewards','guildFort.enabled':'guildFort','guildShip.enabled':'guildShip','heroRaid.enabled':'heroRaid'}))
         assert(row(key).condition.includes(recorded[source]),key);
       assert(row('schedule.weekCharge').blockedBy.includes('累计充值'));
-      assert.match(row('schedule.weekSupplyFree').condition,/幸运转盘、芯片活动、周翻牌/);
+      assert.deepEqual(row('schedule.weekSupplyFree').blockedBy, [], '补给达标不依赖其他周活动开关');
       assert.equal(row('radar.runEnabled').condition,'范围已开启');
       assert.equal(row('trials.ads').condition,'已关闭');
       assert(!app.sessions.get('module-a').client);

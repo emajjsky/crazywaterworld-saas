@@ -16,7 +16,7 @@ import { watchHeroRaidPushes } from './hero-raid-automation.mjs';
 import { claimFestivalRewards, claimWeeklyRewards, claimVipDaily, festivalRewardKeys, weeklyRewardKeys, festivalRewardState, snowballState,
   compassState, weekChargeState, weekHeroStarState, weekFreePackState, syncFestivalDay } from './free-rewards.mjs';
 
-const weekNames = { 1: '勇士战令', 2: '累计充值', 3: '英雄升星', 4: '幸运转盘', 5: '不差钱商人', 6: '硅晶达标', 7: '周翻牌' };
+const weekNames = { 1: '勇士战令', 2: '累计充值', 3: '英雄升星', 4: '幸运转盘', 5: '不差钱商人', 6: '硅晶达标', 7: '周翻牌', 8: '补给达标' };
 const serverNow = client => (Date.now() + (client.serverClockOffsetMs || 0)) / 1000;
 const open = (activity, now) => activity.startTime <= now && now < activity.endTime;
 const linkageNames = { 28: '龙王罗盘', 29: '酆都法旨', 30: '驱邪除祟' };
@@ -29,7 +29,7 @@ const festivalEntries = {
   27: { name: '走江踏浪', taskKeys: ['riverScore', 'riverPass', 'riverHelp', 'snowballFree'], taskKey: 'riverScore' },
 };
 const weekTasks = { 1: ['weekPass'], 2: ['weekCharge'], 3: ['weekHeroStar'], 4: ['weekGift', 'weekTimes', 'weekLotterySpin'],
-  5: ['weekOrderFinal', 'weekOrderSubmit'], 6: ['weekChipFree'], 7: ['weekUniqueFree'] };
+  5: ['weekOrderFinal', 'weekOrderSubmit'], 6: ['weekChipFree'], 7: ['weekUniqueFree'], 8: ['weekSupplyFree'] };
 const weeklyId = row => `weekly:${row.type}:${row.period ?? 0}:${row.startTime}`;
 const linkageId = (row, sub) => `linkage:${exactAutomationId(row.activityId)}:${sub.subActivityType}`;
 

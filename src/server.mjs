@@ -15,6 +15,7 @@ import {checkFleetSettlement,invalidateFleetReports,outstandingFleets} from './f
 import {recoverFleetLineups, isFleetLineupRecord} from './fleet-lineups.mjs';
 import { recoverPirateHunts } from './pirate-recovery.mjs';
 import {readGuildTech,upgradeGuildTech} from './guild-tech.mjs';
+import { seasonOf } from './season-config.mjs';
 import {resourceFieldRows,resourceFieldTotals} from './resource-fields.mjs';
 import { readResourceFieldsOverview, previewResourceField, runResourceFieldShortcut, previewResourceFieldPlan, previewResourceFieldGiveUp, runResourceFieldGiveUp } from './resource-field-automation.mjs';
 import {activityRankCatalog,readActivityRanking} from './activity-rankings.mjs';
@@ -89,7 +90,7 @@ import { getProtocol, getProtocolSource } from './proto.mjs';
 import { protocolSourceInfo } from './protocol-source.mjs';
 import { PAGE } from './page.mjs';
 import { iconThumb } from './art-thumbs.mjs';
-import { listWorlds, enterWorld, describeRole } from './worlds.mjs';
+import { listWorlds, enterWorld, describeRole, connectSavedRole } from './worlds.mjs';
 import { collectState, summarize, formatState, ENTRY_QUERIES } from './game.mjs';
 import { claimRewards } from './claim-rewards.mjs';
 import { readAfkUpgrade } from './afk-upgrade.mjs';
@@ -146,7 +147,7 @@ import { captureManualProductionMaterialState, refreshOrderMaterialSpends } from
 import { createStageTask } from './stages.mjs';
 import { createChallengeRun } from './challenge-automation.mjs';
 import { runAction } from './actions.mjs';
-import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR, ACCOUNT_BINDING_LIMIT } from './accounts.mjs';
+import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, updateWorldEntry, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR, ACCOUNT_BINDING_LIMIT } from './accounts.mjs';
 import { ACCOUNT_BACKUP_MAX_BYTES, exportAccountBackup, previewAccountImport, importAccountBackup } from './account-backup.mjs';
 import { startCapture, stopCapture, captureState, inspectCaptureRecovery, recoverCapture, DEFAULT_PROXY_PORT } from './capture.mjs';
 import { createPhoneLogin, loadDeviceProfile, saveDeviceProfile, DEVICE_PROFILE_PATH } from './phone-login.mjs';
@@ -456,7 +457,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const idOfAccount = accountId(entry.credential);
     const hasProfiles = loginProfiles(store, entry.credential).length > 0;
     return entry.choices.map(choice => {
-      const existing = matchingProfile(store, entry.credential, choice.worldId);
+      const existing = matchingProfile(store, entry.credential, choice.worldId, uidText(choice.role.id));
       return {
         id: choice.id, accountId: idOfAccount, userName: entry.userName,
         profileId: existing?.id ?? (hasProfiles
@@ -472,7 +473,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   function selectedSession(entry, choice) {
     const store = loadStore();
     pinLegacyWorld(store, entry);
-    return sessions.get(matchingProfile(store, entry.credential, choice.worldId)?.id);
+    return sessions.get(matchingProfile(store, entry.credential, choice.worldId, uidText(choice.role.id))?.id);
   }
 
   function phonePreview(pending) {
@@ -533,12 +534,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function storeSelectedRole(store, { entry, choice }) {
     pinLegacyWorld(store, entry);
-    const existing = matchingProfile(store, entry.credential, choice.worldId);
+    const existing = matchingProfile(store, entry.credential, choice.worldId, uidText(choice.role.id));
     const credential = { ...entry.credential, login: { ...entry.credential.login, worldId: choice.worldId },
       loginFrameHex: toNumber(entry.credential.login.worldId) === choice.worldId ? entry.credential.loginFrameHex : null };
     const fallbackLabel = ['alipay', 'wechat', 'douyin'].includes(entry.credential.source) ? '未命名角色' : entry.userName;
     const label = existing?.label && existing.label !== existing.lastSeen?.nickname ? existing.label : choice.role.nickname || fallbackLabel;
-    const { account, created } = upsertAccount(store, credential, { label });
+    const { account, created } = upsertAccount(store, credential, { label, roleId: uidText(choice.role.id) });
     account.roleId = uidText(choice.role.id);
     account.automation = { ...account.automation, autoStart: autoStartEnabled(account), loginBlocked: false, loginRecovery: null };
     rememberSeen(account, { ...choice.role, nickname: choice.role.nickname || '未命名角色', worldId: choice.role.worldId || choice.worldId });
@@ -947,7 +948,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     let playerNames = {};
     try { playerNames = listedPlayerNames(session.id, settings); }
     catch (error) { emit(session, 'warn', '名单昵称记录暂不可读：' + error.message); }
-    return { settings, playerNames, revision: saved.revision, savedAt: saved.savedAt, baseRevision, compatibility, recovery: session.settingsRecovery, recoveryToken, catalog: ownedFleetCatalog(session,settingsCatalog(config)),
+    const season = seasonOf(session.player) || seasonOf(loadStore().accounts.find(row => row.id === session.id)?.lastSeen);
+    return { settings, playerNames, revision: saved.revision, savedAt: saved.savedAt, baseRevision, compatibility, recovery: session.settingsRecovery, recoveryToken, catalog: ownedFleetCatalog(session, settingsCatalog(config, { season })),
       tasks: automationTasks.filter(task => !retiredAutomationTasks.has(task.key) && !availability.hiddenTasks.includes(task.key)), rules: { ...settingsUiRules(), hiddenFields: availability.hiddenFields },
       usage: usageFor(session).snapshot(), pendingUsage: usageFor(session).pendingCounters(), running: session.loop.running };
   }
@@ -1724,6 +1726,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       const target = store.accounts.find((entry) => entry.id === account.id);
       if (!target) return;
       const role = describeRole(player);
+      const roleId = uidText(role?.id);
+      if (!target.roleId && roleId && !role.newRole) target.roleId = roleId;
       target.lastSeen = { nickname: role?.nickname ?? null, level: role?.level ?? null, power: role?.power ?? null, worldId: role?.worldId ?? null, at: new Date().toISOString() };
       if (!target.label && role?.nickname) target.label = role.nickname;
       saveStore(store);
@@ -1753,17 +1757,40 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
     }
     try {
-    const response = await client.connect(account.login);
+    let loginResult;
+    try {
+      loginResult = await connectSavedRole(client, account, {
+        active: () => !closing && session.client === client && session.generation === generation && !session.paused && !client.stopping,
+        canRefresh: worldId => !loginProfiles(loadStore(), account).some(row => row.id !== account.id &&
+          (sessions.get(row.id)?.client?.connected || sessions.get(row.id)?.connecting || worldId && toNumber(row.login.worldId) === worldId)),
+        onRefresh: () => emit(session, 'info', '原区服入口已变化，正在按角色编号重新核对区服列表'),
+      });
+      if (loginResult.worldId) {
+        const store = loadStore(), target = store.accounts.find(row => row.id === account.id);
+        if (!target || target.roleId !== account.roleId || accountId(target) !== accountId(account)
+          || toNumber(target.login.worldId) !== toNumber(account.login.worldId)) {
+          throw Object.assign(Error('账号记录已变化，已取消区服刷新'), { recoverable: false });
+        }
+        updateWorldEntry(target, loginResult.worldId);
+        saveStore(store);
+        emit(session, 'info', `原角色已核实，登录入口已刷新为 ${loginResult.worldId}`);
+      }
+    } catch (error) {
+      if (client.connected) client.stop();
+      // 维护和系统繁忙沿用有退避的重连流程，不把临时拒绝记成凭证失效。
+      const result = client.protocol?.LoginResult;
+      if ([result?.SERVER_MAINTAIN ?? 1, result?.SYSTEM_BUSY ?? 4].includes(error.loginResponse?.result)) {
+        client.stop();
+        throw Object.assign(Error('游戏服务器维护或繁忙，稍后重试'), { recoverable: true, cause: error });
+      }
+      throw error;
+    }
+    const { response } = loginResult;
     if (session.client !== client || session.generation !== generation || session.paused) {
       client.stop();
       throw new Error('连接已取消');
     }
     session.player = response.playerInfo || null;
-    if (account.roleId && uidText(session.player?.playerId ?? session.player?.id) !== account.roleId) {
-      client.stop();
-      session.player = null;
-      throw Object.assign(new Error('登录返回的角色与保存记录不一致，请在添加账号时重新选择角色'), { recoverable: false });
-    }
     watchResidentRefreshes(client,usageFor(session),session.player);
     client.send('LoginFinishRequest', {});
     if (readLineupRuntime(session.id).pending) {
@@ -4962,7 +4989,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         pinLegacyWorld(store, { credential: owner, choices, player: worlds.player });
         if (!payload) {
           json({ ...worlds, currentPlayer: worlds.player, recentWorlds: worlds.recentWorlds.map(world => ({
-            ...world, saved: Boolean(matchingProfile(store, owner, world.worldId)),
+            ...world, saved: Boolean(matchingProfile(store, owner, world.worldId, uidText(world.role?.id))),
           })) });
           return;
         }
@@ -4974,8 +5001,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const ids = requested.map(worldId => {
           const choice = choices.find(world => world.worldId === worldId);
           if (!choice) throw new Error('请选择该账号已有角色的登录区服');
-          const existing = matchingProfile(store, owner, worldId);
-          if (existing && toNumber(existing.login.worldId)) return existing.id;
+          const existing = matchingProfile(store, owner, worldId, uidText(choice.role.id));
+          if (existing && toNumber(existing.login.worldId)) {
+            updateWorldEntry(existing, worldId);
+            return existing.id;
+          }
           const { account: saved } = upsertAccount(store, {
             ...owner, login: { ...owner.login, worldId }, loginFrameHex: null,
           }, { label: choice.role.nickname, refreshCredentials: false });

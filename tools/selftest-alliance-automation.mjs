@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-alliance-auto-'));
 process.env.CW_DATA_DIR = root;
-const { createUsageLedger, defaultSettings } = await import('../src/automation-settings.mjs');
+const { createUsageLedger, defaultSettings, settingsCatalog, validateSettings, migrateSettingsVersion } = await import('../src/automation-settings.mjs');
 const { surveyBaseAutomation, baseDemands } = await import('../src/base-automation.mjs');
 const { runAllianceAutomation, allianceRecruitDemand, readAllianceRecruitDemand, allianceExchangeMaterial } = await import('../src/alliance-automation.mjs');
 const { guildMutualFixture } = await import('./fixtures/guild-mutual.mjs');
@@ -371,6 +371,55 @@ try {
     f.ledger = createUsageLedger('fixture-' + serial, { file: f.file }); await f.run(); assert.equal(writes, 1);
     assert.deepEqual(await readAllianceRecruitDemand(f.client, f.protocol, f.config, f.player, f.settings, { ledger: f.ledger }), []);
     count = 1; unknown = false; await f.run(); await f.run(); assert.equal(writes, 2);
+  });
+  await test('科技目录只展示本赛季，旧赛季按分类归并同名科技并校验单项上限', () => {
+    const config = loadConfig(), catalog = settingsCatalog(config, { season: 2 });
+    const resources = catalog.guildTech.filter(row => row.label === '资源地数量');
+    assert.equal(resources.length, 1);
+    assert.equal(resources[0].value, '2010104');
+    assert(resources[0].ids.includes('10104'));
+    assert.deepEqual(catalog.guildTech.filter(row => row.label === '汽油产量').map(row => row.category), ['世界发展', '职级科技']);
+    assert.equal(catalog.guildTech.filter(row => row.category === '世界战斗').length, 16);
+    assert(!catalog.guildTech.find(row => row.value === '2020101').ids.includes('20101'), '不能按编号尾数跨赛季误选战斗科技');
+    const legacy = defaultSettings(); delete legacy.alliance.techLevels;
+    legacy.alliance.techIds = ['10104', '2010104'];
+    const migrated = migrateSettingsVersion(legacy, 83);
+    assert.deepEqual(migrated.alliance.techIds, legacy.alliance.techIds);
+    assert.deepEqual(migrated.alliance.techLevels, {});
+    for (const level of [0, -1, 1.5, '10', resources[0].maxLevel + 1]) {
+      migrated.alliance.techLevels = { '2010104': level };
+      assert.throws(() => validateSettings(migrated, { catalog }), error => !!error.fields['alliance.techIds']);
+    }
+    migrated.alliance.techLevels = { '2010104': resources[0].maxLevel };
+    assert.deepEqual(validateSettings(migrated, { catalog }).alliance, migrated.alliance);
+  });
+  await test('科技达到单项上限后跳到下一项，取消选择或发送前调低上限不会写入', async () => {
+    const f = fixture(), actual = loadConfig(), p = f.settings.alliance;
+    Object.assign(p, { mutual: false, autoTech: true, techIds: ['10101', '2010102'], techLevels: { '10101': 10, '2010102': 1 } });
+    for (const name of ['GuildTechCfg', 'TechUnlockCfg', 'AdditionAttrOverviewCfg']) f.config.tables[name] = actual.tables[name];
+    const request = f.client.request, writes = [], levels = { 2010101: 9, 2010102: 0 };
+    let change;
+    f.client.request = async (name, body, response, timeout, beforeSend) => {
+      if (name === 'GuildTechInfoRequest') return { tech: Object.entries(levels).map(([id, level]) => ({ techId: Number(id), level })) };
+      if (name === 'SeasonTaskStageRequest') return { stage: 0 };
+      if (name === 'AllItemRequest') return { items: [{ itemId: '公会科技点', num: 1000000 }, { itemId: '联盟职级科技点', num: 1000000 }] };
+      if (name === 'UpgradeGuildTechRequest') {
+        change?.(); beforeSend(); writes.push(body.techId);
+        return { tech: { techId: body.techId, level: ++levels[body.techId] } };
+      }
+      return request(name, body, response);
+    };
+    await f.run(); await f.run(); await f.run();
+    assert.deepEqual(writes, [2010101, 2010102]);
+    p.techLevels['10101'] = 11;
+    change = () => { p.techLevels['10101'] = 10; };
+    await f.run(); assert.equal(p.techLevels['10101'], 10);
+    p.techLevels['10101'] = 11;
+    change = () => { p.techIds = []; };
+    await f.run(); await f.run();
+    assert.deepEqual(writes, [2010101, 2010102]);
+    assert.equal(f.ledger.snapshot().counters.allianceTech, 2);
+    assert.equal(f.ledger.snapshot().uncertain, 0);
   });
   await test('科技自动升级遵守选择、单级回执、持久日上限与未发送释放', async () => {
     const f = fixture(), actual = loadConfig(); f.settings.alliance.mutual = false; f.settings.alliance.autoTech = true;

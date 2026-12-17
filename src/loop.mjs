@@ -18,6 +18,7 @@ import { recoverLeagueOrder } from './league-order.mjs';
 import {claimGuildTitleReward} from './guild-title-rewards.mjs';
 import {runWorldBoss,claimWorldBossDamage} from './world-boss.mjs';
 import {recoverFleetLineups} from './fleet-lineups.mjs';
+import { claimOnlineReward } from './online-rewards.mjs';
 import { claimOpenRank, claimFestivalActive, claimReportRewards, claimLeagueCollect, claimLeaguePass, claimWeekSupply } from './missing-rewards.mjs';
 import { isMiningSilicon,  dispatchOrder, reserveDispatch, dispatchReservationReason, bridgeFleetReservations, legacyFleetReservationReason } from './fleet-availability.mjs';
 import { runAllianceRadar } from './alliance-radar.mjs';
@@ -207,6 +208,8 @@ export async function runLoop(client, protocol, {
   let meritCheckAt = 0;
   const meritNext = () => getSettings()?.seasonMerit?.enabled && !stop.aborted
     ? meritCheckAt * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
+  const onlineNext = () => isEnabled?.('onlineRewards') && nativePreferenceEnabled(getSettings(), 'onlineRewards')
+    ? (rewards.scheduledAt('onlineRewards') ?? 0) * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
   const worldOnlineNext = () => {
     if (!isEnabled?.('worldOnlineRewards')) return Infinity;
     return (rewards.scheduledAt('worldOnlineRewards') ?? 0) * 1000 - (client.serverClockOffsetMs || 0);
@@ -299,6 +302,10 @@ export async function runLoop(client, protocol, {
     }
     if (name === 'SCWarDeclaration' || name === 'SCCityWarTime') { recallStarts.cityWar = null; cityWarScan.invalidate(); }
     if (name === 'SCAssembleCity') cityWarScan.invalidate();
+    if (name === 'SCDailyTaskReset') {
+      rewards?.clearTask('onlineRewards');
+      if (isEnabled?.('onlineRewards')) scheduler.wake();
+    }
     if (name === 'SCCityWarTime' || name === 'SCDailyTaskReset') {
       rewards?.clearTask('worldOnlineRewards');
       if (isEnabled?.('worldOnlineRewards')) scheduler.wake();
@@ -348,12 +355,13 @@ export async function runLoop(client, protocol, {
     rewards.syncPreference('trialPaidSweep', [settings.trials?.paid, settings.trials?.paidPerRaidLimit,
       settings.trials?.dailyDiamondBudget, settings.resources?.diamondDailyLimit]);
     rewards.syncPreference('trialAdSweep', settings.trials?.ads);
+    rewards.syncPreference('onlineRewards', [settings.schedule?.onlineRewards, settings.dailies?.enabled]);
     rewards.syncPreference('expedition', [settings.schedule?.expedition, settings.loop.dailies, settings.dailies.enabled]);
     rewards.syncPreference('guildOrders', [settings.alliance?.recruitDailyLimit, player?.level, exactAutomationId(player?.guildId)]);
     rewards.syncPreference('guildFort', settings.guildFort);
     rewards.syncPreference('treasureDaily', settings.treasure);
     rewards.syncPreference('weeklyActivity', settings.weeklyActivity);
-    rewards.syncPreference('weekSupplyFree', [settings.activityAutomation?.weekLottery, settings.activityAutomation?.weekChip, settings.activityAutomation?.weekUnique]);
+    rewards.syncPreference('weekSupplyFree', [settings.schedule?.weekSupplyFree, settings.activityAutomation?.weekLottery, settings.activityAutomation?.weekChip, settings.activityAutomation?.weekUnique]);
   }
   const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; siliconVersion++;
     meritCheckAt = 0;
@@ -397,7 +405,7 @@ export async function runLoop(client, protocol, {
   scheduler.addCleanup(() => watchFleetMaintenance(client).hold([]));
   // Main-round checkpoints and the idle wait consult the same fleet deadlines.
   const mainScanNext = () => Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), radarScan.nextAt(), resourceFieldsNext());
-  scheduler.listen(client, 'pong', () => scheduler.wakeIfEarlier(Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), worldOnlineNext())));
+  scheduler.listen(client, 'pong', () => scheduler.wakeIfEarlier(Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), worldOnlineNext(), onlineNext())));
   const dispatchNext = () => dispatchSettingsPending ? 0 : Math.min(
     mainScanNext(), siliconNext(),
     fleetMaintenanceEnabled(getSettings()) ? maintenanceAt : Infinity,
@@ -505,6 +513,18 @@ export async function runLoop(client, protocol, {
       && (enabled(key) || Boolean((getSettings() || key === 'battleReportRewards') && aliases[key]?.some(enabled)));
     const serviceActive = key => isActivityTaskAvailable(key, client) && nativePreferenceEnabled(getSettings(), key)
       && (active(key) || Boolean((getSettings() || key === 'battleReportRewards') && aliases[key]?.some(active)));
+    async function checkOnline() {
+      if (onlineNext() > Date.now()) return;
+      rewards.defer('onlineRewards', rewards.now() + 60);
+      try {
+        const entry = await claimOnlineReward(client, config, player, {
+          ledger: usageLedger, enabled: () => serviceActive('onlineRewards'), scheduler: rewards,
+        });
+        summary.tasks.results.push(entry);
+        if (!entry.skipped) summary.tasks.planned++;
+        logReward({ ...entry, taskKey: 'onlineRewards' }, '日常');
+      } catch (error) { phaseFailure('tasks', '在线奖励', error, 'onlineRewards'); }
+    }
     async function checkWorldOnline() {
       if (worldOnlineNext() > Date.now()) return;
       // 读取失败时也留出退避时间。确定的开场、档位或重试时间由领取流程覆盖。
@@ -1606,12 +1626,13 @@ export async function runLoop(client, protocol, {
       if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), meritNext()),
+      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext()),
       runPending: async () => {
         await checkGuildShip();
         await checkMeritDue();
         if (mainScanNext() <= Date.now()) await checkDispatch();
         await checkWorldOnline();
+        await checkOnline();
       },
       afterStep: () => checkFactoryDue({ checkpoint: true }),
     });
@@ -1640,7 +1661,7 @@ export async function runLoop(client, protocol, {
             latest?.pirate?.enabled ? dailyWindowAt(latest.pirate.windows, roundStartedMs) : Infinity,
             latest?.worldBoss?.enabled || latest?.schedule?.worldBossRewards ? dailyWindowAt(latest.worldBoss?.windows, roundStartedMs) : Infinity,
           );
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), meritNext(),
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineNext(), meritNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
             antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
@@ -1653,6 +1674,7 @@ export async function runLoop(client, protocol, {
           // 推送或保存设置可能早于原定时间唤醒；必须重读当前到期时间与开关。
           await scheduler.runDue('guildShip', guildShipNext, checkGuildShip);
           await scheduler.runDue('dispatch', dispatchNext, checkDispatch);
+          await scheduler.runDue('onlineRewards', onlineNext, checkOnline);
           await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
           await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();

@@ -8,14 +8,122 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {EventEmitter} from 'node:events';
 import {automationWireId} from '../src/automation-policy.mjs';
 import {loadProtocol} from '../src/proto.mjs';
+import { BUNDLED_PROTOCOL } from '../src/protocol-source.mjs';
 import {createUsageLedger,defaultSettings,importAutomationSettings,SETTINGS_FORMAT} from '../src/automation-settings.mjs';
+import { claimOnlineReward } from '../src/online-rewards.mjs';
 import {claimOpenRank,claimFestivalActive,claimReportRewards,claimLeagueCollect,claimLeaguePass,claimWeekSupply,readWeekCalendar,rewardData} from '../src/missing-rewards.mjs';
 import {runWorldBoss,claimWorldBossDamage,readWorldBoss} from '../src/world-boss.mjs';
 import {reserveDispatch,fleetRecordReason,reconcileBossFleets,dispatchOrder} from '../src/fleet-availability.mjs';
-const protocol=loadProtocol(),root=fs.mkdtempSync(path.join(os.tmpdir(),'cw-missing-rewards-'));let total=0,serial=0;
+const protocol=loadProtocol(BUNDLED_PROTOCOL),root=fs.mkdtempSync(path.join(os.tmpdir(),'cw-missing-rewards-'));let total=0,serial=0;
 const reward={reward:{asset:[{id:'RUBY',num:20}]}},now=()=>Math.floor(Date.now()/1000),player={level:37,worldId:1001001};
 const test=async(name,fn)=>{await fn();total++;console.log('通过：'+name);};
-function fixture(handler){const client=new EventEmitter();client.connected=true;client.writes=[];client.request=async(n,b={},r)=>{assert(protocol[n],n);protocol[n].decode(protocol[n].encode(b).finish());const value=await handler(n,b,client);return r?protocol[r].decode(protocol[r].encode(value??{}).finish()):value;};const ledger=createUsageLedger('isolation',{file:path.join(root,++serial+'.json')}),output=[];return {client,ledger,output,options:{player,ledger,enabled:()=>true,report:e=>output.push(e)}};}
+function fixture(handler){const client=new EventEmitter();client.connected=true;client.writes=[];client.request=async(n,b={},r,_timeout,beforeSend)=>{beforeSend?.();assert(protocol[n],n);protocol[n].decode(protocol[n].encode(b).finish());const value=await handler(n,b,client);return r?protocol[r].decode(protocol[r].encode(value??{}).finish()):value;};const ledger=createUsageLedger('isolation',{file:path.join(root,++serial+'.json')}),output=[];return {client,ledger,output,options:{player,ledger,enabled:()=>true,report:e=>output.push(e)}};}
+await test('全渠道在线奖励独立计时，按具体奖励编号回读并处理跨日和回执丢失', async () => {
+  const tiers = [1, 120].map((time, index) => ({ id: '全渠道在线奖励' + (index + 1), time }));
+  const config = { tables: { AliPayOnlineRewardCfg: { data: tiers }, FreeRewardCfg: { data: tiers.map(t => ({ id: t.id, reward: [['金币', 1]] })) } } };
+  const got = new Set(), sent = [];
+  const f = fixture((name, body) => {
+    if (name === 'ChannelRewardInfoRequest') return { rewardInfo: [...got].map(rewardId => ({ rewardId, received: true })) };
+    assert.equal(name, 'GotChannelRewardRequest');
+    sent.push(body.rewardId);
+    got.add(body.rewardId);
+    if (sent.length === 2) throw Error('模拟回执丢失');
+    return reward;
+  });
+  const scheduler = rewardSchedule(f.client);
+  const run = () => claimOnlineReward(f.client, config, { ...player, playerId: 23 }, { ...f.options, scheduler });
+  f.client.serverClockOffsetMs = (scheduler.nextDay() - 3600 - now()) * 1000;
+  f.client.onlineSinceMs = Date.now() + 2000;
+  assert((await run()).skipped);
+  assert.equal(sent.length, 0);
+  f.client.onlineSinceMs = Date.now() - 2000;
+  assert((await run()).ok);
+  assert((await run()).skipped);
+  f.client.onlineSinceMs -= 120000;
+  assert((await run()).skipped, '长时间在线也不能提前领取后一档');
+  f.client.serverClockOffsetMs += 121000;
+  assert.equal((await run()).status, 'unknown');
+  assert((await run()).skipped);
+  assert(Object.values(f.ledger.keyRecords()).every(row => row.confirmed));
+  assert.deepEqual(sent, tiers.map(t => t.id));
+  got.clear();
+  f.client.serverClockOffsetMs += 86400000;
+  assert((await run()).ok);
+  assert.equal(sent.at(-1), tiers[0].id);
+});
+await test('新版在线福利按上一档的服务器领取时间跨日续计，等级不足时不请求', async () => {
+  const tiers = [1, 120, 180].map((time, i) => ({ time, id: '全渠道在线奖励' + (i + 1) }));
+  const config = { tables: { AliPayOnlineRewardCfg: { data: tiers }, FreeRewardCfg: { data: tiers.map(t => ({ ...t, reward: [['金币', 1]] })) } } };
+  const records = [], sent = [];
+  const f = fixture((name, body) => {
+    if (name === 'ChannelRewardInfoRequest') return { rewardInfo: records };
+    assert.equal(name, 'GotChannelRewardRequest');
+    sent.push(body.rewardId);
+    records.push({ rewardId: body.rewardId, received: true, gotTs: scheduler.now() });
+    return reward;
+  });
+  const scheduler = rewardSchedule(f.client), midnight = scheduler.nextDay();
+  const run = level => claimOnlineReward(f.client, config, { playerId: 12, level }, { ...f.options, scheduler });
+  f.client.onlineSinceMs = Date.now();
+  f.client.serverClockOffsetMs = (midnight + 10 - now()) * 1000;
+  assert.match((await run(1)).reason, /2 级/);
+  const previous = `channel-online:12:${midnight}:1`;
+  f.ledger.reserve({}, {}, {}, { uniqueKey: previous });
+  records.push({ rewardId: tiers[0].id, received: true, gotTs: midnight - 60 });
+  assert((await run(2)).skipped);
+  assert.equal(f.ledger.keyRecords()[previous].confirmed, true);
+  assert.equal(scheduler.scheduledAt('onlineRewards'), midnight + 60);
+  f.client.serverClockOffsetMs += 51000;
+  f.client.onlineSinceMs = Date.now();
+  assert((await run(2)).ok);
+  assert.deepEqual(sent, [tiers[1].id]);
+  assert.equal(scheduler.scheduledAt('onlineRewards'), records[1].gotTs + 180);
+});
+await test('挂机队列单独执行在线福利并尊重每日领奖总开关', async () => {
+  const id = '全渠道在线奖励1', settings = defaultSettings();
+  settings.schedule.onlineRewards = true;
+  const config = { tables: { AliPayOnlineRewardCfg: { data: [{ id, time: 1 }] }, FreeRewardCfg: { data: [{ id, reward: [['金币', 1]] }] } } };
+  const sent = [];
+  const f = fixture((name, body) => {
+    if (name === 'ChannelRewardInfoRequest') return { rewardInfo: sent.map(rewardId => ({ rewardId, received: true })) };
+    if (name === 'GotChannelRewardRequest') { sent.push(body.rewardId); return reward; }
+    throw Error('不应调用其他奖励 ' + name);
+  });
+  f.client.onlineSinceMs = Date.now() - 5000;
+  f.client.serverClockOffsetMs = (rewardSchedule(f.client).nextDay() - 3600 - now()) * 1000;
+  const run = () => runLoop(f.client, protocol, { config, player: { ...player, playerId: 23 }, rounds: 1, allowMutate: true,
+    isEnabled: key => key === 'onlineRewards', getSettings: () => settings, usageLedger: f.ledger });
+  await run(); assert.deepEqual(sent, []);
+  settings.dailies.enabled = true;
+  await run(); await run(); assert.deepEqual(sent, [id]);
+});
+await test('补给达标只领本期免费档，芯片开关不触发补给，旧协议不发写请求', async () => {
+  const config = { tables: { WeekSupplyPeriodCfg: { data: [{ periodId: '4001' }] }, WeekSupplyPackCfg: { data: [
+    { packId: 1001, price: 30, buyLimit: 3 }, { packId: 1000, price: 0, buyLimit: 1 }] } } };
+  const settings = defaultSettings();
+  settings.schedule.weekChipFree = true;
+  let got = false;
+  const writes = [];
+  assert.equal(protocol.ActWeekType.ACT_SUPPLY, 8);
+  const event = { type: 8, period: 4001, startTime: now() - 30, endTime: now() + 3600 };
+  const f = fixture((name, body) => {
+    if (name === 'WeekInfoRequest') return { activityTime: [event] };
+    if (name === 'WeekSupplyInfoRequest') return { gifts: got ? [{ giftId: 1000, paidTimes: 1 }] : [] };
+    assert.equal(name, 'WeekSupplyGotFreeRequest');
+    writes.push(body); got = true; return reward;
+  });
+  const run = () => claimWeekSupply(f.client, config, { ...f.options, getSettings: () => settings });
+  await run();
+  settings.schedule.weekSupplyFree = true;
+  await run();
+  assert.match(f.output.at(-1).reason, /协议/);
+  assert.deepEqual(writes, []);
+  f.client.protocol = protocol;
+  await run(); await run();
+  assert.deepEqual(writes, [{}]);
+  assert.equal(f.ledger.snapshot().uncertain, 0);
+  assert.equal(Object.values(f.ledger.keyRecords()).filter(row => row.confirmed).length, 1);
+});
 await test('剿匪榜和杀敌榜逐档领取，未达标不领，重复检查不重领',async()=>{
  for(const type of [3,4]){const got=[],f=fixture((n,b,c)=>{if(n==='OpenRankInfoRequest'){assert.equal(b.type,type);return {progress:200,endTime:now()+3600,gotRewardId:got};}assert.equal(n,'GotOpenRankRewardRequest');assert.equal(b.type,type);got.push(b.id);c.writes.push(n);return reward;});
  const config={tables:{[type===3?'OpenRankPirateTaskCfg':'OpenRankWarTaskCfg']:{data:[100,200,300].map(score=>({season:1,score}))}}};await claimOpenRank(f.client,config,f.options,type);await claimOpenRank(f.client,config,f.options,type);assert.deepEqual(got,[100,200]);assert.equal(f.client.writes.length,2);}

@@ -66,7 +66,7 @@ for (const [key,label,group,gates] of [
 const nativeKeys = new Set(['trialPaidSweep','trialAdSweep','diveEnhance','autoDive','salvageEnhance','autoSalvage','autoFish','fishEnhance','floaters','antiqueFloaters','cargo','farm','collect','finishUpgrade','build','buildSupply','upgrade','finishOrder','startProduce','speedUp','denyOrder','paidGold','dailyRewards','chests','gift','tasks']);
 const combatGroups = { arena: '竞技场', leagueChallenge: '积分赛', leagueCollect: '积分赛', leaguePassRewards: '积分赛', expedition: '远征' };
 for (const task of automationTasks) {
- if (task.key === 'monthCardDaily' || task.key === 'seasonCardDaily') {
+ if (task.key === 'onlineRewards' || task.key === 'monthCardDaily' || task.key === 'seasonCardDaily') {
    add('schedule.' + task.key, task.label, '任务与领奖', { gates: ['dailies.enabled'], taskKey: task.key });
    continue;
  }

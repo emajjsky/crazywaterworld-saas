@@ -83,7 +83,9 @@ export async function upgradeGuildTech(client,config,player,{techId,expectedLeve
   const key='manual-tech:'+who+':'+techId+':'+expectedLevel;
   const ticket=ledger.reserve(counters,limits,{},{uniqueKey:key,details:{kind:'manualGuildTech',identity:who,techId,beforeLevel:expectedLevel,cost:row.cost,itemId:row.itemId}});
   try{
-   const reply=await client.request('UpgradeGuildTechRequest',{techId},'UpgradeGuildTechResponse');
+   const reply=await client.request('UpgradeGuildTechRequest',{techId},'UpgradeGuildTechResponse',undefined,()=>{
+    if(!enabled()||identity(player)!==who)throw Object.assign(Error('科技设置或账号已变化，已取消升级'),{notSent:true});
+   });
    if(reply.tech?.techId!==techId||reply.tech?.level!==expectedLevel+1)throw Error('升级结果待确认，请稍后刷新，暂不重复提交');
    ledger.confirm(ticket);
    return{ok:true,label:row.name+'已升至'+reply.tech.level+'级',level:reply.tech.level,cost:row.cost};

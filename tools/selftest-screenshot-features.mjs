@@ -112,7 +112,7 @@ try {
   await test('全部新增参数具有界面入口，超凡英雄与联盟商船归属活动页并保留子项',()=>{
     const src=fs.readFileSync(new URL('../src/settings-ui.js',import.meta.url),'utf8');
     const { groups, activityFields }=newStateFunction(src.slice(0,src.indexOf('function configGet('))+'\nreturn {groups:configGroups,activityFields:activityOwnedSettings};')();
-    const fields=new Set(groups.flatMap(g=>g.fields.map(f=>f.key)));
+    const fields=new Set(groups.flatMap(g=>g.fields.flatMap(f=>[f.key, f.levelKey])));
     const s=defaultSettings();for(const group of ['alliance','guildFort','silicon'])for(const key of Object.keys(s[group])){
       if(key==='fleets')for(let i=0;i<3;i++)for(const name of Object.keys(s.silicon.fleets[i])){
         // 直接编辑已建成的实际舰队，不再用三个可重分配的编号槽位冒充已解锁队伍。

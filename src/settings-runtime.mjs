@@ -53,7 +53,7 @@ export function validateRuntimeSettings(settings, config) {
   if (!allowedValues) {
     const catalog = settingsCatalog(config);
     allowedValues = Object.fromEntries([...Object.keys(collections), 'crops'].map(name =>
-      [name, new Set(catalog[name].map(row => String(row.value)))]));
+      [name, new Set(name === 'guildTech' ? Object.keys(catalog.guildTechLimits) : catalog[name].map(row => String(row.value)))]));
     catalogCache.set(config, allowedValues);
   }
   const errors = {};

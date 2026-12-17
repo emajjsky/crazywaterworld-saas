@@ -8,6 +8,7 @@ import { failGuildGiftAttempt, readMutualAid } from './guild-mutual.mjs';
 import { guildAidGiftLimitKey } from './usage-ledger.mjs';
 import { claimGuildWelfare, claimMyGuildAid } from './guild.mjs';
 import { readGuildTech, upgradeGuildTech } from './guild-tech.mjs';
+import { canAutoUpgradeTech, guildTechCatalog } from './guild-tech-settings.mjs';
 import { readGuildOrderView, serviceGuildOrders } from './guild-orders.mjs';
 import { readOrderReservedStock, beginOrderMaterialSpend, cancelOrderMaterialSpend, confirmOrderMaterialOperation, refreshOrderMaterialSpends } from './order-reservations.mjs';
 
@@ -247,12 +248,15 @@ export async function runAllianceAutomation(client, protocol, config, player, { 
     if (getSettings().alliance.autoTech) await run('联盟科技自动升级', async () => {
       const p = getSettings().alliance;
       if ((ledger.snapshot().counters.allianceTech ?? 0) >= p.techDailyLimit) return;
+      if (!p.techIds?.length) return emit({ key: 'allianceTech', label: '联盟科技自动升级', skipped: true, reason: '尚未选择要升级的科技' });
       const view = await readGuildTech(client, config, player, { ledger });
-      const chosen = view.rows.find(row => row.canUpgrade && (!p.techIds?.length || p.techIds.includes(String(row.id))));
+      const options = new Map(guildTechCatalog(config, view.season).guildTech.map(t => [t.value, t]));
+      const allowed = row => canAutoUpgradeTech(getSettings().alliance, options.get(String(row.id)), row.level);
+      const chosen = view.rows.find(row => row.canUpgrade && allowed(row));
       if (!chosen) return emit({ key: 'allianceTech', label: '联盟科技自动升级', skipped: true, reason: view.reason || '所选科技暂无可用升级或科技点不足' });
       const result = await upgradeGuildTech(client, config, player, { techId: chosen.id, expectedLevel: chosen.level, maxCost: chosen.cost, expectedIdentity: view.identity, ledger,
         counters: { allianceTech: 1 }, limits: { allianceTech: p.techDailyLimit },
-        enabled: () => active() && getSettings().alliance.autoTech && (!getSettings().alliance.techIds?.length || getSettings().alliance.techIds.includes(String(chosen.id))) });
+        enabled: () => active() && allowed(chosen) });
       emit({ key: 'allianceTech', ...result });
     });
     return records;

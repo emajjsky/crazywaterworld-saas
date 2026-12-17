@@ -194,7 +194,8 @@ export function createHomelandClient(protocol, id = 1, shared) {
     await state.beforeRead?.(name);
     let value;
     if (name === 'HomelandRequest') value = state.home;
-    else if (name === 'DualCombineInfoRequest') value = { cells: state.cells, warehouse: { pieces: state.warehouse, warehouseCap: state.warehouseCapacity, buyTimes: 0 }, orders: state.orders, lastFreeStaminaTime: state.lastFree, chestCount: state.chests, buyStaminaTimes: state.boughtStamina ?? 0 };
+    else if (name === 'MonthCardRequest') value = { cardItem: state.cards ?? [] };
+    else if (name === 'DualCombineInfoRequest') value = { finishOrderCount: state.finishOrderCount ?? 0, cells: state.cells, warehouse: { pieces: state.warehouse, warehouseCap: state.warehouseCapacity, buyTimes: 0 }, orders: state.orders, lastFreeStaminaTime: state.lastFree, chestCount: state.chests, buyStaminaTimes: state.boughtStamina ?? 0 };
     else if (name === 'CounterInfoRequest') value = { counters: [{ type: 'HOMELAND_COIN', num: state.spent }] };
     else if (name === 'AllHeroRequest') value = { heroes: [{ heroId: '测试英雄', star: 5 }] };
     else if (name === 'AllResourceRequest') value = { list: [1, 3, 4, 5, 6, 7, 8].map(res => ({ res, amount: res === 8 ? state.stamina : res === 4 ? state.diamonds ?? 1000 : 1000 })) };

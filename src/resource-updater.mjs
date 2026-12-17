@@ -94,7 +94,8 @@ export function createResourceUpdater({ root = resourceDirectory(), policy, fetc
         try {
           const discovered = await resolveVersion({ fetchJson: getJson });
           if (discovered) {
-            const target = selectResourceTarget(discovered, policy);
+            // 首次启动的兜底版本不应遮蔽实际发现的客户端分支。
+            const target = selectResourceTarget(discovered, policy.versionSource === 'fallback' ? null : policy);
             policy = { ...policy, appVersion: target.appVersion, versionSource: target.source,
               sourcePackageVersion: target.packageVersion };
           }

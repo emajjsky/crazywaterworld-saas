@@ -21,7 +21,7 @@ export function rewardData(value,key=''){
 const read=(c,name,body={})=>c.request(name+'Request',body,name+'Response').then(rewardData);
 const reward=r=>r?.reward?.asset?.some(a=>Number(a.num)>0)||['hero','antique','equipIds','badge','tickets','supply'].some(k=>r?.[k]?.length>0);
 const wait=(report,label,reason)=>report({label,skipped:true,reason});
-export const weekActivityNames={1:'勇士战令',2:'累计充值',3:'英雄升星',4:'幸运转盘',5:'不差钱商人',6:'芯片活动',7:'周翻牌'};
+export const weekActivityNames={1:'勇士战令',2:'累计充值',3:'英雄升星',4:'幸运转盘',5:'不差钱商人',6:'芯片活动',7:'周翻牌',8:'补给达标'};
 export async function readWeekCalendar(client){
  const data=await read(client,'WeekInfo');
  if(!Array.isArray(data.activityTime))throw Error('活动日历未完整返回');
@@ -169,30 +169,50 @@ export async function claimLeaguePass(client,config,{enabled,ledger,report}){
 }
 export async function claimWeekSupply(client,config,{enabled,ledger,report,getSettings,scheduler}){
  const midnight=scheduler?.nextDay();
- const calendar=(await readWeekCalendar(client)).filter(e=>[4,6,7].includes(e.type)&&weeklyActivityEnabled(getSettings?.(),e.type));
+ const supplyType=client.protocol?.ActWeekType?.ACT_SUPPLY ?? 8;
+ const permitted=event=>{
+  const settings=getSettings?.();
+  return event.type===supplyType ? !settings || settings.schedule?.weekSupplyFree===true
+    : [4,6,7].includes(event.type)&&weeklyActivityEnabled(settings,event.type);
+ };
+ const calendar=(await readWeekCalendar(client)).filter(permitted);
  const open=calendar.filter(e=>e.stage==='进行中');
  const nextStart=Math.min(...calendar.filter(e=>e.stage==='即将开始').map(e=>e.startTime));
  if(!open.length){
   scheduler?.defer('weekSupplyFree',Math.min(midnight,Number.isFinite(nextStart)?nextStart:now(client)+600));
-  return wait(report,'周活动补给免费礼包','当前没有开放的转盘、芯片或翻牌补给');
+  return wait(report,'周活动补给免费礼包','当前没有开放的转盘、芯片、翻牌或补给达标礼包');
  }
  const deadlines=[midnight,nextStart];
  for(const event of open){
   if(!enabled())return;
-  const allowed = () => enabled() && weeklyActivityEnabled(getSettings?.(), event.type) && now(client) < event.endTime;
+  const today=day(client);
+  const allowed = () => enabled() && permitted(event) && day(client)===today && now(client)>=event.startTime && now(client)<event.endTime;
   if(!allowed())return;
   const task='weekSupplyFree:'+event.type+':'+event.startTime;
   if(scheduler&&!scheduler.due(task)){deadlines.push(scheduler.scheduledAt(task));continue;}
-  const [info,table,request]=event.type===4?['WeekLotteryInfo','WeekLotteryPackCfg','WeekLotteryFreePackRequest']:event.type===6?['WeekChipInfo','WeekChipPackCfg','WeekChipGotFreeRequest']:['WeekUniqueLottery','WeekUniquePackCfg','GotUniqueLotteryFreeRequest'];
-  const cfg=rows(config,table).find(r=>r.price===0&&(event.type===6?(r.buyLimit??r.limitedTimes):r.limitedTimes)>0);if(!cfg)throw Error(event.name+'免费礼包配置未确认');
-  const got=s=>event.type===7?s.gotFree===true:event.type===6?(s.gifts?.find(g=>g.giftId===cfg.packId)?.paidTimes??0)>=(cfg.buyLimit??cfg.limitedTimes):(s.gift?.find(g=>g.giftId===cfg.packId)?.gotTimes??0)>=cfg.limitedTimes;
-  const before=await read(client,info);if(event.type===7?typeof before.gotFree!=='boolean':!Array.isArray(event.type===6?before.gifts:before.gift))throw Error('补给礼包领取状态未完整返回');
-  const label=event.name+' · 补给免费礼包',key='week-supply:'+event.type+':'+event.startTime+':'+day(client);
+  const supply=event.type===supplyType;
+  if(supply){
+   const knownPeriod=rows(config,'WeekSupplyPeriodCfg').some(row=>String(row.periodId)===String(event.period));
+   if(!knownPeriod || !['WeekSupplyInfoRequest','WeekSupplyInfoResponse','WeekSupplyGotFreeRequest'].every(name=>client.protocol?.[name])){
+    wait(report,'补给达标 · 免费补给礼包',knownPeriod?'当前游戏协议缺少补给达标接口，请更新协议包':'补给达标期次配置未确认');
+    deadlines.push(now(client)+600);continue;
+   }
+  }
+  const counted=supply||event.type===6;
+  const [info,table,request]=supply?['WeekSupplyInfo','WeekSupplyPackCfg','WeekSupplyGotFreeRequest']:event.type===4?['WeekLotteryInfo','WeekLotteryPackCfg','WeekLotteryFreePackRequest']:event.type===6?['WeekChipInfo','WeekChipPackCfg','WeekChipGotFreeRequest']:['WeekUniqueLottery','WeekUniquePackCfg','GotUniqueLotteryFreeRequest'];
+  const free=rows(config,table).filter(r=>r.price===0&&(counted?(r.buyLimit??r.limitedTimes):r.limitedTimes)>0);
+  const [cfg]=free;
+  if(free.length!==1||!integer(cfg.packId)||supply&&cfg.buyLimit!==1)throw Error(event.name+'免费礼包配置未确认');
+  const got=s=>event.type===7?s.gotFree===true:counted?(s.gifts?.find(g=>g.giftId===cfg.packId)?.paidTimes??0)>=(cfg.buyLimit??cfg.limitedTimes):(s.gift?.find(g=>g.giftId===cfg.packId)?.gotTimes??0)>=cfg.limitedTimes;
+  const before=await read(client,info);if(event.type===7?typeof before.gotFree!=='boolean':!Array.isArray(counted?before.gifts:before.gift))throw Error('补给礼包领取状态未完整返回');
+  if(!allowed())return;
+  if(supply&&before.gifts.some(g=>!integer(g.giftId)||!integer(g.paidTimes)))throw Error('补给达标礼包状态不完整');
+  const label=event.name+' · 补给免费礼包',key='week-supply:'+event.type+':'+event.startTime+':'+today;
   let complete=got(before);
   if(complete){
    if(ledger?.keyRecords()[key]?.confirmed===false)ledger.resolveKey(key,true);
    wait(report,label,'本期当前免费礼包已领取');
-  }else complete=await claimOnce(client,{ledger,key,title:label,request,enabled:allowed,report,verify:async r=>reward(r)&&got(await read(client,info))});
+  }else complete=await claimOnce(client,{ledger,key,title:label,request,enabled:allowed,report,beforeSend:()=>{if(!allowed())throw Object.assign(Error('活动或开关已变化'),{notSent:true});},verify:async r=>reward(r)&&got(await read(client,info))&&day(client)===today});
   if(complete&&allowed())scheduler?.defer(task,Math.min(midnight,event.endTime));
   deadlines.push(scheduler?.scheduledAt(task)??0);
  }

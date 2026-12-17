@@ -185,8 +185,9 @@ const configGroups = [
     configField('alliance.requestMaterials','主动求助物料','multi',{ parent: 'alliance.autoAsk',catalog:'materials',empty:'未选择，按当前缺料请求',when:d=>d.alliance.mutual&&d.alliance.mutualMode==='custom',help:'选定后可在当前不缺料时请求；仍遵守服务器共享的每日求助次数。'}),
     configField('alliance.collectGifts','自动领取联盟福利'),
     configField('alliance.autoTech','自动升级联盟科技'),
-    configField('alliance.techIds','允许升级科技','multi',{ parent: 'alliance.autoTech',catalog:'guildTech',empty:'未选择，按可升级科技顺序检查',when:d=>d.alliance.autoTech}),
-    configField('alliance.techDailyLimit','每日科技升级上限','number',{ parent: 'alliance.autoTech',when:d=>d.alliance.autoTech}),
+    configField('alliance.techIds','允许升级科技','guildTech',{ parent: 'alliance.autoTech', wide: true, levelKey: 'alliance.techLevels',
+      help:'勾选要升级的科技后，可分别设置目标等级。脚本会遵守当前赛季阶段、前置科技和科技点限制。'}),
+    configField('alliance.techDailyLimit','每日科技升级次数上限','number',{ parent: 'alliance.autoTech', unit:'次', help:'三类科技共享每日次数，每升一级计一次。0 表示暂停升级。'}),
   ]},
   {id:'guildFort',title:'联盟 · 工事捐赠',category:'world',fields:[
     configField('guildFort.enabled','自动捐赠工事','switch',{gates:['alliance.enabled'],help:'同时需要联盟自动化总开关。只捐现有库存；不购买、不兑换，不创建或拆除工事。'}),
@@ -399,6 +400,7 @@ const configGroups = [
   { id: 'homeland', title: '家园', category: 'base', fields: [
     configField('homeland.enabled', '家园总开关', 'switch', { help: '同时受基地执行总开关控制。手动查看与操作在杂项 → 家园。' }),
     configField('homeland.workshopEnabled', '工坊总开关', 'switch', { collapsible: false, help: '暂停工坊订单、生产、合成、仓库和商店动作。' }),
+    configField('homeland.cardAutomation', '家园月卡协作方式', 'choice', { parent: 'homeland.workshopEnabled', options: [['detect', '自动避让'], ['merge', '游戏接管合成'], ['submit', '游戏接管交单'], ['both', '游戏接管合成和交单']], help: '游戏将两个开关保存在本机。普通月卡有效且已完成 20 单时，脚本会在合成、仓库调度和交单前复查棋盘与订单，发现变化就暂停本次操作。指定由游戏接管的操作会一直暂停，月卡到期后请改回自动避让。' }),
     configField('homeland.autoMerge', '自动合成', 'switch', { parent: 'homeland.workshopEnabled', help: '优先合成订单所需物品、解锁半格并升级生产器。没有高阶需求时，主产物合到 5 级，副产物和水合到 3 级。' }),
     configField('homeland.autoOrganize', '自动整理', 'switch', { parent: 'homeland.workshopEnabled', help: '优先交单和备料，保留有效订单及其生产链所需的棋子，再把其余可合成棋子逐级合到最高级。' }),
     configField('homeland.useStaminaBottles', '自动使用满级体力瓶', 'switch', { parent: 'homeland.workshopEnabled', help: '工坊体力低于 200 时，每次使用一份，再读取最新体力。' }),
@@ -417,7 +419,7 @@ const configGroups = [
     configField('homeland.upgrade', '条件达标后升级家园'),
     configField('homeland.targetLevel', '家园目标等级', 'number', { parent: 'homeland.upgrade' }),
     configField('homeland.buyFurniture', '自动购买家园家具', 'switch', { help: '按家园装饰商店的实时库存、报价和解锁条件购买，计入每日家园币预算。' }),
-    configField('homeland.furniturePriceOrder', '家具购买顺序', 'choice', { parent: 'homeland.buyFurniture', options: [['highFirst', '价格从高到低'], ['lowFirst', '价格从低到高']] }),
+    configField('homeland.furniturePriceOrder', '家具购买顺序', 'choice', { parent: 'homeland.buyFurniture', options: [['collectionFirst', '优先补齐收集（铁皮房起）'], ['highFirst', '价格从高到低'], ['lowFirst', '价格从低到高']], help: '补齐收集时，脚本从铁皮房开始，在每套内从低价到高价逐件购买，跳过已拥有、已摆放和已买过的家具。' }),
     configField('homeland.autoDecorate', '自动铺设地板和墙面', 'switch', { help: '使用已拥有的装饰，铺设到打扫完成且对应位置空闲的楼层。' }),
     configField('homeland.coinPriority', '家园成长与消费优先级', 'sortableOrder', { wide: true, options: [['upgrade', '升级家园'], ['tech', '科技升级'], ['buyFurniture', '购买家具']] }),
     configField('homeland.keepCoins', '保留家园币', 'number'),
@@ -624,6 +626,7 @@ const configGroups = [
     configField('tasks.main', '领取主线奖励'), configField('tasks.branch', '领取支线奖励'), configField('tasks.achievements', '领取成就奖励'),
     configField('dailies.enabled', '日常总开关', 'switch', { help: '控制本组每日任务与奖励。基地页的付费点金独立设置。' }), configField('dailies.claimTasks', '领取其他每日任务奖励', 'switch', {help:'竞技场和积分赛的每日任务奖励在各自页签设置。'}),
     configField('dailies.claimDailyChest', '领取每日活跃宝箱'), configField('dailies.claimWeeklyChest', '领取每周活跃宝箱'), configField('dailies.claimGift', '领取每日免费赠礼'),
+    configField('schedule.onlineRewards', '领取在线奖励', 'switch', { parent: 'dailies.enabled', help: '角色达到 2 级后，脚本会逐档领取在线福利。每档从上一档领取时重新计时，与城战在线奖励独立。' }),
     configField('schedule.monthCardDaily', '领取月卡每日奖励', 'switch', { parent: 'dailies.enabled', help: '普通月卡和高级月卡分别领取，有效期内每天各领一次。' }),
     configField('schedule.seasonCardDaily', '领取赛季卡每日奖励', 'switch', { parent: 'dailies.enabled', help: '开通赛季卡后，请先在游戏内选满三项自选奖励。' }),
     configField('schedule.afk', '闯关挂机收益', 'switch', { editChildrenWhenOff: true, help: '自动领取本段挂机收益和已达到的等级奖励。' }),
@@ -678,7 +681,7 @@ function configClearErrors() {
   configEditor.errors = {};
   for (const widget of configEditor.widgets.values()) widget.clearError?.();
 }
-function configSet(key, value) {
+function configSet(key, value, { techLevels } = {}) {
   const draft = structuredClone(configEditor.draft);
   // 组合主控一次保存所有关联字段，关闭模块不更改细项和参数。
   for (const path of configEditor.fields.get(key)?.controlFields ?? [key]) {
@@ -690,6 +693,7 @@ function configSet(key, value) {
     const target = parts.reduce((object, part) => object[part], draft);
     target[field] = value;
   }
+  if (key === 'alliance.techIds' && techLevels) draft.alliance.techLevels = techLevels;
   const hadPreview = !!configEditor.previewSummary;
   configEditor.previewSummary=null;
   if (key === 'cityWar.fleetIds') {
@@ -1174,7 +1178,7 @@ function configRender() {
     configLegacyGroups.set('schedule-' + (33 + index), id);
     let group = groups.find(item => item.id === id);
     if (!group) { group = { id, title, category: 'daily', fields: [] }; groups.push(group); }
-    for (const task of tasks.filter(task => task.group === name && !staticFields.has('schedule.' + task.key))) if (!group.fields.some(field => field.key === 'schedule.' + task.key)) group.fields.push(configField('schedule.' + task.key, task.label, 'switch', task.key === 'heroRecruitRewards' ? { help: '只领取本赛季已达标的英雄累计招募奖励，不消耗招募券或钻石。与藏品领奖分别控制，不受日常行动开关控制，暂停托管时停止。' } : {}));
+    for (const task of tasks.filter(task => task.group === name && !staticFields.has('schedule.' + task.key))) if (!group.fields.some(field => field.key === 'schedule.' + task.key)) group.fields.push(configField('schedule.' + task.key, task.label, 'switch', task.key === 'weekSupplyFree' ? { help: '包含补给达标的免费补给礼包。脚本只领取零元档，旧协议缺少对应接口时会提示更新。' } : task.key === 'heroRecruitRewards' ? { help: '只领取本赛季已达标的英雄累计招募奖励，不消耗招募券或钻石。与藏品领奖分别控制，不受日常行动开关控制，暂停托管时停止。' } : {}));
   });
   groups.find(g => g.id === 'rewards').title = '任务与领奖';
   const trialGroup = groups.find(g => g.id === 'progression');
@@ -1341,6 +1345,8 @@ function configRenderField(spec) {
     box.append(control);
   } else if (spec.kind === 'players') {
     control = configPlayerPicker(spec, id); box.append(control);
+  } else if (spec.kind === 'guildTech') {
+    control = configGuildTech(spec, id); box.append(control);
   } else if (spec.kind === 'multi') {
     control = spec.hours ? configHourPicker(spec, id) : spec.catalog === 'stationedPets' ? configStationedPetPicker(spec, id) : configMultiselect(spec, id);
     box.append(control);
@@ -1374,6 +1380,83 @@ function configRenderField(spec) {
   configEditor.widgets.set(spec.key, widget);
   return row;
 }
+
+function configGuildTech(spec, id) {
+  const root = el('div', 'config-tech'); root.id = id; root.tabIndex = -1;
+  root.setAttribute('role', 'group'); root.setAttribute('aria-labelledby', id + '-label');
+  const options = configEditor.data.catalog?.guildTech ?? [];
+  const selected = row => row.ids.some(value => configGet(spec.key).includes(value));
+  const limit = row => Math.min(...row.ids.map(value => configGet(spec.levelKey)?.[value] ?? Infinity));
+  const tools = el('div', 'config-tech-tools'), summary = el('span'), clearAll = el('button', '', '清空选择');
+  clearAll.type = 'button'; tools.append(summary, clearAll); root.append(tools);
+  const updates = [];
+  const refresh = () => {
+    const count = options.filter(selected).length;
+    const other = configGet(spec.key).filter(value => !options.some(row => row.ids.includes(value))).length;
+    summary.textContent = (options.length ? `已选 ${count} 项` : '科技配置尚未同步')
+      + (other ? ` · 另有 ${other} 项当前赛季不可用` : '') + (count ? ' · 上限留空时升至满级' : ' · 未选择时暂停升级');
+    clearAll.disabled = !configGet(spec.key).length;
+    for (const update of updates) update();
+  };
+  const save = (rows, include, target) => {
+    const remove = new Set(rows.flatMap(row => row.ids));
+    const ids = configGet(spec.key).filter(value => !remove.has(value));
+    const levels = { ...configGet(spec.levelKey) };
+    for (const value of remove) delete levels[value];
+    if (include) for (const row of rows) {
+      ids.push(row.value);
+      const cap = target ?? limit(row);
+      if (Number.isFinite(cap)) levels[row.value] = cap;
+    }
+    configSet(spec.key, ids, { techLevels: levels });
+    refresh();
+  };
+  clearAll.onclick = () => { configSet(spec.key, [], { techLevels: {} }); refresh(); };
+  for (const category of ['世界发展', '世界战斗', '职级科技']) {
+    const rows = options.filter(row => row.category === category);
+    if (!rows.length) continue;
+    const section = el('details', 'config-tech-category'), heading = el('summary'), count = el('span');
+    heading.append(el('strong', '', category), count); section.append(heading); root.append(section);
+    const actions = el('div', 'config-tech-tools'), all = el('button', '', '全选本类'), none = el('button', '', '清空本类');
+    all.type = none.type = 'button';
+    all.onclick = () => save(rows.filter(row => !selected(row)), true);
+    none.onclick = () => save(rows, false);
+    actions.append(all, none); section.append(actions);
+    updates.push(() => {
+      const size = rows.filter(selected).length;
+      count.textContent = `${size} / ${rows.length}`;
+      all.disabled = size === rows.length; none.disabled = !size;
+    });
+    for (const group of new Set(rows.map(row => row.group))) {
+      const groupBox = el('div', 'config-tech-group'), grid = el('div', 'config-tech-grid');
+      groupBox.append(el('div', 'config-tech-group-title', group), grid); section.append(groupBox);
+      for (const row of rows.filter(item => item.group === group)) {
+        const line = el('div', 'config-tech-item'), label = el('label'), check = el('input');
+        check.type = 'checkbox'; check.value = row.value;
+        check.onchange = () => save([row], check.checked);
+        label.append(check, el('span', '', row.label));
+        const target = el('label', 'config-tech-target'), input = el('input');
+        input.type = 'number'; input.min = '1'; input.step = '1'; input.max = String(row.maxLevel || 10000);
+        input.placeholder = row.maxLevel ? String(row.maxLevel) : '满级';
+        input.setAttribute('aria-label', `${category} · ${row.label}等级上限`);
+        input.oninput = () => save([row], true, input.value === '' ? Infinity : Number(input.value));
+        target.append(el('span', '', '上限'), input, el('span', '', '级'));
+        line.append(label, target); grid.append(line);
+        updates.push(() => {
+          check.checked = selected(row); target.hidden = !check.checked; input.disabled = !check.checked;
+          if (!check.checked) input.value = '';
+          else if (document.activeElement !== input && input.checkValidity()) {
+            const cap = limit(row);
+            input.value = Number.isFinite(cap) ? String(Math.min(cap, Number(input.max))) : '';
+          }
+        });
+      }
+    }
+  }
+  root.refresh = refresh; refresh();
+  return root;
+}
+
 
 function configRefillRules(spec, id) {
   const root = component('ui-refill'); root.id = id; root.tabIndex = -1;
@@ -2034,6 +2117,7 @@ function configCheckForm({ focus = true } = {}) {
     if (widget.spec?.kind === 'discountRules') continue;
     for (const input of widget.row.querySelectorAll('input[type=number], input[type=time]')) {
       if (!input.checkValidity()) {
+        if (widget.spec.kind === 'guildTech') input.closest('details').open = true;
         configEditor.errors[key] = input.type === 'time' ? '请填写有效的北京时间。' : '请填写有效整数，并遵守输入范围。'; widget.row.hidden = false;
         widget.control?.setAttribute('aria-invalid', 'true'); widget.error.textContent = configEditor.errors[key]; widget.error.hidden = false;
         configUpdateVisibility();

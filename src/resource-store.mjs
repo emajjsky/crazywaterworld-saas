@@ -4,7 +4,7 @@ import { atomicJson } from './json-store.mjs';
 import { compareResourceVersions, discoverResourceVersion, WECHAT_RESOURCE_SERVER } from './resource-version.mjs';
 
 export const RESOURCE_SERVER = WECHAT_RESOURCE_SERVER;
-export const DEFAULT_RESOURCE_APP_VERSION = '1.14.5';
+export const DEFAULT_RESOURCE_APP_VERSION = '1.16.0';
 export const DEFAULT_RESOURCE_MAX_AGE_MINUTES = 1440;
 export const validResourceScenarioId = id => Number.isSafeInteger(id) && id > 0 && id <= 2147483647;
 export const resourceDirectory = (env = process.env) => path.resolve(env.CW_RESOURCE_DIR || path.join(import.meta.dirname, '../work/cdn/resources'));

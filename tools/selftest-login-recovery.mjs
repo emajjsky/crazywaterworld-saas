@@ -34,6 +34,12 @@ GameClient.prototype.connect = async function (login) {
   state.logins++;
   state.loginTimes.push(Date.now());
   state.events.push('login');
+  if (state.worlds) {
+    state.entries.push(login.worldId);
+    if (login.worldId === 100) throw Object.assign(Error('旧区已关闭'), { loginResponse: { result: 101 } });
+    live.add(this);
+    return { result: 0, playerInfo: login.worldId === 200 ? state.player : { playerId: 99999, worldId: 9001 } };
+  }
   if (state.loginError || state.failures > 0) {
     state.failures = Math.max(0, state.failures - 1);
     this.closeReason = state.loginError?.loginResponse ? 'login-rejected' : 'network';
@@ -59,6 +65,7 @@ GameClient.prototype.send = function (name) {
 GameClient.prototype.request = async function (name) {
   const state = this.fixture;
   state.events.push(name);
+  if (name === 'GameWorldListRequest') return { recentWorlds: state.worlds };
   if (name === 'OnWaterRequest') {
     await state.waterGate?.promise;
     if (state.waterFailures > 0) {
@@ -537,12 +544,49 @@ try {
     }
   });
 
+  await test('合服刷新只接受唯一的角色入口，实际区服相同的其他角色不接管挂机', async () => {
+    for (const duplicate of [false, true]) {
+      const f = await fixture();
+      try {
+        const store = loadStore(), account = store.accounts.find(row => row.id === f.id);
+        account.login.worldId = 100;
+        account.roleId = String(f.state.player.playerId);
+        account.loginFrameHex = 'old';
+        saveStore(store);
+        f.state.entries = [];
+        f.state.worlds = [
+          { worldId: 300, roleInfo: { id: duplicate ? account.roleId : 99999, worldId: 9001 } },
+          { worldId: 200, roleInfo: { id: account.roleId, worldId: 9001 } },
+        ];
+        const result = await f.response('connect', {});
+        assert.equal(result.status, duplicate ? 400 : 200, JSON.stringify(result.data));
+        assert.deepEqual(f.state.entries, duplicate ? [100, 0] : [100, 0, 200]);
+        const saved = loadStore().accounts.find(row => row.id === f.id);
+        assert.equal(saved.login.worldId, duplicate ? 100 : 200);
+        assert.equal(saved.loginFrameHex, duplicate ? 'old' : null);
+        assert.equal(f.state.events.filter(name => name === 'LoginFinishRequest').length, duplicate ? 0 : 1);
+      } finally { await f.close(); }
+    }
+  });
+  await test('维护期间账号等待重试，维护结束后原角色自动恢复', async () => {
+    const f = await fixture();
+    try {
+      await f.configure({ reconnectEnabled: true });
+      await f.api('connect', {});
+      f.state.loginError = Object.assign(Error('维护'), { loginResponse: { result: 1 }, recoverable: false });
+      drop(f.session().client);
+      await waitFor(() => f.state.logins === 2, '首次重试');
+      f.state.loginError = null;
+      await waitFor(() => f.session().client.connected && !f.session().loginBlocked, '维护之后恢复');
+      assert.equal(f.state.logins, 3);
+    } finally { await f.close(); }
+  });
   await test('服务器拒绝登录后停止账号恢复并保留登录保护', async () => {
     const f = await fixture();
     try {
       await f.configure({ reconnectEnabled: true });
       await f.api('connect', {});
-      f.state.loginError = Object.assign(new Error('login rejected'), { loginResponse: { result: 1 }, recoverable: false });
+      f.state.loginError = Object.assign(new Error('login rejected'), { loginResponse: { result: 7 }, recoverable: false });
       drop(f.session().client);
       await waitFor(() => f.session().loginRecovery?.status === 'failed', '拒绝登录终止');
       assert.equal(f.state.logins, 2);

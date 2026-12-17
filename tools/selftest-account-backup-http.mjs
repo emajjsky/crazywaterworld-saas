@@ -215,6 +215,25 @@ try {
     assert.equal([...app.sessions.values()].some(session => session.loop.running), false);
     assert.equal(connections, 0);
   });
+  await test('合服后再次选择原角色沿用本地编号，备份在原始编号下完整往返', async () => {
+    const a = make('moved-roles');
+    const store = { activeId: a.id, accounts: [a] };
+    const b = { ...a, login: { ...a.login, worldId: 9002 } };
+    const second = upsertAccount(store, b).account;
+    second.roleId = '9999999999999999';
+    const originalId = second.id;
+    const merged = { ...b, login: { ...b.login, worldId: 9010 } };
+    const result = upsertAccount(store, merged, { roleId: second.roleId });
+    assert.equal(result.created, false);
+    assert.equal(result.account.id, originalId);
+    assert.equal(result.account.login.worldId, 9010);
+    saveStore(store);
+    const backup = await api('accounts/export', { all: true });
+    saveStore({ activeId: null, accounts: [] });
+    await restore(backup);
+    assert.equal(loadStore().accounts.find(row => row.id === originalId).login.worldId, 9010);
+    assert.equal((await restore(backup)).created, 0);
+  });
   await test('双区备份按登录入口合并，另一台电脑先添加相反区服也不会覆盖角色', async () => {
     const a = make('two-roles');
     const b = { ...a, login: { ...a.login, worldId: 9002 } };
