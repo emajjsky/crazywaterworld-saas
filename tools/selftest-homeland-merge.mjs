@@ -117,6 +117,58 @@ try {
     assert(!f.state.writes.some(row => row.name === 'DualCombineUsePieceRequest'));
     assert(f.state.stamina < 496);
   });
+  function crowded(board = ['体力瓶1', '体力箱1', '体力箱1', '鱼1', '钩1'], orders = [order('鱼4')]) {
+    const f = setup(board, orders, ['宝箱1', '鱼1', '鱼1', '鱼1', '鱼1']);
+    Object.assign(f.state, { stamina: 496, nextUid: 200 });
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true, useBottlesForSpace: true });
+    return f;
+  }
+  await test('棋盘和仓库同时满载时，优先解锁半格，普通订单合成和应急用瓶均让行', async () => {
+    const f = crowded(['体力瓶1', '鱼1', '鱼1', '金币1', ['金币1', 1], ['金币1', 0]], [order('鱼2')]);
+    await run(f);
+    assert.equal(f.state.writes[0].name, 'DualCombineMoveRequest');
+    assert.equal(f.state.writes[0].body.toCellId, 4);
+    assert.equal(f.state.cells[4].state, 2);
+    assert.equal(f.state.cells[5].state, 0);
+    assert(!f.state.writes.some(row => row.name === 'DualCombineUsePieceRequest'));
+  });
+  await test('仓库中能解锁半格的材料优先于普通配对，没有订单时仍可解锁', async () => {
+    const f = crowded([null, '金币1', '金币1', ['鱼1', 1]], []);
+    await run(f);
+    assert.equal(f.state.writes[0].name, 'DualCombineTakeFromWarehouseRequest');
+    assert.equal(f.state.writes[1].body.toCellId, 3);
+    assert.equal(f.state.cells[3].state, 2);
+  });
+  await test('满盘满仓且体力496时只用一瓶，取回同级鱼合成，随后恢复生产', async () => {
+    const f = crowded();
+    assert.match((await read(f)).production.reason, /使用1级体力瓶腾位/);
+    const result = await run(f);
+    assert.deepEqual(f.state.writes.slice(0, 3).map(row => row.name), [
+      'DualCombineUsePieceRequest', 'DualCombineTakeFromWarehouseRequest', 'DualCombineMoveRequest',
+    ], result.map(r => r.message).join(' '));
+    assert.equal(f.state.writes.filter(row => row.name === 'DualCombineUsePieceRequest').length, 1);
+    assert(f.state.writes.some(row => row.name === 'DualCombineProduceRequest'));
+    assert.equal(f.ledger.snapshot().uncertain, 0, result.map(r => r.message).join(' '));
+  });
+  await test('存在普通配对、可暂存、有空格、容量未知或开关关闭时均不应急用瓶', async () => {
+    for (const change of [f => { f.state.cells[2].piece.pieceCfgId = '鱼1'; }, f => { f.state.warehouse.pop(); },
+      f => { delete f.state.cells[1].piece; }, f => { f.state.warehouseCapacity = 0; },
+      ...['useBottlesForSpace', 'useStaminaBottles', 'autoMerge', 'autoOrganize', 'produceMaterials'].map(key => f => { f.settings.homeland[key] = false; }),
+      f => { f.settings.homeland.cardAutomation = 'merge'; }, f => { f.state.orders = []; }, f => { f.state.orders = [order('鱼1')]; }]) {
+      const f = crowded(); change(f);
+      assert(!(await read(f)).actions.some(a => a.kind === 'useReward' && !a.reason), String(change));
+    }
+  });
+  await test('应急操作发送前重新核对棋盘和月卡，新增可合成半格时不消耗体力瓶', async () => {
+    const f = crowded();
+    f.state.finishOrderCount = 20;
+    f.state.cards = [{ type: 1, endTime: -1 }];
+    f.state.beforeRead = name => {
+      if (name === 'DualCombineInfoRequest' && f.state.calls.includes('MonthCardRequest')) f.state.cells.push(cell(8, '鱼1', 1));
+    };
+    assert((await run(f)).some(row => /让出本次/.test(row.message)));
+    assert.equal(f.state.writes.length, 0);
+  });
   await test('满盘不卖棋子、不扩仓，不挪用订单成品', async () => {
     const f = setup(['钩1', '鱼1'], [order('鱼1', 0, 2)], Array(5).fill('玻璃1'));
     Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });

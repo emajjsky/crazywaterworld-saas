@@ -53,6 +53,8 @@ async function checkWorkshopActivity(client, options, kind, state, final) {
   if (workshopStamp(current) !== final.workshopStamp) throw Error(changed);
 }
 const homeKinds = new Set(['upgrade', 'unlockFloors', 'clean', 'tech', 'buyFurniture', 'autoDecorate']);
+const canUseBottleForSpace = pref => pref.workshopEnabled && pref.useStaminaBottles && pref.useBottlesForSpace
+  && pref.autoMerge && pref.autoOrganize && pref.produceMaterials && !cardReason('mergeOrders', pref);
 function automaticAction(action, pref) {
   const { kind, expected } = action;
   if (!homeKinds.has(kind) && !pref.workshopEnabled) return false;
@@ -62,9 +64,12 @@ function automaticAction(action, pref) {
     case 'paidStaminaBox': return pref.buyWorkshopSupplies && expected.bought < pref.dailyStaminaBoxes;
     case 'mergeOrders': return expected.forOrganize ? pref.autoOrganize : pref.autoMerge;
     case 'takeWarehouse':
-    case 'warehouseBuffer': return (!action.forMerge || pref.autoMerge) && (!expected.forSpace || pref.autoOrganize && pref.produceMaterials && pref.submitOrders);
+    case 'warehouseBuffer': return (!action.forMerge || pref.autoMerge) && (!expected.forUnlock || pref.autoOrganize)
+      && (!expected.forSpace || pref.autoOrganize && pref.produceMaterials && pref.submitOrders);
     case 'takeChest': return pref.freeBox || pref.buyWorkshopSupplies && pref.dailyStaminaBoxes > 0;
-    case 'useReward': return expected.group === '体力' ? pref.useStaminaBottles : expected.level >= pref.coinRewardLevel && pref.coinRewardLevel > 0;
+    case 'useReward':
+      if (expected.forSpace) return canUseBottleForSpace(pref);
+      return expected.group === '体力' ? pref.useStaminaBottles : expected.level >= pref.coinRewardLevel && pref.coinRewardLevel > 0;
     case 'produceMaterials': return pref.produceMaterials && (expected.forStock ? pref.submitOrders && pref.autoMerge
       : expected.forUnlock && pref.autoMerge || expected.forOrder && pref.submitOrders && (!expected.forProducer || pref.autoMerge));
     case 'upgrade': return pref.upgrade && expected.target <= pref.targetLevel;
@@ -551,8 +556,10 @@ function plan(config, state, options) {
     actions.at(-1).waterStep = cleanup.forWater || !!waterSpaceReason && !cleanup.unlock;
   } else if (cleanup?.kind === 'takeWarehouse') {
     const { piece } = cleanup;
-    add('takeWarehouse', piece.uid, { pieceUid: piece.uid }, `取回${pieceName(config, piece.id)}，与棋盘上的同级材料合成`, 0, '',
-      { forMerge: true, forSpace: true });
+    const purpose = cleanup.unlock ? '合成解锁半格' : '与棋盘上的同级材料合成';
+    add('takeWarehouse', piece.uid, { pieceUid: piece.uid }, `取回${pieceName(config, piece.id)}，${purpose}`, 0, '',
+      { forMerge: true, ...(cleanup.unlock ? { forUnlock: true } : { forSpace: true }) });
+    actions.at(-1).unlock = cleanup.unlock;
   } else if (cleanup) {
     const { piece } = cleanup, target = digest([piece.uid, state.cells, state.warehouse]);
     add('warehouseBuffer', target, { cellId: piece.cellId }, `暂存${pieceName(config, piece.id)}到仓库，为棋盘腾位`, 0, '',
@@ -561,14 +568,32 @@ function plan(config, state, options) {
     actions.at(-1).waterStep = !!waterSpaceReason;
   }
   const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
-  for (const cell of state.cells.filter(cell => cell.state === 2 && cell.piece)) {
+  const occupied = state.cells.filter(cell => cell.state === 2 && cell.piece);
+  const bottles = [];
+  for (const cell of occupied) {
     const piece = pieceConfigs.get(cell.piece.id);
     const staminaBottle = piece?.pieceGroup === '体力' && !piece.nextId;
+    if (piece?.type === '可使用' && piece.pieceGroup === '体力' && !orderStock.protectedUids.has(cell.piece.uid)) {
+      bottles.push({ cell, piece });
+    }
     const coinReward = piece?.pieceGroup === '金币' && (pref.coinRewardLevel > 0 ? piece.level >= pref.coinRewardLevel : !piece.nextId);
     if (piece?.type === '可使用' && (staminaBottle || coinReward))
       add('useReward', cell.piece.uid, { cellId: cell.cellId }, `使用${piece.name}，腾出棋盘空位`, 0,
         staminaBottle && state.stamina >= 200 ? '当前工坊体力已达到 200' : '',
         { pieceUid: cell.piece.uid, group: piece.pieceGroup, level: piece.level, staminaBefore: state.stamina, coinsBefore: state.coins });
+  }
+  // 每次只给出一瓶。正常可领取的道具、交单、合成和暂存都先于应急消耗。
+  const blocked = state.emptyCells === 0 && state.warehouseCapacity !== null && state.warehouse.length === state.warehouseCapacity
+    && (unlocks.length || pref.submitOrders && productionOrders.length) && !orders.some(order => order.ready)
+    && !cleanup && !actions.some(a => ['mergeOrders', 'warehouseBuffer', 'useReward'].includes(a.kind) && !a.reason && automaticAction(a, pref));
+  if (blocked && bottles.length && canUseBottleForSpace(pref)) {
+    const { cell, piece } = bottles.sort((a, b) => b.piece.level - a.piece.level)[0];
+    // 移除同一满级瓶因体力过高而被阻止的普通候选，避免重复的操作编号。
+    const normal = actions.findIndex(a => a.kind === 'useReward' && a.expected.pieceUid === cell.piece.uid);
+    if (normal >= 0) actions.splice(normal, 1);
+    add('useReward', cell.piece.uid, { cellId: cell.cellId }, `棋盘仓库均已满，使用${piece.level}级体力瓶腾位`, 0, '',
+      { pieceUid: cell.piece.uid, group: piece.pieceGroup, level: piece.level, staminaBefore: state.stamina, coinsBefore: state.coins,
+        forSpace: true, boardState: digest([state.cells, state.warehouse, state.orders]) });
   }
   for (const cell of producers) {
     const quote = quoteById.get(cell.piece.id);
@@ -623,7 +648,9 @@ function plan(config, state, options) {
   if (production.reason === '棋盘没有空位') {
     const capacity = state.warehouseCapacity;
     const storage = capacity ? `仓库 ${state.warehouse.length}/${capacity}` : '仓库容量未同步';
-    production.reason = waterSpaceReason || `棋盘没有空位，${storage}，${cleanup ? '等待整理腾位' : '暂无可安全合成或暂存的物品，请在游戏中先腾出一格'}`;
+    const relief = actions.find(a => ['useReward', 'mergeOrders', 'warehouseBuffer', 'submitOrders'].includes(a.kind) && !a.reason && automaticAction(a, pref));
+    const reason = waterSpaceReason || `棋盘没有空位，${storage}`;
+    production.reason = relief ? `${reason}，等待${relief.detail}` : `${reason}，暂无可安全合成或暂存的物品`;
   }
   // 剩余一至两格时给缺料生产和后续合成留位。
   if (state.emptyCells > 0 && state.emptyCells <= 2 && actions.some(action => action.kind === 'produceMaterials' && !action.reason && automaticAction(action, pref))) {
@@ -808,20 +835,28 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
     pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
       level: recipe.level, unlock, forProducer, forWater, forOrganize });
   }
-  pairs.sort((a, b) => Number(a.forOrganize) - Number(b.forOrganize)
-    || Number(b.forWater) - Number(a.forWater) || Number(b.unlock) - Number(a.unlock) || Number(b.forProducer) - Number(a.forProducer)
+  pairs.sort((a, b) => Number(b.unlock) - Number(a.unlock) || Number(a.forOrganize) - Number(b.forOrganize)
+    || Number(b.forWater) - Number(a.forWater) || Number(b.forProducer) - Number(a.forProducer)
     || a.level - b.level || a.from.cellId - b.from.cellId);
   const selected = pairs.find(pair => pref.autoMerge || pair.forOrganize);
+  if (selected?.unlock) return selected;
+  // 有空位时优先取回能够直接解锁的棋子，不拿订单预留成品，也不从半锁格向外拖动。
+  const canRetrieve = piece => {
+    const row = byId.get(piece.id), next = byId.get(row?.nextId);
+    return next && next.pieceGroup === row.pieceGroup && next.level === row.level + 1 && !(next.pieceId === SEA_FILTER && hasSeaFilter)
+      && !protectedUids.has(piece.uid) && ['普通', '产品'].includes(row.type);
+  };
+  if (pref.autoMerge && pref.autoOrganize && state.emptyCells > 0) {
+    const match = state.warehouse.find(piece => canRetrieve(piece) && state.cells.some(c => c.state === 1 && c.piece?.id === piece.id));
+    if (match) return { kind: 'takeWarehouse', piece: match, unlock: true };
+  }
   if (selected) return selected;
   const needSpace = pref.autoMerge && pref.autoOrganize && pref.produceMaterials && pref.submitOrders && demands.size > 0;
   // 完整订单尚不可合成时，仍可逐对取回同级原料。只取能立即合并的一份，避免来回搬运。
   if (needSpace && state.emptyCells > 0 && !waterMaterial) {
     const match = state.warehouse.find(piece => {
       const row = byId.get(piece.id), next = byId.get(row?.nextId);
-      if (!next || next.pieceGroup !== row.pieceGroup || next.level !== row.level + 1 || (next.pieceId === SEA_FILTER && hasSeaFilter)
-        || !['普通', '产品'].includes(row.type) || protectedUids.has(piece.uid)) return false;
-      const half = state.cells.some(c => c.state === 1 && c.piece?.id === piece.id);
-      if (half) return true;
+      if (!canRetrieve(piece)) return false;
       return state.board.some(p => p.id === piece.id && !protectedUids.has(p.uid))
         && [...demands].some(([id, count]) => byId.get(id)?.pieceGroup === row.pieceGroup && byId.get(id).level >= next.level
           && (available.get(id)?.length ?? 0) < count);
@@ -879,7 +914,7 @@ export async function executeHomeland(client, config, options) {
   if (!action || action.token !== token || action.reason) return { status: 'rejected', message: action?.reason || '家园状态已变化，请刷新后重试' };
   const permitted = () => active()
     && (options.automatic ? homelandEnabled(options.getSettings()) && automaticAction(action, settingsOf(options))
-      : !action.expected.rubyCost || automaticAction(action, settingsOf(options)));
+      : !(action.expected.rubyCost || action.kind === 'useReward' && action.expected.forSpace) || automaticAction(action, settingsOf(options)));
   const [request, response] = requests[action.kind];
   const step = { kind: 'homeland', request, body: action.body, label: action.detail,
     costs: action.coinCost ? [{ id: COIN, num: action.coinCost }]
@@ -895,7 +930,8 @@ export async function executeHomeland(client, config, options) {
     const fresh = plan(config, final, { ...options, clientProtocol: client.protocol,
       heldKey: action.expected.rubyCost ? action.key : undefined }).actions.find(row => row.id === id);
     if (!fresh || fresh.token !== token || fresh.reason) throw Object.assign(Error(fresh?.reason || '发送前家园状态已变化'), { notSent: true });
-    await checkWorkshopActivity(client, { ...options, enabled: permitted }, action.kind, state, final);
+    const activity = action.kind === 'useReward' && action.expected.forSpace ? 'mergeOrders' : action.kind;
+    await checkWorkshopActivity(client, { ...options, enabled: permitted }, activity, state, final);
     hold = action.expected.rubyCost ? ticket : ledger.reserve(action.coinCost ? { homelandCoins: action.coinCost } : {},
       { homelandCoins: settingsOf(options).dailyCoinLimit }, {}, reservation);
     const beforeSend = () => {
@@ -1024,11 +1060,12 @@ export async function runHomeland(client, config, options) {
         }
       };
       const growth = [...new Set([...current.coinPriority, ...HOMELAND_DEFAULTS.coinPriority])];
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'orderRecipe', 'waterStep', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
+      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'unlock', 'orderRecipe', 'waterStep', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
         ...growth.slice(0, 1), 'unlockFloors', 'clean', ...growth.slice(1), 'autoDecorate', 'produceMaterials', 'organize', 'stock', 'paidStaminaBox', 'paidStamina'];
       const candidates = view.actions.filter(action => automaticAction(action, current));
       const prioritizeWater = candidates.some(action => action.waterStep && !action.reason);
-      const priorityOf = action => priority.indexOf(prioritizeWater && (action.recipeStep || action.forMerge && action.orderSlot !== null)
+      const priorityOf = action => priority.indexOf(action.unlock || action.expected.to?.state === 1 ? 'unlock'
+        : prioritizeWater && (action.recipeStep || action.forMerge && action.orderSlot !== null)
         ? 'orderRecipe' : action.waterStep ? 'waterStep' : action.expected.forOrganize ? 'organize'
           : current.autoOrganize && action.expected.forStock ? 'stock' : action.kind);
       const action = candidates.filter(action => !action.reason).sort((a, b) => priorityOf(a) - priorityOf(b)

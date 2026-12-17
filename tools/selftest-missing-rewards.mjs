@@ -10,7 +10,7 @@ import {automationWireId} from '../src/automation-policy.mjs';
 import {loadProtocol} from '../src/proto.mjs';
 import { BUNDLED_PROTOCOL } from '../src/protocol-source.mjs';
 import {createUsageLedger,defaultSettings,importAutomationSettings,SETTINGS_FORMAT} from '../src/automation-settings.mjs';
-import { claimOnlineReward } from '../src/online-rewards.mjs';
+import { claimOnlineReward, readOnlineRewardState } from '../src/online-rewards.mjs';
 import {claimOpenRank,claimFestivalActive,claimReportRewards,claimLeagueCollect,claimLeaguePass,claimWeekSupply,readWeekCalendar,rewardData} from '../src/missing-rewards.mjs';
 import {runWorldBoss,claimWorldBossDamage,readWorldBoss} from '../src/world-boss.mjs';
 import {reserveDispatch,fleetRecordReason,reconcileBossFleets,dispatchOrder} from '../src/fleet-availability.mjs';
@@ -18,6 +18,19 @@ const protocol=loadProtocol(BUNDLED_PROTOCOL),root=fs.mkdtempSync(path.join(os.t
 const reward={reward:{asset:[{id:'RUBY',num:20}]}},now=()=>Math.floor(Date.now()/1000),player={level:37,worldId:1001001};
 const test=async(name,fn)=>{await fn();total++;console.log('通过：'+name);};
 function fixture(handler){const client=new EventEmitter();client.connected=true;client.writes=[];client.request=async(n,b={},r,_timeout,beforeSend)=>{beforeSend?.();assert(protocol[n],n);protocol[n].decode(protocol[n].encode(b).finish());const value=await handler(n,b,client);return r?protocol[r].decode(protocol[r].encode(value??{}).finish()):value;};const ledger=createUsageLedger('isolation',{file:path.join(root,++serial+'.json')}),output=[];return {client,ledger,output,options:{player,ledger,enabled:()=>true,report:e=>output.push(e)}};}
+await test('在线奖励只读核对过滤其他礼包，不发领取请求，不改账本', async () => {
+  const tiers = Array.from({ length: 7 }, (_, i) => ({ id: `全渠道在线奖励${i + 1}` }));
+  const f = fixture(name => {
+    assert.equal(name, 'ChannelRewardInfoRequest');
+    return { rewardInfo: [{ rewardId: '其他礼包', received: true }, { rewardId: tiers[2].id, received: true },
+      { rewardId: tiers[3].id, received: false }] };
+  });
+  const rows = await readOnlineRewardState(f.client, tiers);
+  assert.equal(rows.size, 2);
+  assert.equal(rows.get(tiers[2].id).received, true);
+  assert.equal(rows.get(tiers[3].id).received, false);
+  assert.equal(Object.keys(f.ledger.keyRecords()).length, 0);
+});
 await test('全渠道在线奖励独立计时，按具体奖励编号回读并处理跨日和回执丢失', async () => {
   const tiers = [1, 120].map((time, index) => ({ id: '全渠道在线奖励' + (index + 1), time }));
   const config = { tables: { AliPayOnlineRewardCfg: { data: tiers }, FreeRewardCfg: { data: tiers.map(t => ({ id: t.id, reward: [['金币', 1]] })) } } };

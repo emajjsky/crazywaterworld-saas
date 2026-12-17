@@ -5,6 +5,18 @@ const task = 'onlineRewards';
 const title = '在线奖励';
 const positive = n => Number.isSafeInteger(n) && n > 0;
 
+export async function readOnlineRewardState(client, tiers, timeout = 15000) {
+  const { rewardInfo } = await client.request('ChannelRewardInfoRequest', {}, 'ChannelRewardInfoResponse', timeout);
+  if (!Array.isArray(rewardInfo)) throw Error('在线奖励状态未同步');
+  const received = new Map();
+  for (const row of rewardInfo) {
+    if (!tiers.some(t => t.id === row.rewardId)) continue;
+    if (received.has(row.rewardId) || typeof row.received !== 'boolean') throw Error('在线奖励领取记录异常');
+    received.set(row.rewardId, row);
+  }
+  return received;
+}
+
 // 全渠道在线福利沿用渠道礼包的奖励编号，与城战的时间窗口和计数器无关。
 export async function claimOnlineReward(client, config, player, { enabled, ledger, scheduler }) {
   const wait = (reason, until) => {
@@ -24,17 +36,7 @@ export async function claimOnlineReward(client, config, player, { enabled, ledge
     row.id !== `全渠道在线奖励${i + 1}` || !positive(row.time) || !gifts.some(g => g.id === row.id && g.reward?.length))) {
     return wait('全渠道在线奖励档位未同步，请更新游戏资源', scheduler.now() + 600);
   }
-  const read = async () => {
-    const { rewardInfo } = await client.request('ChannelRewardInfoRequest', {}, 'ChannelRewardInfoResponse');
-    if (!Array.isArray(rewardInfo)) throw Error('在线奖励状态未同步');
-    const received = new Map();
-    for (const row of rewardInfo) {
-      if (!tiers.some(t => t.id === row.rewardId)) continue;
-      if (received.has(row.rewardId) || typeof row.received !== 'boolean') throw Error('在线奖励领取记录异常');
-      received.set(row.rewardId, row);
-    }
-    return received;
-  };
+  const read = () => readOnlineRewardState(client, tiers);
   const state = await read();
   if (!active()) return wait('账号或领取开关已变化');
   const keyFor = (id, day = reset) => `channel-online:${role}:${day}:${tiers.findIndex(t => t.id === id) + 1}`;

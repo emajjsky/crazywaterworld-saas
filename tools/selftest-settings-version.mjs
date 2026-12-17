@@ -834,7 +834,7 @@ try {
       expected.seasonMerit = { enabled: false, targetRank: 0, leadMinutes: 0 };
       expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false, produceMaterials: false, mergeOrders: false, warehouseBuffer: false,
         takeWarehouse: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
-        workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, coinRewardLevel: 5,
+        workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, useBottlesForSpace: false, coinRewardLevel: 5,
         buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0, buyFurniture: false,
         furniturePriceOrder: 'collectionFirst', cardAutomation: 'detect', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
         keepCoins: 0, keepStamina: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };
@@ -982,8 +982,16 @@ try {
       assert.equal(migrated.homeland.cardAutomation, 'detect');
     }
   });
+  test('旧配置不会自动授权满盘消耗未满级体力瓶', () => {
+    const settings = defaultSettings();
+    delete settings.homeland.useBottlesForSpace;
+    const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 84, settings });
+    assert.equal(migrated.homeland.useBottlesForSpace, false);
+    migrated.homeland.useBottlesForSpace = true;
+    assert.equal(importAutomationSettings(exportAutomationSettings(migrated)).homeland.useBottlesForSpace, true);
+  });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 84);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 85);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

@@ -31,6 +31,7 @@ for (const [key,label] of [['workshopEnabled','工坊总开关'],['unlockFloors'
 for (const [key,label] of [['autoMerge','自动合成'],['autoOrganize','自动整理'],['freeStamina','每日免费工坊体力'],['freeBox','工坊免费宝箱'],['submitOrders','工坊订单交单'],
  ['produceMaterials','缺料时生产工坊材料'],['useStaminaBottles','自动使用满级体力瓶'],['buyWorkshopSupplies','自动购买钻石物品']])
  add('homeland.'+key,label,'基地',{gates:[...homelandGates,'homeland.workshopEnabled']});
+add('homeland.useBottlesForSpace','满盘时允许使用未满级体力瓶','基地',{gates:[...homelandGates,'homeland.workshopEnabled','homeland.useStaminaBottles']});
 add('gather.enabled','采集总开关','采集',{gates:['loop.world'],help:'在游戏配置 → 采集选择钓鱼、潜水、拾荒、漂浮物和工具养成。关闭总开关会暂停这些项目，保留已选细项。'});
 for (const [key,label] of [['fishing','自动钓鱼'],['floaters','拾取海面原料漂浮物'],['antiqueFloaters','打捞海面藏品宝箱'],['diving','潜水打捞原料'],['salvage','拾荒船自动拾荒'],['upgradeFishing','钓具强化与升级'],['upgradeDiving','潜水船坞强化与升级'],['upgradeSalvage','拾荒船强化与升级']]) add('gather.'+key,label,'采集',{gates:['loop.world','gather.enabled']});
 for (const [key,label] of [['claimTasks','领取其他每日任务奖励'],['claimDailyChest','领取每日活跃宝箱'],['claimWeeklyChest','领取每周活跃宝箱'],['claimGift','每日免费赠礼']]) add('dailies.'+key,label,'任务与领奖',{gates:['dailies.enabled']});

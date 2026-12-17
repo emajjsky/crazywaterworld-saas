@@ -90,7 +90,8 @@ export function createHomelandClient(protocol, id = 1, shared) {
     if (name === 'DualCombineUsePieceRequest') {
       const cell = state.cells.find(row => row.cellId === body.cellId);
       assert(cell?.state === 2 && cell.piece);
-      if (cell.piece.pieceCfgId === '体力瓶2') state.stamina += 6;
+      if (cell.piece.pieceCfgId === '体力瓶1') state.stamina += 2;
+      else if (cell.piece.pieceCfgId === '体力瓶2') state.stamina += 6;
       else { assert.equal(cell.piece.pieceCfgId, '金币5'); state.coins += 62; }
       delete cell.piece;
       return { cell };

@@ -1,3 +1,4 @@
+import { readOnlineRewardState } from './online-rewards.mjs';
 import { createSettingsHistory } from './settings-history.mjs';
 import { createGameChat } from './chat.mjs';
 import { createGameItems } from './items.mjs';
@@ -1410,6 +1411,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         }
         if (name === 'DualCombineInfoResponse' && Array.isArray(body.cells) && !body.cells.some(c => c.state === 2 && !c.piece)) {
           trace(session, '[WorkshopFull]', { board: body.cells.filter(c => c.state === 2).map(c => c.piece?.pieceCfgId),
+            half: body.cells.filter(c => c.state === 1).map(c => c.piece?.pieceCfgId),
             warehouse: body.warehouse?.pieces?.map(p => p.pieceCfgId), capacity: body.warehouse?.warehouseCap,
             needs: body.orders?.map(o => o.reqs?.map(r => [r.pieceCfgId, r.count])) });
         }
@@ -1854,6 +1856,25 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     } catch (error) { emit(session, 'warn', '积分赛防守队序待核对：' + error.message); }
     if (session.client !== client || session.generation !== generation || session.paused || !client.connected) {
       throw new Error('连接初始化期间已断开或取消');
+    }
+    // 日常已开启但不自动领奖时，首次登录只核对进度，不创建领取记录或启动领奖任务。
+    const today = beijingDay();
+    if (session.preferences?.dailies?.enabled && session.preferences.schedule?.onlineRewards === false
+      && session.onlineRewardReadDay !== today && session.player?.level >= 2 && protocolFor(client)?.ChannelRewardInfoRequest) {
+      try {
+        const tiers = loadConfigSafe()?.tables?.AliPayOnlineRewardCfg?.data;
+        if (tiers?.length && tiers.every((row, i) => row.id === `全渠道在线奖励${i + 1}`)) {
+          const rows = await readOnlineRewardState(client, tiers, 3000);
+          const got = tiers.filter(tier => rows.get(tier.id)?.received);
+          if (session.client === client && session.generation === generation && today === beijingDay()) {
+            session.onlineRewardReadDay = today;
+            emit(session, 'info', `在线福利已确认领取 ${got.length}/${tiers.length} 档（自动领取已关闭）`);
+          }
+        }
+      } catch { /* 进度查询失败不影响正常登录。 */ }
+      if (session.client !== client || session.generation !== generation || session.paused || !client.connected) {
+        throw new Error('连接初始化期间已断开或取消');
+      }
     }
     persistIdentity(account, session.player);
     const role = describeRole(session.player);

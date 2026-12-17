@@ -1,6 +1,6 @@
 export const HOMELAND_DEFAULTS = {
   enabled: false, freeStamina: false, freeBox: false, submitOrders: false, produceMaterials: false,
-  workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, coinRewardLevel: 5,
+  workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, useBottlesForSpace: false, coinRewardLevel: 5,
   buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0,
   buyFurniture: false, furniturePriceOrder: 'collectionFirst', cardAutomation: 'detect', autoDecorate: false,
   coinPriority: ['upgrade', 'tech', 'buyFurniture'],
@@ -13,7 +13,7 @@ export const HOMELAND_ACTIONS = {
   paidStamina: '购买额外工坊体力',
   paidStaminaBox: '购买工坊体力箱',
   takeChest: '将工坊奖励区宝箱取到棋盘',
-  openBox: '自动打开棋盘宝箱', useReward: '领取满级体力和家园币',
+  openBox: '自动打开棋盘宝箱', useReward: '使用体力瓶和家园币道具',
   produceMaterials: '生产工坊材料',
   mergeOrders: '合成订单所需物品',
   warehouseBuffer: '存入仓库腾出合成空位',
