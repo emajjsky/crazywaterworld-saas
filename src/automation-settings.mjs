@@ -26,7 +26,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 85;
+export const SETTINGS_SCHEMA_VERSION = 86;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -183,7 +183,7 @@ const constraints = {
   'homeland.coinRewardLevel': int(5), 'homeland.dailyPaidStamina': int(3), 'homeland.dailyStaminaBoxes': int(100),
   'homeland.coinPriority': { ...strings(3), values: HOMELAND_DEFAULTS.coinPriority },
   'homeland.furniturePriceOrder': { kind: 'choice', values: ['collectionFirst', 'highFirst', 'lowFirst'] },
-  'homeland.cardAutomation': { kind: 'choice', values: ['detect', 'merge', 'submit', 'both'] },
+  'homeland.cardAutomation': { kind: 'choice', values: ['script', 'merge', 'submit', 'both'] },
   'homeland.targetLevel': int(1000, 1), 'homeland.targetTech': int(10000), 'homeland.checkEverySeconds': int(86400, 30),
   'museum.factorMode': { kind: 'choice', values: ['materials', 'recommended'] },
   'museum.fullRecommendedFactor': int(3, 1), 'museum.partialRecommendedFactor': int(3, 1), 'museum.noRecommendedFactor': int(3, 1),
@@ -374,7 +374,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'mergeOrders')) input = { ...input, homeland: { ...input.homeland, mergeOrders: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'warehouseBuffer')) input = { ...input, homeland: { ...input.homeland, warehouseBuffer: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'autoOrganize')) input = { ...input, homeland: { ...input.homeland, autoOrganize: false } };
-  input = migrateVersion84Settings(migrateVersion83Settings(migrateVersion82Settings(input)));
+  input = migrateVersion85Settings(migrateVersion84Settings(migrateVersion83Settings(migrateVersion82Settings(input))));
   // An already-open settings page can still submit the retired fields.
   // Ignore only these known fields; every other setting remains strict.
   input = migrateVersion10Settings(migrateVersion9Settings(migrateVersion8Settings(migrateVersion7Settings(migrateVersion6Settings(migrateVersion5Settings(migrateVersion4Settings(migrateVersion3Settings(migrateVersion2Settings(input)))))))));
@@ -922,6 +922,11 @@ function migrateVersion84Settings(settings) {
   return { ...settings, homeland: { ...settings.homeland, useBottlesForSpace: false } };
 }
 settingsMigrations.set(84, migrateVersion84Settings);
+function migrateVersion85Settings(settings) {
+  if (settings?.homeland?.cardAutomation !== 'detect') return settings;
+  return { ...settings, homeland: { ...settings.homeland, cardAutomation: 'script' } };
+}
+settingsMigrations.set(85, migrateVersion85Settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import { clock, dayOf, digest, natural, positive, table } from './activity-actions.mjs';
 import { exactAutomationId, createActionGuard } from './automation-policy.mjs';
 import { toNumber } from './client.mjs';
@@ -26,31 +25,11 @@ const requests = {
   buyFurniture: ['HomelandShopBuyRequest'], autoDecorate: ['HomelandPutRequest', 'HomelandPutResponse'],
 };
 const settingsOf = options => ({ ...HOMELAND_DEFAULTS, ...(options.getSettings?.() ?? options.settings)?.homeland });
-// 微信第 80 版的两个开关仅保存在客户端，工坊界面每 500 毫秒检查一次。
-// 手动指定接管范围时始终让出对应操作。其余操作在月卡生效时给游戏留出一个周期。
 const workshopMoves = new Set(['mergeOrders', 'takeWarehouse', 'warehouseBuffer']);
 function cardReason(kind, pref) {
   if (workshopMoves.has(kind) && ['merge', 'both'].includes(pref.cardAutomation)) return '已指定游戏接管自动合成，脚本暂停合成和仓库调度';
   if (kind === 'submitOrders' && ['submit', 'both'].includes(pref.cardAutomation)) return '已指定游戏接管自动交单';
   return '';
-}
-const workshopStamp = info => digest([info.cells, info.warehouse, info.orders, info.finishOrderCount]);
-async function checkWorkshopActivity(client, options, kind, state, final) {
-  if (!options.automatic || !(workshopMoves.has(kind) || kind === 'submitOrders') || !final.workshopStamp) return;
-  const normal = client.protocol.MonthCardType?.MONTH_CARD_NORMAL;
-  if (!positive(normal)) throw Error('普通月卡类型未同步，暂停工坊操作');
-  const cards = list((await read(client, options, 'MonthCard')).cardItem, '普通月卡');
-  const matches = cards.filter(card => card.type === normal);
-  if (!matches.length) return;
-  const end = matches[0].endTime;
-  if (matches.length !== 1 || !Number.isSafeInteger(end)) throw Error('普通月卡有效期未确认，暂停工坊操作');
-  if (end !== -1 && end <= clock(client)) return;
-  const changed = '游戏内棋盘或订单已变化，脚本已让出本次工坊操作';
-  if (state.workshopStamp !== final.workshopStamp) throw Error(changed);
-  const remaining = 600 - (performance.now() - final.workshopReadAt);
-  if (remaining > 0) await delay(remaining);
-  const current = await read(client, options, 'DualCombineInfo');
-  if (workshopStamp(current) !== final.workshopStamp) throw Error(changed);
 }
 const homeKinds = new Set(['upgrade', 'unlockFloors', 'clean', 'tech', 'buyFurniture', 'autoDecorate']);
 const canUseBottleForSpace = pref => pref.workshopEnabled && pref.useStaminaBottles && pref.useBottlesForSpace
@@ -141,8 +120,6 @@ async function snapshot(client, config, options) {
   const task = list(home.task ?? [], '打扫进度').map(id => count(id, '打扫任务编号'));
   const feat = count(home.feat ?? 0, '家园功勋');
   const workshop = await read(client, options, 'DualCombineInfo');
-  const workshopReadAt = performance.now();
-  const stamp = options.automatic && workshop.finishOrderCount >= 20 ? workshopStamp(workshop) : null;
   const cells = list(workshop.cells, '工坊棋盘');
   const cellIds = cells.map(cell => count(cell.cellId, '棋盘格子'));
   if (new Set(cellIds).size !== cellIds.length || cells.some(cell => ![0, 1, 2].includes(cell.state))) throw Error('棋盘格子状态无效');
@@ -180,7 +157,7 @@ async function snapshot(client, config, options) {
   if (coins.length > 1) throw Error('家园币库存记录重复');
   const now = clock(client);
   if (dayOf(now) !== startingDay) throw Error('家园读取期间跨日，请重新检查');
-  return { workshopReadAt, workshopStamp: stamp, level, floor, techLevel, task, feat, board, cells: mergeCells, warehouse, warehouseCapacity, orders, products, spent, heroes,
+  return { level, floor, techLevel, task, feat, board, cells: mergeCells, warehouse, warehouseCapacity, orders, products, spent, heroes,
     coins: coins.length ? count(coins[0].num, '家园币') : 0, stamina, items, furnitureShop, ornas,
     diamonds: diamonds.length === 1 && natural(toNumber(diamonds[0].amount)) ? toNumber(diamonds[0].amount) : null,
     freeStaminaTime: count(workshop.lastFreeStaminaTime ?? 0, '免费体力时间'),
@@ -468,19 +445,28 @@ function plan(config, state, options) {
     : state.stamina - quote.cost < pref.keepStamina && quote.cost > 0 ? `工坊体力不足，已达到保留值 ${pref.keepStamina}` : '';
   const orderStock = homelandOrderStock(state, orders);
   const seaFilter = pieceConfigs.get(SEA_FILTER);
-  const waterTarget = pref.workshopEnabled && pref.produceMaterials && pref.autoMerge && seaFilter && outputById.get(SEA_FILTER)?.length
+  const waterDemand = pref.workshopEnabled && pref.produceMaterials && pref.autoMerge && seaFilter && outputById.get(SEA_FILTER)?.length
     ? (pref.submitOrders ? shortages : []).concat(unlocks).map(id => pieceConfigs.get(id)).find(piece => piece?.pieceGroup === WATER)
     : null;
   const boardFilter = paidProducers.find(cell => cell.piece.id === SEA_FILTER && positive(cell.piece.produceLeft));
   const storedFilter = state.warehouse.find(piece => piece.id === SEA_FILTER && positive(piece.produceLeft));
+  // 只有现成过滤器或能生产玻璃的打捞网，才需要为制水独占空位。
+  // 初始鱼桶不能制造玻璃，半锁格的净化水不能阻止其他订单和解锁材料的生产。
+  const canMakeGlass = piece => outputById.get(piece.id)?.length && canProduceFor(quoteById.get(piece.id), SEA_FILTER);
+  const boardNet = waterDemand && paidProducers.find(cell => canMakeGlass(cell.piece));
+  const storedNet = waterDemand && !boardFilter && !storedFilter && !boardNet && !cardReason('takeWarehouse', pref)
+    && state.warehouse.find(piece => canMakeGlass(piece) && !orderStock.protectedUids.has(piece.uid));
+  const waterTarget = boardFilter || storedFilter || boardNet || storedNet ? waterDemand : null;
   const waterMaterial = waterTarget && (boardFilter || storedFilter ? waterTarget : seaFilter);
   const waterSpace = waterMaterial ? productionSpace(waterMaterial, state.board, pieceConfigs, orderStock.protectedUids) : 0;
-  const waterSpaceNeeded = waterSpace + Number(!!(waterTarget && !boardFilter && storedFilter));
+  const waterSpaceNeeded = waterSpace + Number(!!(waterTarget && !boardFilter && (storedFilter || storedNet)));
   const waterSpaceReason = waterTarget && state.emptyCells < waterSpaceNeeded
     ? `水系合成需要 ${waterSpaceNeeded} 个棋盘空位，当前有 ${state.emptyCells} 个` : '';
-  if (waterTarget && !boardFilter && storedFilter) {
-    add('takeWarehouse', storedFilter.uid, { pieceUid: storedFilter.uid }, '取出海水过滤器，用于生产水', 0,
-      state.emptyCells <= waterSpace ? `取出海水过滤器和制水至少需要 ${waterSpace + 1} 个棋盘空位` : '', { forMerge: true });
+  if (waterTarget && !boardFilter && (storedFilter || storedNet)) {
+    const tool = storedFilter || storedNet;
+    const purpose = storedFilter ? '取出海水过滤器，用于生产水' : '取出打捞网，用于生产玻璃';
+    add('takeWarehouse', tool.uid, { pieceUid: tool.uid }, purpose, 0,
+      state.emptyCells <= waterSpace ? `${purpose}至少需要 ${waterSpace + 1} 个棋盘空位` : '', { forMerge: true });
     actions.at(-1).waterStep = true;
   }
   const producerNeeds = ids => pref.autoMerge ? paidQuotes
@@ -640,7 +626,8 @@ function plan(config, state, options) {
   if (!production.reason) {
     const planned = actions.filter(action => action.kind === 'produceMaterials' && automaticAction(action, pref));
     if (!planned.length) {
-      production.reason = waterTarget ? (storedFilter && !boardFilter ? '等待取出仓库里的海水过滤器' : '水系缺料，等待合成海水过滤器或取得打捞网')
+      production.reason = waterTarget ? (storedFilter && !boardFilter ? '等待取出仓库里的海水过滤器' : '等待取出仓库里的打捞网')
+        : waterDemand && !stockTargets.size ? '缺少海水过滤器或打捞网，目前没有其他可生产的材料'
         : forStock && stockTargets.size ? `备料需要至少 ${STOCK_MIN_EMPTY_CELLS} 个棋盘空位` : '现有生产器无法产出所缺材料';
     } else if (planned.every(row => row.reason)) production.reason = planned[0].reason;
     else if (forStock) production.reason = '所缺材料暂时无法生产，工坊会利用空位先备料';
@@ -930,8 +917,6 @@ export async function executeHomeland(client, config, options) {
     const fresh = plan(config, final, { ...options, clientProtocol: client.protocol,
       heldKey: action.expected.rubyCost ? action.key : undefined }).actions.find(row => row.id === id);
     if (!fresh || fresh.token !== token || fresh.reason) throw Object.assign(Error(fresh?.reason || '发送前家园状态已变化'), { notSent: true });
-    const activity = action.kind === 'useReward' && action.expected.forSpace ? 'mergeOrders' : action.kind;
-    await checkWorkshopActivity(client, { ...options, enabled: permitted }, activity, state, final);
     hold = action.expected.rubyCost ? ticket : ledger.reserve(action.coinCost ? { homelandCoins: action.coinCost } : {},
       { homelandCoins: settingsOf(options).dailyCoinLimit }, {}, reservation);
     const beforeSend = () => {
@@ -1001,16 +986,19 @@ export async function executeHomeland(client, config, options) {
 }
 
 const schedules = new WeakMap();
+export const homelandNextCheck = client => schedules.get(client)?.next ?? 0;
 export async function runHomeland(client, config, options) {
   const settings = options.getSettings(), pref = settingsOf(options), now = clock(client);
   if (!homelandEnabled(settings) || !options.enabled()) return [];
   const signature = digest([pref, dayOf(now)]), previous = schedules.get(client);
   if (previous?.signature === signature && previous.next > now) return [];
+  // 持续挂机用小批次让出账号队列，其他入口仍保留单次二十步的上限。
+  const batchSize = options.continuous ? 4 : 20;
   let completed = 0;
   const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message,
     taskKey: entry.taskKey ?? 'homeland.enabled' }); };
   try {
-    for (let i = 0; i < 20 && options.enabled() && homelandEnabled(options.getSettings()); i++) {
+    for (let i = 0; i < batchSize && options.enabled() && homelandEnabled(options.getSettings()); i++) {
       const reason = available(client, config, options.player);
       if (reason) { report({ skipped: true, message: reason }); break; }
       const state = await snapshot(client, config, options);
@@ -1084,8 +1072,8 @@ export async function runHomeland(client, config, options) {
       report({ ...outcome, taskKey: 'homeland.' + (action.expected.forOrganize ? 'autoOrganize' : action.kind) });
       if (outcome.status !== 'confirmed') break;
       completed++;
-      if (i === 19) observeConfigured();
+      if (completed === batchSize) observeConfigured();
     }
-  } finally { schedules.set(client, { signature, next: clock(client) + (completed === 20 ? Math.min(5, pref.checkEverySeconds) : pref.checkEverySeconds) }); }
+  } finally { schedules.set(client, { signature, next: clock(client) + (completed === batchSize ? Math.min(5, pref.checkEverySeconds) : pref.checkEverySeconds) }); }
   return result;
 }

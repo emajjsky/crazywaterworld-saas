@@ -163,21 +163,15 @@ try {
     assert.deepEqual(f.state.writes.map(row => row.body.id), [3, 2, 1]);
     assert.equal(f.ledger.snapshot().counters.homelandCoins, 70);
   });
-  await test('月卡自动提交与手动接管设置均会阻止重复交单，发送前重新核对', async () => {
-    for (const mode of ['both', 'submit', 'detect']) {
+  await test('仅游戏负责交单时脚本停止交单，游戏只负责合成时允许脚本交单', async () => {
+    for (const mode of ['both', 'submit', 'script', 'merge']) {
       const f = h.fixture();
       Object.assign(f.settings.homeland, { enabled: true, submitOrders: true, cardAutomation: mode });
       f.state.finishOrderCount = 20;
-      f.state.cards = [{ type: 1, endTime: Math.floor(Date.now() / 1000) + 3600 }];
-      f.state.beforeRead = name => {
-        if (name === 'DualCombineInfoRequest' && f.state.calls.includes('MonthCardRequest')) {
-          f.state.finishOrderCount++;
-          f.state.orders = [];
-        }
-      };
-      const result = await runHomeland(f.client, h.config, f.options);
-      if (mode === 'detect') assert(result.some(row => /让出本次/.test(row.message)));
-      assert(!f.state.writes.some(row => row.name === 'DualCombineSubmitOrderRequest'));
+      f.state.cards = [{ type: 1, endTime: -1 }];
+      await runHomeland(f.client, h.config, f.options);
+      assert(!f.state.calls.includes('MonthCardRequest'));
+      assert.equal(f.state.writes.some(row => row.name === 'DualCombineSubmitOrderRequest'), ['script', 'merge'].includes(mode));
       assert.equal(f.ledger.snapshot().uncertain, 0);
     }
   });
@@ -188,7 +182,7 @@ try {
       f.state.finishOrderCount = count;
       f.state.cards = [{ type: 1, endTime }];
       assert.equal((await execute(f, 'submitOrders', { automatic: true })).status, 'confirmed');
-      assert.equal(f.state.calls.includes('MonthCardRequest'), count >= 20);
+      assert(!f.state.calls.includes('MonthCardRequest'));
       assert.equal(f.state.writes.filter(row => row.name === 'DualCombineSubmitOrderRequest').length, 1);
     }
   });
@@ -292,6 +286,33 @@ try {
       if (gate === 'beforeSend') assert(!f.state.writes.some(row => row.name === 'DualCombineBuyStaminaRequest'));
       assert.equal(f.ledger.snapshot().uncertain, 0);
     }
+  });
+  await test('持续挂机在两轮之间按工坊自己的五秒期限续跑，整个批次使用同一账号队列', async () => {
+    const f = h.fixture();
+    f.client.setMaxListeners(100);
+    f.state.cells = Array.from({ length: 16 }, (_, i) => ({ cellId: i, state: 2, piece: { uid: i + 1, pieceCfgId: '金币1' } }));
+    f.state.orders = []; f.state.warehouse = [];
+    Object.assign(f.settings.homeland, { enabled: true, autoOrganize: true, checkEverySeconds: 100 });
+    const stop = { aborted: false }, sleeps = [], batches = [];
+    let rounds = 0;
+    await runLoop(f.client, h.protocol, { config: h.config, player: f.player, rounds: 0, stop, everyMs: 60000,
+      allowMutate: true, getSettings: () => f.settings, usageLedger: f.ledger, isEnabled: () => false,
+      onRound() { rounds++; },
+      async schedule(work) {
+        const before = f.state.writes.length;
+        await work();
+        if (f.state.writes.length > before) batches.push(f.state.writes.length - before);
+        if (batches.length >= 2) stop.aborted = true;
+      },
+      async sleep(ms) {
+        sleeps.push(ms);
+        if (ms > 5000 || sleeps.length > 2) stop.aborted = true;
+        f.client.serverClockOffsetMs += 5100;
+      },
+    });
+    assert.deepEqual(batches, [4, 4]);
+    assert.equal(rounds, 1);
+    assert(sleeps.length && sleeps[0] <= 5000);
   });
   await test('多订单共用仓库物品仍有独立操作，自动交单优先限时需求', async () => {
     const f = h.fixture(); f.state.orders = [0, 1].map(slot => ({ slot, orderId: 20 + slot,

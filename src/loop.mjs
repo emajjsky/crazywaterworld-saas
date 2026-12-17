@@ -58,7 +58,8 @@ import { hasResidentMaterialRules } from './resident-materials.mjs';
 import { surveyBaseAutomation, planBaseAutomation, observeBaseAutomationPlan, runBaseAutomation, baseDemands } from './base-automation.mjs';
 import { hasBaseWork } from './automation-settings.mjs';
 import { runMuseumDisplay } from './museum-display.mjs';
-import { runHomeland } from './homeland.mjs';
+import { runHomeland, homelandNextCheck } from './homeland.mjs';
+import { homelandEnabled } from './homeland-settings.mjs';
 import { validateRuntimeSettings, guardRuntimeActions } from './settings-runtime.mjs';
 import { assertResourcesReady } from './resource-store.mjs';
 import { treasureAutomationEnabled, runTreasureLoot } from './treasure-loot.mjs';
@@ -205,6 +206,9 @@ export async function runLoop(client, protocol, {
     const next = nextDailyWindowStart(windows, Math.floor((after + offset) / 1000), includeEnds);
     return next == null ? Infinity : next * 1000 - offset;
   }
+  let homelandAt = 0;
+  const homelandNext = () => allowMutate && homelandEnabled(getSettings()) && !stop.aborted && client.connected
+    ? homelandAt * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
   let meritCheckAt = 0;
   const meritNext = () => getSettings()?.seasonMerit?.enabled && !stop.aborted
     ? meritCheckAt * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
@@ -364,7 +368,7 @@ export async function runLoop(client, protocol, {
     rewards.syncPreference('weekSupplyFree', [settings.schedule?.weekSupplyFree, settings.activityAutomation?.weekLottery, settings.activityAutomation?.weekChip, settings.activityAutomation?.weekUnique]);
   }
   const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; siliconVersion++;
-    meritCheckAt = 0;
+    meritCheckAt = 0; homelandAt = 0;
     const settings = getSettings();
     syncDailyPreferences(settings);
     dispatchSettingsPending = Boolean((cityWarState && !cityWarEnabled(settings)) || watchFleetMaintenance(client).held().length);
@@ -513,6 +517,29 @@ export async function runLoop(client, protocol, {
       && (enabled(key) || Boolean((getSettings() || key === 'battleReportRewards') && aliases[key]?.some(enabled)));
     const serviceActive = key => isActivityTaskAvailable(key, client) && nativePreferenceEnabled(getSettings(), key)
       && (active(key) || Boolean((getSettings() || key === 'battleReportRewards') && aliases[key]?.some(active)));
+    async function checkHomeland() {
+      if (homelandNext() > Date.now()) return;
+      const preferences = getSettings().homeland;
+      // 工坊按自己的到期时间在账号队列中执行，不必等待整轮日常结束。
+      homelandAt = serverNowSeconds() + 60;
+      try {
+        await runHomeland(client, config, { player, getSettings, ledger: usageLedger, continuous: !Number.isFinite(total),
+          enabled: () => !stop.aborted && runtimeActive() && client.connected,
+          report(entry) {
+            summary.world.results.push(entry);
+            if (entry.status === 'confirmed') summary.world.planned++;
+            stepLog('world')({ ...entry, title: entry.message });
+            const state = entry.status === 'pending' ? 'pending' : entry.status === 'confirmed' ? 'ok' : 'waiting';
+            rewards?.observe(entry.taskKey ?? 'homeland.enabled', entry.message, state);
+            if (entry.taskKey && entry.taskKey !== 'homeland.enabled') rewards?.observe('homeland.enabled', entry.message, state);
+          } });
+      } catch (error) { phaseFailure('world', '家园', error, 'homeland.enabled'); }
+      if (getSettings()?.homeland === preferences) {
+        const next = homelandNextCheck(client);
+        homelandAt = next > serverNowSeconds() ? next : serverNowSeconds() + 60;
+        rewards?.expect('homeland.enabled', homelandAt);
+      }
+    }
     async function checkOnline() {
       if (onlineNext() > Date.now()) return;
       rewards.defer('onlineRewards', rewards.now() + 60);
@@ -1585,22 +1612,6 @@ export async function runLoop(client, protocol, {
         } catch (error) { phaseFailure('world', '博物馆自动上架', error); }
       }
       yield;
-      if (allowMutate && getSettings()?.loop.world && getSettings()?.homeland?.enabled) {
-        try {
-          await runHomeland(client, config, { player, getSettings, ledger: usageLedger,
-            enabled: () => !stop.aborted && runtimeActive() && client.connected,
-            report(entry) {
-              summary.world.results.push(entry);
-              if (entry.status === 'confirmed') summary.world.planned++;
-              stepLog('world')({ ...entry, title: entry.message });
-              const state = entry.status === 'pending' ? 'pending' : entry.status === 'confirmed' ? 'ok' : 'waiting';
-              rewards?.observe(entry.taskKey ?? 'homeland.enabled', entry.message, state);
-              if (entry.taskKey && entry.taskKey !== 'homeland.enabled') rewards?.observe('homeland.enabled', entry.message, state);
-              rewards?.expect('homeland.enabled', rewards.now() + (getSettings()?.homeland?.checkEverySeconds ?? 300));
-            } });
-        } catch (error) { phaseFailure('world', '家园', error, 'homeland.enabled'); }
-      }
-      yield;
       const heroSettings = getHeroSettings();
       if (heroSettings?.loop.heroes && heroSettings.heroes.enabled
         && (heroSettings.heroes.heroIds.length || heroSettings.heroes.showSkillReward) && !stop.aborted) {
@@ -1626,13 +1637,14 @@ export async function runLoop(client, protocol, {
       if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext()),
+      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext()),
       runPending: async () => {
         await checkGuildShip();
         await checkMeritDue();
         if (mainScanNext() <= Date.now()) await checkDispatch();
         await checkWorldOnline();
         await checkOnline();
+        await checkHomeland();
       },
       afterStep: () => checkFactoryDue({ checkpoint: true }),
     });
@@ -1661,7 +1673,7 @@ export async function runLoop(client, protocol, {
             latest?.pirate?.enabled ? dailyWindowAt(latest.pirate.windows, roundStartedMs) : Infinity,
             latest?.worldBoss?.enabled || latest?.schedule?.worldBossRewards ? dailyWindowAt(latest.worldBoss?.windows, roundStartedMs) : Infinity,
           );
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineNext(), meritNext(),
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
             antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
@@ -1677,6 +1689,7 @@ export async function runLoop(client, protocol, {
           await scheduler.runDue('onlineRewards', onlineNext, checkOnline);
           await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
           await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
+          await scheduler.runDue('homeland', homelandNext, checkHomeland);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();
           if (factorySchedule.due() || checkUpgrade) {
             await scheduler.runDue('factory', () => Math.min(factorySchedule.nextAt(),

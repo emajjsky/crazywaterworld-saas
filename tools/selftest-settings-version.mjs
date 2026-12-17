@@ -836,7 +836,7 @@ try {
         takeWarehouse: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
         workshopEnabled: true, autoMerge: true, autoOrganize: false, useStaminaBottles: true, useBottlesForSpace: false, coinRewardLevel: 5,
         buyWorkshopSupplies: false, dailyPaidStamina: 0, dailyStaminaBoxes: 0, buyFurniture: false,
-        furniturePriceOrder: 'collectionFirst', cardAutomation: 'detect', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
+        furniturePriceOrder: 'collectionFirst', cardAutomation: 'script', autoDecorate: false, coinPriority: ['upgrade', 'tech', 'buyFurniture'],
         keepCoins: 0, keepStamina: 0, dailyCoinLimit: 500, targetLevel: 30, targetTech: 180, checkEverySeconds: 300 };
       expected.cityWar.followAssembly = false;
       expected.schedule.afkUpgrade = false;
@@ -979,7 +979,17 @@ try {
       const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 82, settings });
       assert.equal(migrated.homeland.furniturePriceOrder, order);
       assert.equal(migrated.schedule.onlineRewards, false);
-      assert.equal(migrated.homeland.cardAutomation, 'detect');
+      assert.equal(migrated.homeland.cardAutomation, 'script');
+    }
+  });
+  test('旧自动避让迁移为脚本分工，其他接管选项保持原值', () => {
+    for (const mode of ['detect', 'merge', 'submit', 'both']) {
+      const settings = defaultSettings();
+      settings.homeland.cardAutomation = mode;
+      const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 85, settings });
+      assert.equal(migrated.homeland.cardAutomation, mode === 'detect' ? 'script' : mode);
+      assert.equal(migrated.homeland.autoMerge, settings.homeland.autoMerge);
+      assert.equal(migrated.homeland.submitOrders, settings.homeland.submitOrders);
     }
   });
   test('旧配置不会自动授权满盘消耗未满级体力瓶', () => {
@@ -991,7 +1001,7 @@ try {
     assert.equal(importAutomationSettings(exportAutomationSettings(migrated)).homeland.useBottlesForSpace, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 85);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 86);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

@@ -24,23 +24,15 @@ const mergeAction = async f => (await read(f)).actions.find(row => row.kind === 
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('通过：' + name); };
 try {
-  await test('月卡已接管合成时脚本让出整理与合成，单独开启月卡交单不会误停合成', async () => {
-    for (const mode of ['merge', 'both', 'detect', 'submit']) {
+  await test('按指定分工执行合成，满20单且月卡生效时也不检测月卡', async () => {
+    for (const mode of ['merge', 'both', 'script', 'submit']) {
       const f = setup(['鱼1', '鱼1'], []);
       Object.assign(f.settings.homeland, { cardAutomation: mode, autoOrganize: true });
-      if (mode === 'detect') {
-        f.state.finishOrderCount = 20;
-        f.state.cards = [{ type: 1, endTime: -1 }];
-        f.state.beforeRead = name => {
-          if (name === 'DualCombineInfoRequest' && f.state.calls.includes('MonthCardRequest')) {
-            f.state.cells[0].piece = undefined;
-            f.state.cells[1].piece = { uid: 10, pieceCfgId: '鱼2' };
-          }
-        };
-      }
-      const result = await run(f);
-      if (mode === 'detect') assert(result.some(row => /让出本次/.test(row.message)));
-      assert.equal(f.state.writes.some(row => row.name === 'DualCombineMoveRequest'), mode === 'submit');
+      f.state.finishOrderCount = 20;
+      f.state.cards = [{ type: 1, endTime: -1 }];
+      await run(f);
+      assert(!f.state.calls.includes('MonthCardRequest'));
+      assert.equal(f.state.writes.some(row => row.name === 'DualCombineMoveRequest'), ['script', 'submit'].includes(mode));
     }
   });
   await test('闲置棋子整理保留非零来源格号，并支持合成半格棋子', async () => {
@@ -159,14 +151,16 @@ try {
       assert(!(await read(f)).actions.some(a => a.kind === 'useReward' && !a.reason), String(change));
     }
   });
-  await test('应急操作发送前重新核对棋盘和月卡，新增可合成半格时不消耗体力瓶', async () => {
+  await test('应急操作发送前重新核对棋盘，新增可合成半格时不消耗体力瓶', async () => {
     const f = crowded();
     f.state.finishOrderCount = 20;
     f.state.cards = [{ type: 1, endTime: -1 }];
+    let reads = 0;
     f.state.beforeRead = name => {
-      if (name === 'DualCombineInfoRequest' && f.state.calls.includes('MonthCardRequest')) f.state.cells.push(cell(8, '鱼1', 1));
+      if (name === 'DualCombineInfoRequest' && ++reads === 3) f.state.cells.push(cell(8, '鱼1', 1));
     };
-    assert((await run(f)).some(row => /让出本次/.test(row.message)));
+    assert((await run(f)).some(row => /状态已变化/.test(row.message)));
+    assert(!f.state.calls.includes('MonthCardRequest'));
     assert.equal(f.state.writes.length, 0);
   });
   await test('满盘不卖棋子、不扩仓，不挪用订单成品', async () => {
@@ -315,6 +309,27 @@ try {
     assert(!throughOrders.some(row => row.name === 'DualCombineProduceRequest' && [1, 21].includes(row.body.cellId)));
     assert(!throughOrders.some(row => row.name === 'DualCombineTakeFromChestRequest'));
     assert.equal(f.ledger.snapshot().uncertain, 0);
+  });
+  await test('只有鱼桶和五个空位时，半锁净化水不会阻断鱼类交单或解锁', async () => {
+    for (const orders of [[order('鱼3')], [order('水3')]]) {
+      const f = setup(['钩1', ['水3', 1], ['鱼2', 1], ...Array(5).fill(null)], orders);
+      f.state.stamina = 496;
+      Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true, keepStamina: 495 });
+      await run(f);
+      assert.equal(f.state.writes[0]?.name, 'DualCombineProduceRequest');
+      assert.equal(f.state.stamina, 495);
+      assert.equal(f.state.cells[2].state, 2);
+      assert.equal(f.state.cells[1].state, 1);
+      assert.equal(f.state.orders.length, Number(orders[0].reqs[0].pieceCfgId === '水3'));
+    }
+  });
+  await test('打捞网在仓库时为它预留位置，取回后再生产玻璃', async () => {
+    const f = setup(['钩1', ...Array(6).fill(null)], [order('水1')], ['塑料5']);
+    f.state.nextUid = 200;
+    Object.assign(f.settings.homeland, { produceMaterials: true, keepStamina: f.state.stamina - 1 });
+    await run(f);
+    assert.deepEqual(f.state.writes.slice(0, 2).map(row => row.name), ['DualCombineTakeFromWarehouseRequest', 'DualCombineProduceRequest']);
+    assert.equal(f.state.writes[1].body.cellId, 1);
   });
   await test('水系订单优先取用仓库中过滤器，保留产水空位', async () => {
     const f = setup(['塑料5', null], [order('水1')]);

@@ -400,7 +400,7 @@ const configGroups = [
   { id: 'homeland', title: '家园', category: 'base', fields: [
     configField('homeland.enabled', '家园总开关', 'switch', { help: '同时受基地执行总开关控制。手动查看与操作在杂项 → 家园。' }),
     configField('homeland.workshopEnabled', '工坊总开关', 'switch', { collapsible: false, help: '暂停工坊订单、生产、合成、仓库和商店动作。' }),
-    configField('homeland.cardAutomation', '家园月卡协作方式', 'choice', { parent: 'homeland.workshopEnabled', options: [['detect', '自动避让'], ['merge', '游戏接管合成'], ['submit', '游戏接管交单'], ['both', '游戏接管合成和交单']], help: '游戏将两个开关保存在本机。普通月卡有效且已完成 20 单时，脚本会在合成、仓库调度和交单前复查棋盘与订单，发现变化就暂停本次操作。指定由游戏接管的操作会一直暂停，月卡到期后请改回自动避让。' }),
+    configField('homeland.cardAutomation', '工坊合成与交单分工', 'choice', { parent: 'homeland.workshopEnabled', options: [['script', '脚本合成和交单'], ['merge', '游戏合成，脚本交单'], ['submit', '脚本合成，游戏交单'], ['both', '游戏合成和交单']], help: '请在游戏内关闭由脚本负责的功能，并在下方打开对应的脚本开关。脚本不检测月卡。游戏负责合成时，脚本同时暂停整理和仓库调度。' }),
     configField('homeland.autoMerge', '自动合成', 'switch', { parent: 'homeland.workshopEnabled', help: '保留交单成品，优先将同级棋子合入半锁格，再合成订单所需物品和升级生产器。没有高阶需求时，主产物合到 5 级，副产物和水合到 3 级。' }),
     configField('homeland.autoOrganize', '自动整理', 'switch', { parent: 'homeland.workshopEnabled', help: '优先交单和备料，保留有效订单及其生产链所需的棋子，再把其余可合成棋子逐级合到最高级。' }),
     configField('homeland.useStaminaBottles', '自动使用满级体力瓶', 'switch', { parent: 'homeland.workshopEnabled', help: '工坊体力低于 200 时，每次使用一份，再读取最新体力。' }),
