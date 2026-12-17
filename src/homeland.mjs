@@ -791,6 +791,7 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
   const hasSeaFilter = [...state.board, ...state.warehouse].some(piece => piece.id === SEA_FILTER && positive(piece.produceLeft));
   const { available, demands, protectedUids } = orderStock;
   const needsWaterSpace = waterMaterial && state.emptyCells < waterSpaceNeeded;
+  const needSpace = pref.autoMerge && pref.autoOrganize && pref.produceMaterials && pref.submitOrders && demands.size > 0;
   const pairs = [];
   for (const cell of state.cells) {
     if (!cell.piece || cell.state !== 2) continue;
@@ -815,8 +816,11 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
         && byId.get(other.piece.id).level >= next.level);
     const forOrganize = pref.autoOrganize && target.state === 2 && !orderMaterialGroups.has(recipe.pieceGroup)
       && !forWater && !needsWaterSpace && !advancedDemand;
+    // 满盘时订单成品已经按数量预留，允许把同一材料链中的多余低级棋子合并一次腾位。
+    const surplus = needSpace && !state.emptyCells && ['普通', '产品'].includes(recipe.type)
+      && ['普通', '产品'].includes(next.type) && !forProducer;
     if (pref.autoOrganize && orderMaterialGroups.has(recipe.pieceGroup) && !unlock && !forWater && !advancedDemand
-      && !needsWaterSpace) continue;
+      && !needsWaterSpace && !surplus) continue;
     if (!forOrganize && !unlock && !forProducer && !forWater && !needsWaterSpace && limit && !advancedDemand
       && (next.level > limit || (state.emptyCells >= 8 && recipe.level < limit - 1 && !stockGroups.has(recipe.pieceGroup)))) continue;
     pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
@@ -838,7 +842,6 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
     if (match) return { kind: 'takeWarehouse', piece: match, unlock: true };
   }
   if (selected) return selected;
-  const needSpace = pref.autoMerge && pref.autoOrganize && pref.produceMaterials && pref.submitOrders && demands.size > 0;
   // 完整订单尚不可合成时，仍可逐对取回同级原料。只取能立即合并的一份，避免来回搬运。
   if (needSpace && state.emptyCells > 0 && !waterMaterial) {
     const match = state.warehouse.find(piece => {

@@ -163,6 +163,17 @@ try {
     assert(!f.state.calls.includes('MonthCardRequest'));
     assert.equal(f.state.writes.length, 0);
   });
+  await test('满盘时合并订单同类的多余低级鱼，保留订单原件，有空位后停止额外合成', async () => {
+    const mixed = order('鱼1');
+    mixed.reqs.push({ pieceCfgId: '鱼3', count: 1 }, { pieceCfgId: '水4', count: 1 });
+    const f = setup(['鱼1', '鱼1', '鱼1', '鱼1', '鱼1', '鱼3'], [mixed]);
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });
+    await run(f);
+    assert.deepEqual(f.state.writes.map(row => row.name), ['DualCombineMoveRequest']);
+    assert.equal(f.state.cells[0].piece.uid, 1);
+    assert.equal(f.state.cells[5].piece.uid, 6);
+    assert.equal(f.state.cells.filter(c => !c.piece).length, 1);
+  });
   await test('满盘不卖棋子、不扩仓，不挪用订单成品', async () => {
     const f = setup(['钩1', '鱼1'], [order('鱼1', 0, 2)], Array(5).fill('玻璃1'));
     Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });
