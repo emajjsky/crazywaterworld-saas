@@ -1403,6 +1403,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           trace(session, `[${name}] seq=${seq}`);
           return;
         }
+        // 大回包的开头只有展柜和锁格，保留排查等待原因所需的展区等级和可操作格摘要。
+        if (name === 'MuseumInfoResponse' && Array.isArray(body.exhibitions) && Array.isArray(body.exploreStages)) {
+          trace(session, '[MuseumState]', { areas: body.exhibitions.map(r => [r.exhibitionId, r.level]),
+            stages: body.exploreStages.map(r => [r.stageId, r.expedition?.endTime ?? 0]) });
+        }
+        if (name === 'DualCombineInfoResponse' && Array.isArray(body.cells) && !body.cells.some(c => c.state === 2 && !c.piece)) {
+          trace(session, '[WorkshopFull]', { board: body.cells.filter(c => c.state === 2).map(c => c.piece?.pieceCfgId),
+            warehouse: body.warehouse?.pieces?.map(p => p.pieceCfgId), capacity: body.warehouse?.warehouseCap,
+            needs: body.orders?.map(o => o.reqs?.map(r => [r.pieceCfgId, r.count])) });
+        }
         const data = traceJson(body);
         trace(session, `[${name}] seq=${seq} ${FULL_TRACE_MESSAGE.test(name) || data.length <= 400 ? data : data.slice(0, 400) + ' [正文已截断]'}`);
       } catch { /* 记录失败不影响回包处理。 */ }

@@ -112,6 +112,30 @@ try {
     assert.equal(f.ledger.snapshot().counters.diamonds, 300);
     assert.equal(f.ledger.pendingCounters().diamonds, undefined);
   });
+  await test('售罄下架的木地板用库存、累计消费和扣款核销，待确认期间工坊独立运行', async () => {
+    const f = h.fixture();
+    const config = { ...h.config, tables: { ...h.config.tables, HomelandShopCfg: { data: [{ ...h.config.tables.HomelandShopCfg.data[0], limitCount: 5 }] } } };
+    Object.assign(f.settings.homeland, { enabled: true, submitOrders: true, tech: true, buyFurniture: true });
+    const expected = { kind: 'buyFurniture', target: 1, bought: 4, assetId: '木地板', owned: 4, spentBefore: 2262, coinCost: 20, coinsBefore: 28 };
+    const key = `homeland:${f.player.worldId}:${f.player.playerId}:soldout`;
+    f.ledger.reserve({ homelandCoins: 20 }, {}, {}, { uniqueKey: key, details: { expected, label: '购买木地板' } });
+    Object.assign(f.state, { coins: 8, spent: 2282, furnitureShop: [], furnitureStock: { 木地板: 4 } });
+    const view = await readHomeland(f.client, config, f.options);
+    assert.match(view.actions.find(row => row.kind === 'tech').reason, /木地板待确认/);
+    assert.equal(view.actions.find(row => row.kind === 'submitOrders').reason, '');
+    assert.equal((await execute(f, 'submitOrders')).status, 'confirmed');
+    Object.assign(f.state, { coins: 28, furnitureStock: { 木地板: 5 } });
+    assert.equal((await readHomeland(f.client, config, f.options)).pending.length, 1);
+    f.state.coins = 8;
+    assert.equal((await read(f)).pending.length, 1, '未知限购不能仅凭下架确认');
+    f.state.spent = 2262;
+    assert.equal((await readHomeland(f.client, config, f.options)).pending.length, 1);
+    f.state.spent = 2282;
+    await runHomeland(f.client, config, f.options);
+    assert.equal(f.ledger.keyRecords()[key].confirmed, true);
+    assert.equal(f.ledger.snapshot().counters.homelandCoins, 20);
+    assert(!f.state.writes.some(row => row.name === 'HomelandShopBuyRequest'));
+  });
   await test('家具按已保存的价格顺序购买，已清理楼层仅铺设空闲的地板和墙面', async () => {
     const f = h.fixture();
     Object.assign(f.settings.homeland, { enabled: true, workshopEnabled: false, buyFurniture: true, furniturePriceOrder: 'highFirst', autoDecorate: true });

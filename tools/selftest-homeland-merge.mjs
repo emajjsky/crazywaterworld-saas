@@ -86,6 +86,23 @@ try {
     f.state.orders = [order('鱼6')];
     assert.match((await plan()).actions.find(row => row.kind === 'mergeOrders').detail, /用于订单/);
   });
+  await test('500体力满盘时暂存闲置低级物品，最后一格优先生产交单，宝箱不会抢占', async () => {
+    const f = setup(['钩1', '玻璃1'], [order('鱼2')]);
+    Object.assign(f.state, { stamina: 500, chests: 1 });
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true, keepStamina: 10, freeBox: false });
+    await run(f);
+    assert.deepEqual(f.state.writes.slice(0, 3).map(row => row.name), ['DualCombinePutToWarehouseRequest', 'DualCombineProduceRequest', 'DualCombineSubmitOrderRequest']);
+    assert.equal(f.state.stamina, 499);
+    assert.equal(f.state.warehouse[0].pieceCfgId, '玻璃1');
+    assert.equal(f.state.orders.length, 0);
+  });
+  await test('满盘不卖棋子、不扩仓，不挪用订单成品', async () => {
+    const f = setup(['钩1', '鱼1'], [order('鱼1', 0, 2)], Array(5).fill('玻璃1'));
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });
+    assert.match((await read(f)).production.reason, /仓库 5\/5/);
+    await run(f);
+    assert.deepEqual(f.state.writes, []);
+  });
   await test('自动整理默认关闭，开启后先交单，再将闲置棋子合到最高级', async () => {
     const config = structuredClone({ tables: h.config.tables });
     config.tables.DualCombineProduceCfg.data[0].group = '测试|鱼';

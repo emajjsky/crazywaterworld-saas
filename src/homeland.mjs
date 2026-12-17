@@ -222,9 +222,19 @@ function businessConfirmed(expected, state, config) {
     case 'paidStamina': return expected.acknowledged === true || state.day === expected.day && state.boughtStamina >= expected.bought + 1;
     case 'paidStaminaBox': return state.day === expected.day && state.products.some(row => row.id === expected.target
       && row.asset?.id === expected.assetId && row.buyTimes >= expected.bought + 1);
-    case 'buyFurniture': return state.furnitureShop.some(product => product.id === expected.target && product.asset?.id === expected.assetId
-      && product.buyTimes >= expected.bought + 1) && state.items.some(item => item.itemId === expected.assetId
-      && toNumber(item.num) >= expected.owned + 1) && state.spent >= expected.spentBefore + expected.coinCost;
+    case 'buyFurniture': {
+      // 售罄时商店直接移除货架。旧账本没有限购字段，必须用同一商品及单价的配置交叉核对。
+      const stock = state.items.filter(item => item.itemId === expected.assetId);
+      if (stock.length !== 1 || !(toNumber(stock[0].num) >= expected.owned + 1)
+        || !(state.spent >= expected.spentBefore + expected.coinCost)) return false;
+      const products = state.furnitureShop.filter(product => product.id === expected.target);
+      if (products.length) return products.length === 1 && products[0].asset?.id === expected.assetId
+        && products[0].buyTimes >= expected.bought + 1;
+      const cfg = table(config, 'HomelandShopCfg').find(row => row.id === expected.target && row.furnitureId === expected.assetId
+        && row.price?.[0] === COIN && row.price[1] === expected.coinCost);
+      const limit = expected.buyLimit ?? cfg?.limitCount;
+      return positive(limit) && limit === expected.bought + 1;
+    }
     case 'autoDecorate': return state.ornas.some(row => row.floor === expected.floor && row.ornaId === expected.ornaId
       && row.pos === 0 && !expected.indices.includes(row.index));
     case 'freeBox': return state.day === expected.day && state.products.some(row => row.id === expected.target && row.buyTimes >= expected.bought + 1);
@@ -285,6 +295,8 @@ function plan(config, state, options) {
   const pref = settingsOf(options), actions = [], scope = scopeOf(options.player);
   const pending = recordsFor(options).filter(([, row]) => !fullyConfirmed(row.details?.expected ?? {}, state, config) && !oldDailyClaim(row.details?.expected, state));
   const used = options.ledger?.snapshot().counters.homelandCoins ?? 0;
+  // 家具不会改变棋盘。保留购买记录与预算占用，同时允许工坊独立推进。
+  const furnitureOnly = pending.length > 0 && pending.every(([, row]) => row.details?.expected?.kind === 'buyFurniture');
   const add = (kind, target, body, detail, coinCost = 0, reason = '', evidence = {}) => {
     reason ||= cardReason(kind, pref);
     if (kind === 'takeWarehouse') evidence = { ...evidence, transferState: digest([state.cells, state.warehouse]) };
@@ -294,7 +306,7 @@ function plan(config, state, options) {
     if (kind === 'takeWarehouse') identity.push([evidence.order, evidence.transferState]);
     if (['paidStaminaBox', 'buyFurniture'].includes(kind) || (kind === 'freeBox' && evidence.bought > 0)) identity.push(evidence.bought);
     const key = scope + digest(identity);
-    if (pending.length) reason = '前次家园操作待确认，请刷新后核对';
+    if (pending.length && (!furnitureOnly || homeKinds.has(kind))) reason = `${pending[0][1].details?.label || '前次家园操作'}待确认，请刷新后核对`;
     else if (key !== options.heldKey && options.ledger?.hasKey(key)) reason ||= '该状态已处理，等待游戏同步';
     if (coinCost) {
       if (state.coins - coinCost < pref.keepCoins) reason ||= '家园币不足或低于保留量';
@@ -539,7 +551,7 @@ function plan(config, state, options) {
     actions.at(-1).waterStep = cleanup.forWater || !!waterSpaceReason && !cleanup.unlock;
   } else if (cleanup) {
     const { piece } = cleanup, target = digest([piece.uid, state.cells, state.warehouse]);
-    add('warehouseBuffer', target, { cellId: piece.cellId }, `暂存最高级物品 ${pieceName(config, piece.id)} 到仓库`, 0, '',
+    add('warehouseBuffer', target, { cellId: piece.cellId }, `暂存${pieceName(config, piece.id)}到仓库，为棋盘腾位`, 0, '',
       { pieceUid: piece.uid, pieceId: piece.id, cellId: piece.cellId, warehouseCapacity: state.warehouseCapacity });
     actions.at(-1).waterStep = !!waterSpaceReason;
   }
@@ -603,7 +615,15 @@ function plan(config, state, options) {
     } else if (planned.every(row => row.reason)) production.reason = planned[0].reason;
     else if (forStock) production.reason = '所缺材料暂时无法生产，工坊会利用空位先备料';
   }
-  if (waterSpaceReason && production.reason === '棋盘没有空位') production.reason = waterSpaceReason;
+  if (production.reason === '棋盘没有空位') {
+    const capacity = state.warehouseCapacity;
+    const storage = capacity ? `仓库 ${state.warehouse.length}/${capacity}` : '仓库容量未同步';
+    production.reason = waterSpaceReason || `棋盘没有空位，${storage}，${cleanup ? '等待整理腾位' : '暂无可安全合成或暂存的物品'}`;
+  }
+  // 腾出的最后一格优先用于缺料生产，避免奖励区宝箱再次占满棋盘。
+  if (state.emptyCells === 1 && actions.some(action => action.kind === 'produceMaterials' && !action.reason && automaticAction(action, pref))) {
+    for (const action of actions) if (['takeChest', 'openBox'].includes(action.kind)) action.reason ||= '最后一格保留给工坊生产';
+  }
   if (waterTarget && state.emptyCells <= waterSpaceNeeded) {
     for (const action of actions) {
       if (['takeChest', 'takeWarehouse'].includes(action.kind) && !action.waterStep && !action.recipeStep && !action.forMerge) {
@@ -661,7 +681,7 @@ function plan(config, state, options) {
     for (const { row, product, piece, price, owned } of offers) {
       const prefix = collect ? `${suits.get(piece.suitId)} · ` : '';
       add('buyFurniture', row.id, { id: row.id, num: 1 }, `${prefix}购买${piece.name}`, price, '',
-        { bought: product.buyTimes, assetId: row.furnitureId, owned, spentBefore: state.spent, orderMode: pref.furniturePriceOrder });
+        { bought: product.buyTimes, assetId: row.furnitureId, owned, spentBefore: state.spent, buyLimit: product.limitBuyTimes, orderMode: pref.furniturePriceOrder });
       // 每次只规划一件，确认库存和预算后重新排序，不跨套装抢购更廉价的单品。
       if (collect) break;
     }
@@ -794,7 +814,8 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
         const piece = byId.get(cell.piece.id);
         return piece && ['普通', '产品'].includes(piece.type) && !(waterMaterial && [WATER, GLASS].includes(piece.pieceGroup))
           && (!piece.nextId || needsWaterSpace
-          || state.emptyCells === 0 && materialLimits.get(piece.pieceGroup) === piece.level);
+          || state.emptyCells === 0 && (materialLimits.get(piece.pieceGroup) === piece.level
+            || pref.autoOrganize && pref.produceMaterials && pref.submitOrders && demands.size > 0));
       }).sort((a, b) => (byId.get(b.piece.id).level ?? 0) - (byId.get(a.piece.id).level ?? 0))[0];
     if (highest) return { kind: 'warehouseBuffer', piece: { ...highest.piece, cellId: highest.cellId } };
   }
@@ -909,7 +930,7 @@ export async function executeHomeland(client, config, options) {
     if ((notSent || writeRejected) && hold && hold !== ticket) ledger.cancel(hold);
     await options.guard.cancel(step, ticket, { notSent, error: writeRejected ? error : { message: error.message } });
     return { status: notSent ? 'cancelled' : writeRejected ? 'rejected' : 'pending',
-      message: action.detail + '：' + (notSent || writeRejected ? error.message : '结果待确认，暂停后续家园操作。' + error.message) };
+      message: action.detail + '：' + (notSent || writeRejected ? error.message : '结果待确认，暂停相关操作。' + error.message) };
   }
 }
 
@@ -988,7 +1009,7 @@ export async function runHomeland(client, config, options) {
         waiting.push(...view.orders.map(row => row.synthesis?.reason));
         observeConfigured();
         report({ skipped: true, status: view.pending.length ? 'pending' : 'waiting', message: view.pending.length
-          ? '前次家园操作待确认' : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
+          ? `${view.pending.join('、')}待确认` : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
         break;
       }
       const outcome = await executeHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,

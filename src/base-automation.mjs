@@ -400,7 +400,25 @@ export function planBaseAutomation(snapshot, config, settings, usage = {}, { div
       const openSlots = Math.max(0, maxTeams - occupied.length);
       let freeTeams = pref.maxDispatches > 0 ? Math.min(openSlots, pref.maxDispatches) : openSlots;
       const busy = new Set(occupied.flatMap(stage => stage.expedition.heroIds ?? []));
-      const candidates = (data.exploreStages ?? []).filter(stage => !(stage.expedition?.endTime > 0) && stageAvailable(stage, snapshot, config, settings))
+      const stages = data.exploreStages ?? [];
+      if (!freeTeams) note('museum.enabled', maxTeams ? `探宝队伍已占用 ${occupied.length}/${maxTeams}，等待返航或结算` : '当前等级尚未解锁探宝队伍');
+      const selected = pref.maps.length ? pref.maps.map(Number) : stages.map(stage => stage.stageId);
+      if (!selected.length) note('museum.enabled', '服务器尚未返回探宝地图，请检查博物馆是否已开放');
+      for (const id of selected) {
+        const map = rows(config, 'MuseumExpeditionStageCfg').find(row => row.stageId === id);
+        const stage = stages.find(row => row.stageId === id);
+        const [area, required] = map?.areaLevelReq ?? [];
+        const level = data.exhibitions?.find(row => row.exhibitionId === area)?.level;
+        let reason;
+        if (!map) reason = '地图配置未同步';
+        else if (stage?.expedition?.endTime > now) reason = `探宝中，约 ${Math.ceil((stage.expedition.endTime - now) / 60)} 分钟后返航`;
+        else if (stage?.expedition?.endTime > 0) continue;
+        else if (area && !(level >= required)) reason = `需要展区 ${area} 达到 ${required} 级（${Number.isSafeInteger(level) ? `当前 ${level} 级` : '尚未开放或未同步'}）`;
+        else if (!stage) reason = '服务器尚未开放此地图';
+        else if (!stageAvailable(stage, snapshot, config, settings)) reason = '当前星级无已确认的目标掉落';
+        if (reason) note('museum.enabled', `地图 ${id}：${reason}`);
+      }
+      const candidates = stages.filter(stage => !(stage.expedition?.endTime > 0) && stageAvailable(stage, snapshot, config, settings))
         .map(stage => ({ stage, ...museumFactor(stage, snapshot, config, settings) })).sort((a, b) => Number(a.matched) - Number(b.matched) || a.stage.stageId - b.stage.stageId);
       const allocation = allocateMuseumTeams(candidates.map(candidate => candidate.stage), snapshot, config, settings, busy, openSlots, free);
       candidates.sort((a, b) => Number(allocation.has(b.stage.stageId)) - Number(allocation.has(a.stage.stageId)));
@@ -569,6 +587,7 @@ export function observeBaseAutomationPlan(rewards, plan, settings, everyMs) {
         ...keys.flatMap(setting => plan.notesBySetting?.[setting] ?? []),
       ])];
       const text = actions.length ? `本次计划 ${actions.length} 项`
+        : key === 'museum.enabled' && notes.length ? '已核对，' + notes.join('；')
         : '已核对，当前无符合条件的动作' + (notes.length ? '：' + notes.join('；') : '');
       if (key === 'gold.enabled' && plan.pendingPaidGold) rewards.observe(key, text, 'pending');
       else rewards.observe(key, text);

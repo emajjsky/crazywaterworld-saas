@@ -447,7 +447,7 @@ const configGroups = [
     configField('museum.stockThreshold', '库存阈值', 'number', { parent: 'museum.materialFactor', when: d => d.museum.materialFactor, help: '任一所需材料库存不高于此值时使用命中倍数；0 关闭库存条件。' }),
     configField('museum.matchedFactor', '命中时倍数', 'choice', { parent: 'museum.materialFactor', numeric: true, options: museumFactorOptions, when: d => d.museum.materialFactor }),
     configField('museum.targetFragments', '目标文物碎片', 'multi', { parent: 'museum.enabled', catalog: 'museumFragments', empty: '不限掉落', help: '只派往当前星级能产出任一目标碎片的地图。同时选择地图时取交集。只读预览可查看掉落星级和所差进度。' }),
-    configField('museum.maps', '探宝地图', 'multi', { parent: 'museum.enabled', catalog: 'maps', empty: '未选择，不限制地图', help: '控制新派遣与指南使用；已经完成的探宝仍可领取。' }),
+    configField('museum.maps', '探宝地图', 'multi', { parent: 'museum.enabled', catalog: 'maps', empty: '未选择，不限制地图', help: '仅向已勾选且已解锁的地图派队。若所选地图均未解锁，可清空选择以使用全部已解锁地图。已完成的探宝仍可领取。' }),
     configField('museum.useGuide', '使用探险指南', 'switch', { parent: 'museum.enabled' }),
     configField('museum.dailyGuideLimit', '每日指南上限', 'number', { parent: 'museum.useGuide', unit: '本', help: '每本缩短 30 分钟，填 0 表示不使用；保存配置或重启不会清零当日记录。' }),
   ] },

@@ -55,6 +55,7 @@ export const TASK_TITLES = {
   1015: '城战获得功勋',
   1016: '博物馆探险',
   1017: '参与积分赛',
+  1018: '家园工坊消耗体力',
 };
 
 const RECRUIT_ITEM = '抽卡券';
@@ -336,7 +337,8 @@ export const DAILY_DRIVERS = {
   },
   1014: { id: 1014, title: '累计请求帮助', probes: [], evaluate: lockedReason('联盟求助') },
   1015: { id: 1015, title: '城战获得功勋', probes: [], evaluate: automationReason('城战接续（20:00-21:00 限时）', '世界与挑战') },
-  1016: { id: 1016, title: '博物馆探险', probes: [], evaluate: automationReason('派遣博物馆探险队', '博物馆') },
+  1016: { id: 1016, title: '博物馆探险', probes: [], evaluate: automationReason('自动探宝', '基地 → 生产 → 博物馆探宝') },
+  1018: { id: 1018, title: '家园工坊消耗体力', probes: [], evaluate: automationReason('缺料时生产工坊材料', '基地 → 家园') },
   1017: { id: 1017, title: '参与积分赛', probes: [], evaluate: automationReason('积分赛每日挑战', '日常 → 积分赛') },
 };
 

@@ -33,6 +33,24 @@ function fixture() {
   return { settings, config, snapshot };
 }
 
+await test('按已选地图显示展区门槛，未下发的锁定地图也能解释，解锁后只派勾选地图', () => {
+  const f = fixture();
+  Object.assign(f.settings.museum, { maps: ['4', '3', '5'], useGuide: false, maxDispatches: 3 });
+  const rows = f.config.tables.MuseumExpeditionStageCfg.data;
+  rows[2].areaLevelReq = [1, 3];
+  rows.push({ stageId: 4, areaLevelReq: [1, 3] }, { stageId: 5, areaLevelReq: [1, 4] });
+  f.snapshot.museum.exhibitions = [{ exhibitionId: 1, level: 1 }];
+  f.snapshot.museum.exploreStages = [{ ...f.snapshot.museum.exploreStages[2], stageId: 1 }];
+  const plan = () => planBaseAutomation(f.snapshot, f.config, f.settings);
+  const notes = new Map();
+  observeBaseAutomationPlan({ now: () => 1000, observe: (key, text) => notes.set(key, text), expect() {} }, plan(), f.settings, 30000);
+  assert.match(notes.get('museum.enabled'), /地图 4：需要展区 1 达到 3 级（当前 1 级）.*地图 5：需要展区 1 达到 4 级/);
+  assert.deepEqual(plan().actions, []);
+  f.snapshot.museum.exhibitions[0].level = 3;
+  f.snapshot.museum.exploreStages.push({ ...f.snapshot.museum.exploreStages[0], stageId: 3 });
+  assert.deepEqual(plan().actions.map(a => a.body.stageId), [3]);
+});
+
 await test('开启自动探宝同时计划探险领奖、派遣及已配置指南', async () => {
   const f = fixture();
   const plan = planBaseAutomation(f.snapshot, f.config, f.settings);
