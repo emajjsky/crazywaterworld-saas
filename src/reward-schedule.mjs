@@ -118,6 +118,7 @@ export function rewardSchedule(client) {
         break;
       case 'SCMuseumPopularityChanged': clearTasks(['museumCollect', 'museumExplore', 'museumAchievements', 'museum.enabled', 'museum.achievements']); break;
       case 'SCMuseumRevenueUpdate': clearTasks(['museumRevenue', 'museum.revenue']); break;
+      case 'SCTradeOpen': clearTasks(['merchantTrade', 'merchantRewards', 'tradeTasks']); break;
       case 'SCTradeGuildTask': clearTask('tradeTasks'); break;
       case 'SCNewGuildWelfarePack': clearTask('guildWelfare'); break;
       case 'SCOrderOfTheDay': {

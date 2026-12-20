@@ -104,6 +104,34 @@ try {
     assert.equal(activityLifecycle({ startTime: now, endTime: now + 100 }, now), 'active');
   });
 
+  await test('内置协议的海商王独立推送可先于或晚于全量目录到达，旧期留档不遮挡本期', async () => {
+    const { loadProtocol } = await import('../src/proto.mjs');
+    const { BUNDLED_PROTOCOL } = await import('../src/protocol-source.mjs');
+    const protocol = loadProtocol(BUNDLED_PROTOCOL);
+    const decoded = (name, data) => protocol[name].decode(protocol[name].encode(data).finish());
+    assert(activityCatalogPushNames.has('SCTradeOpen'));
+    const trade = { period: 1001, ...window() };
+    for (const before of [false, true]) {
+      const game = client(), owner = 'trade-open-' + before;
+      rememberActivityCatalog(owner, [entry('merchant', now - 500, now - 300)], now);
+      const push = () => rememberActivityPush(game, 'SCTradeOpen', decoded('SCTradeOpen', { trade }));
+      if (before) push();
+      rememberActivityPush(game, 'SCAllActivity', decoded('SCAllActivity', {}));
+      if (!before) push();
+      assert.deepEqual(game.tradeWindow, trade);
+      const rows = rememberActivityCatalog(owner, activityEntries(game, [], [], { includeInactive: true }), now);
+      assert.equal(rows.find(row => row.id === 'merchant').lifecycle, 'active');
+      assert.equal(rows.find(row => row.sourceId === 'merchant').lifecycle, 'ended');
+      rememberActivityPush(game, 'SCTradeOpen', decoded('SCTradeOpen', {}));
+      assert.equal(game.tradeWindow, null);
+      assert(!pushedActivityEntries(game, now).some(row => row.id === 'merchant'));
+      rememberActivityPush(game, 'SCAllActivity', { trade });
+      assert.deepEqual(game.tradeWindow, trade);
+      rememberActivityPush(game, 'SCTradeOpen', { trade: { ...trade, startTime: trade.endTime } });
+      assert.equal(game.tradeWindow, null);
+    }
+  });
+
   await test('完整推送展示真实活动，独立购买礼包及阶梯礼包不进入目录', () => {
     const game = client();
     game.tradeWindow = { period: 1, ...window() };

@@ -52,6 +52,24 @@ test('连接和操作锁使用新Set，重复写入不引发额外刷新', () =>
   actions.setFlag('hosting', 'missing', true);
   assert.equal(store.getState().hosting.size, 0);
 });
+test('重新添加角色后，后台确认已连接时仅清除该角色的临时离线标记', () => {
+  for (const source of ['mergeStatuses', 'replaceAccounts', 'setStatus', 'upsertAccount']) {
+    const { store, actions } = fixture();
+    for (const id of ['a', 'b']) {
+      actions.setStatus(id, { connected: false });
+      actions.setFlag('disconnected', id, true);
+    }
+    const before = store.getState().disconnected;
+    const row = { id: 'b', status: { connected: true, looping: true } };
+    if (source === 'setStatus') actions.setStatus('b', row.status);
+    else if (source === 'upsertAccount') actions.upsertAccount(row);
+    else actions[source]([{ id: 'a', status: { connected: false } }, row]);
+    assert.deepEqual([...before], ['a', 'b']);
+    assert.deepEqual([...store.getState().disconnected], ['a']);
+    actions.selectAccount('b');
+    assert.equal(selectCurrentStatus(store.getState()).connected, true);
+  }
+});
 test('延迟账号列表更新资料时保留已确认的新运行状态', () => {
   const { store, actions } = fixture();
   actions.patchStatus('a', { looping: true });

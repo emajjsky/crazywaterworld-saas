@@ -211,6 +211,31 @@ try {
     } finally { await f.close(); }
   });
 
+  await test('重连后海商王只采用新连接的独立期次推送，活动接口保留旧期且不发交易', async () => {
+    const f = await fixture();
+    try {
+      await f.configure({ reconnectEnabled: true });
+      await f.api('connect', {});
+      const now = Math.floor(Date.now() / 1000);
+      const old = f.session().client;
+      old.emit('message', { name: 'SCTradeOpen', body: { trade: { period: 1001, startTime: now - 600, endTime: now - 60 } } });
+      drop(old);
+      await waitFor(() => f.state.logins === 2 && f.session().loginRecovery === null, '重连成功');
+      const current = f.session().client;
+      assert(!current.tradeWindow);
+      const trade = { period: 1002, startTime: now - 30, endTime: now + 600 };
+      current.emit('message', { name: 'SCTradeOpen', body: { trade } });
+      current.emit('message', { name: 'SCAllActivity', body: { festivalActivities: [] } });
+      old.emit('message', { name: 'SCTradeOpen', body: { trade: { ...trade, startTime: now - 10 } } });
+      const { activities } = await f.api('activities');
+      assert.equal(activities.find(row => row.id === 'merchant')?.lifecycle, 'active');
+      assert.equal(activities.filter(row => row.sourceId === 'merchant').length, 1);
+      assert.equal(activities.find(row => row.sourceId === 'merchant')?.lifecycle, 'ended');
+      assert.deepEqual(current.tradeWindow, trade);
+      assert.equal(f.state.writes.length, 0);
+    } finally { await f.close(); }
+  });
+
   await test('挂机自动重连先同步未知生产，再发送后续业务写请求', async () => {
     const f = await fixture(), gate = deferred();
     try {
@@ -579,6 +604,23 @@ try {
       f.state.loginError = null;
       await waitFor(() => f.session().client.connected && !f.session().loginBlocked, '维护之后恢复');
       assert.equal(f.state.logins, 3);
+    } finally { await f.close(); }
+  });
+  await test('明确的登录时间戳过期会提示重新授权，成功连接后清除提示', async () => {
+    const f = await fixture();
+    try {
+      await f.configure({ reconnectEnabled: true });
+      await f.api('connect', {});
+      f.state.loginError = Object.assign(Error('login rejected: result=2 timestamp expired'), { loginResponse: { result: 2 } });
+      drop(f.session().client);
+      await waitFor(() => f.session().loginRecovery?.status === 'failed', '过期后停止');
+      const status = async () => (await f.api('accounts')).accounts.find(row => row.id === f.id).status;
+      assert.equal((await status()).loginTimestampExpired, true);
+      assert.equal(f.state.logins, 2);
+      assert(f.session().log.some(row => /登录时间戳已过期.*重新授权/.test(row.message)));
+      f.state.loginError = null;
+      await f.api('connect', {});
+      assert.equal((await status()).loginTimestampExpired, false);
     } finally { await f.close(); }
   });
   await test('服务器拒绝登录后停止账号恢复并保留登录保护', async () => {

@@ -57,6 +57,15 @@ var CWConsoleState = (() => {
   var selectCurrentStatus = (state) => state.accountsById[state.currentAccountId]?.status ?? emptyStatus;
   var selectCurrentAccount = (state) => state.accountsById[state.currentAccountId] ?? null;
   var selectAccounts = (state) => state.accountIds.map((id) => state.accountsById[id]);
+  function reconcileDisconnected(previous, rows) {
+    let next = previous;
+    for (const row of rows) {
+      if (!previous.has(row.id) || row.status?.connected !== true || row.status.paused) continue;
+      if (next === previous) next = new Set(previous);
+      next.delete(row.id);
+    }
+    return next;
+  }
   function createConsoleStore() {
     return createStore((set, get) => ({
       currentAccountId: null,
@@ -84,7 +93,7 @@ var CWConsoleState = (() => {
               accountIds,
               currentAccountId,
               view: state.view.loginSettingsAccountId && !Object.hasOwn(accountsById, state.view.loginSettingsAccountId) ? { ...state.view, loginSettingsAccountId: null } : state.view,
-              disconnected: keep(state.disconnected),
+              disconnected: reconcileDisconnected(keep(state.disconnected), Object.values(accountsById)),
               connecting: keep(state.connecting),
               hosting: keep(state.hosting),
               gameByAccount: Object.fromEntries(Object.entries(state.gameByAccount).filter(([id]) => Object.hasOwn(accountsById, id))),
@@ -105,11 +114,12 @@ var CWConsoleState = (() => {
                 ...Object.hasOwn(row, "platformQuota") ? { platformQuota: row.platformQuota } : {}
               };
             }
-            return { accountsById };
+            return { accountsById, disconnected: reconcileDisconnected(state.disconnected, rows) };
           });
         },
         upsertAccount(account) {
           set((state) => ({
+            disconnected: reconcileDisconnected(state.disconnected, [account]),
             accountsById: { ...state.accountsById, [account.id]: { ...account, status: { ...account.status ?? {} } } },
             accountIds: Object.hasOwn(state.accountsById, account.id) ? state.accountIds : [...state.accountIds, account.id]
           }));
@@ -121,10 +131,13 @@ var CWConsoleState = (() => {
         },
         setStatus(id, status) {
           if (!Object.hasOwn(get().accountsById, id)) return;
-          set((state) => ({ accountsById: {
-            ...state.accountsById,
-            [id]: { ...state.accountsById[id], status: { ...status ?? {} } }
-          } }));
+          set((state) => ({
+            disconnected: reconcileDisconnected(state.disconnected, [{ id, status }]),
+            accountsById: {
+              ...state.accountsById,
+              [id]: { ...state.accountsById[id], status: { ...status ?? {} } }
+            }
+          }));
         },
         patchStatus(id, patch) {
           const row = get().accountsById[id];

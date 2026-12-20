@@ -327,7 +327,9 @@ async function runMerchantActivity(client, config, ctx, quoteRevision) {
   const allowed = () => ctx.enabled() && ctx.settings?.()?.merchant?.enabled !== false && client.connected !== false && actor() === identity && moduleOpen(config, ctx.player, '海商王') &&
     windowOpen(client.tradeWindow, clock(client)) && client.tradeWindow?.period === event?.period &&
     client.tradeWindow.startTime === event.startTime && client.tradeWindow.endTime === event.endTime;
-  if (!event?.period || !allowed()) return waiting(ctx, '海商王本期尚未开放');
+  if (!event?.period) return waiting(ctx, '尚未收到海商王本期时间');
+  if (!windowOpen(event, clock(client))) return waiting(ctx, event.endTime <= clock(client) ? '海商王本期已结束' : '海商王本期尚未开放');
+  if (!allowed()) return waiting(ctx, '海商王尚未解锁或执行条件已变化');
   if (ctx.key === 'merchantTrade' && !exactGuild(ctx.player.guildId)) return waiting(ctx, '需加入联盟后参与贸易');
   const getState = () => read(client, 'TradeInfo');
   const info = await getState();

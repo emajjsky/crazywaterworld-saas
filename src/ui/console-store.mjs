@@ -5,6 +5,17 @@ export const selectCurrentStatus = state => state.accountsById[state.currentAcco
 export const selectCurrentAccount = state => state.accountsById[state.currentAccountId] ?? null;
 export const selectAccounts = state => state.accountIds.map(id => state.accountsById[id]);
 
+// 重新添加角色时的离线标记只在等待连接期间生效。服务端确认该角色上线后即失效。
+function reconcileDisconnected(previous, rows) {
+  let next = previous;
+  for (const row of rows) {
+    if (!previous.has(row.id) || row.status?.connected !== true || row.status.paused) continue;
+    if (next === previous) next = new Set(previous);
+    next.delete(row.id);
+  }
+  return next;
+}
+
 // One store per browser/fixture. Server sessions and credentials never live here.
 // Actions replace objects and Sets; selectors can rely on reference equality.
 export function createConsoleStore() {
@@ -34,7 +45,7 @@ export function createConsoleStore() {
           return { accountsById, accountIds, currentAccountId,
             view: state.view.loginSettingsAccountId && !Object.hasOwn(accountsById, state.view.loginSettingsAccountId)
               ? { ...state.view, loginSettingsAccountId: null } : state.view,
-            disconnected: keep(state.disconnected), connecting: keep(state.connecting), hosting: keep(state.hosting),
+            disconnected: reconcileDisconnected(keep(state.disconnected), Object.values(accountsById)), connecting: keep(state.connecting), hosting: keep(state.hosting),
             gameByAccount: Object.fromEntries(Object.entries(state.gameByAccount).filter(([id]) => Object.hasOwn(accountsById, id))),
             slices: Object.fromEntries(Object.entries(state.slices).filter(([key]) =>
               !key.startsWith('loginSettings:') || key === 'loginSettings:none' || Object.hasOwn(accountsById, key.slice('loginSettings:'.length)))),
@@ -52,11 +63,12 @@ export function createConsoleStore() {
               ...(Object.hasOwn(row, 'platformQuota') ? { platformQuota: row.platformQuota } : {}),
             };
           }
-          return { accountsById };
+          return { accountsById, disconnected: reconcileDisconnected(state.disconnected, rows) };
         });
       },
       upsertAccount(account) {
-        set(state => ({ accountsById: { ...state.accountsById, [account.id]: { ...account, status: { ...(account.status ?? {}) } } },
+        set(state => ({ disconnected: reconcileDisconnected(state.disconnected, [account]),
+          accountsById: { ...state.accountsById, [account.id]: { ...account, status: { ...(account.status ?? {}) } } },
           accountIds: Object.hasOwn(state.accountsById, account.id) ? state.accountIds : [...state.accountIds, account.id] }));
       },
       selectAccount(id) {
@@ -66,7 +78,8 @@ export function createConsoleStore() {
       },
       setStatus(id, status) {
         if (!Object.hasOwn(get().accountsById, id)) return;
-        set(state => ({ accountsById: { ...state.accountsById,
+        set(state => ({ disconnected: reconcileDisconnected(state.disconnected, [{ id, status }]),
+          accountsById: { ...state.accountsById,
           [id]: { ...state.accountsById[id], status: { ...(status ?? {}) } } } }));
       },
       patchStatus(id, patch) {

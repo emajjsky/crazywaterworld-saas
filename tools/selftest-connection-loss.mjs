@@ -94,12 +94,13 @@ try {
   assert.equal((await post('/api/loop/stop?account=a', { confirm: true })).status, 200);
   await assertStayedStopped(logins, '手动取消网络恢复');
 
-  // 服务器拒绝登录
-  loginError = Object.assign(new Error('login rejected'), { loginResponse: { result: 1 } });
+  // 结果码 1 代表临时维护；以明确的时间戳过期验证不可重试的拒绝。
+  loginError = Object.assign(new Error('login rejected: result=2 timestamp expired'), { loginResponse: { result: 2 } });
   before = logins;
   assert.equal((await startLoop()).status, 200);
   await waitFor(() => !session().loop.running, '登录被拒后结束');
   await assertStayedStopped(before + 1, '登录被拒后停止挂机');
+  assert.equal(session().loginTimestampExpired, true);
   loginError = null;
 
   // 用户主动停止不受影响

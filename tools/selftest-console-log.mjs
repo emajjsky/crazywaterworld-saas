@@ -152,6 +152,14 @@ test('未知协议消息名称保留在网页正文和终端，原始错误仍�
   assert.doesNotMatch(formatted, /Unknown message type/);
 });
 
+test('只有明确的时间戳过期拒绝才提示重新授权，并保留诊断原文', () => {
+  const original = '自动重连已停止：login rejected: result=2 timestamp expired';
+  const translated = describeLogError(original);
+  assert.match(translated.message, /登录时间戳已过期.*重新授权/);
+  assert.equal(translated.detail, original);
+  assert.doesNotMatch(describeLogError('login rejected: result=2 invalid argument').message, /过期/);
+});
+
 test('空正文和无效时间不会使日志输出抛错', () => {
   assert.equal(formatConsoleLog({ ...entry, message: null }), prefix());
   assert.equal(formatConsoleLog({ ...entry, t: 'invalid' }), '[--:--:--] [account-] [挂机] [信息] 自动挂机开始');

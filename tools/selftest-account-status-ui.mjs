@@ -73,6 +73,7 @@ function fixture(rows = [
   };
   env.node('tab-account').classList.add('hidden');
   env.serverAccounts = structuredClone(rows);
+  env.node('tab-activities').classList.add('hidden');
   env.respond = async route => {
     if (route === '/api/accounts') return { accounts: structuredClone(env.serverAccounts), activeId: selected };
     return { ok: true };
@@ -151,6 +152,21 @@ function fixture(rows = [
   return env;
 }
 
+await test('活动页随当前账号断开与重连刷新，不受其他角色或重复在线快照影响', async () => {
+  const env = fixture();
+  env.node('tab-activities').classList.remove('hidden');
+  env.api.disconnected.add('account-a');
+  env.api.setAccountStatus('account-b', { connected: true });
+  assert.deepEqual(env.effects, []);
+  env.api.setAccountStatus('account-a', { connected: true, looping: true });
+  assert.equal(env.api.disconnected.has('account-a'), false);
+  env.api.setAccountStatus('account-a', { connected: true, looping: true });
+  assert.deepEqual(env.effects, ['activities']);
+  env.api.setAccountStatus('account-a', { connected: false, reconnecting: true });
+  env.api.setAccountStatus('account-a', { connected: true, looping: true });
+  assert.deepEqual(env.effects, ['activities', 'activities', 'activities']);
+});
+
 await test('连接状态优先级、重连倒计时及旧数据缺省值', async () => {
   const env = fixture();
   const status = env.api.connectionStatus;
@@ -161,6 +177,7 @@ await test('连接状态优先级、重连倒计时及旧数据缺省值', async
   assert.equal(status({ reconnecting: true, loginRecovery: { nextAttemptAt: fixedNow - 1000 } }), '异地登录 · 0 秒后重试');
   assert.equal(status({ reconnecting: true }), '异地登录 · 等待重连');
   assert.equal(status({ reconnecting: true, loginRecovery: { nextAttemptAt: NaN } }), '异地登录 · 等待重连');
+  assert.match(status({ loginTimestampExpired: true, loginBlocked: true, connected: false }), /时间戳已过期.*重新授权/);
   assert.equal(status({ loginBlocked: true, connected: true }), '异地登录 · 等待恢复托管');
   assert.equal(status({ connected: true, state: 'CONNECTING' }), '已连接 · 未挂机');
   assert.equal(status({ connected: true, looping: false }), '已连接 · 未挂机');

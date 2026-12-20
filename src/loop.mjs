@@ -297,7 +297,7 @@ export async function runLoop(client, protocol, {
   });
   let treasureFleetVersion = 0;
   scheduler.listen(client, 'message', ({ name, body }) => {
-    if (name === 'SCAllActivity' || name === 'SCServerTimeChanged') wakeActivities();
+    if (name === 'SCAllActivity' || name === 'SCTradeOpen' || name === 'SCServerTimeChanged') wakeActivities();
     if (name === 'SCTreasureLootRefresh') { recallStarts.treasure = null; treasureScan.invalidate(); }
     if (name === 'SCTreasureLootUpdate') {
       const p = getSettings()?.treasure;

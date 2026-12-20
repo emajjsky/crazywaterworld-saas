@@ -77,7 +77,7 @@ const activityKinds = {
 const activityStates = { upcoming: '未开放活动', ended: '已结束', unknown: '时间待确认' };
 
 function activityLifecycle(row) {
-  if (row.settingsOnly) return 'upcoming';
+  if (row.settingsOnly) return isSeaMerchantActivity(row) ? 'unknown' : 'upcoming';
   if (row.kind === 'permanent') return 'active';
   const now = activityNow();
   if (row.startTime > 0 && row.endTime > 0 && row.endTime <= row.startTime) return 'unknown';
@@ -93,6 +93,7 @@ function activityDate(time) {
 }
 
 function activityTimeLabel(row) {
+  if (row.settingsOnly && isSeaMerchantActivity(row)) return activitiesData && !activitiesData.catalogOnly ? '尚未收到本期时间' : '开放状态待同步';
   if (row.settingsOnly) return activitiesData && !activitiesData.catalogOnly ? '当前未开放' : '连接后读取活动状态';
   const state = activityLifecycle(row);
   if (state === 'upcoming') return activityDate(row.startTime) + ' 开始';
@@ -114,7 +115,7 @@ function activityRows() {
   if (current && !rows.some(isHeroRaidActivity)) {
     rows.push({ id: 'hero-raid', name: '超凡英雄活动', kind: 'weekly', settingsOnly: true, taskKeys: [] });
   }
-  if (current && !rows.some(isSeaMerchantActivity)) {
+  if (current && !rows.some(row => isSeaMerchantActivity(row) && (!row.sourceId || activitiesData?.catalogOnly || activityLifecycle(row) !== 'ended'))) {
     rows.push({ id: 'merchant', name: '海商王', kind: 'weekly', settingsOnly: true, taskKeys: [] });
   }
   if (current && !rows.some(isGuildShipActivity)) {
@@ -282,7 +283,7 @@ function renderActivityDetail() {
   panel.setAttribute('aria-labelledby', $('activity-tabs').querySelector('[aria-selected=true]').id);
   $('activity-title').textContent = row.group ? row.group + ' · ' + row.name : row.name;
   clear($('activity-kind')).appendChild(activityBadge(row.kind, isGuildShipActivity(row) ? component('ui-badge') : undefined));
-  $('activity-end').textContent = row.settingsOnly ? (activitiesData && !activitiesData.catalogOnly ? '当前未开放，可预先配置' : '连接后读取活动状态，可预先配置')
+  $('activity-end').textContent = row.settingsOnly ? activityTimeLabel(row) + '，可预先配置'
     : row.kind === 'permanent' ? '长期开放' : '开始 ' + activityDate(row.startTime) + ' · 结束 ' + activityDate(row.endTime) + '（北京时间）';
   if (row.rewardEndTime > row.endTime && row.endTime > 0) $('activity-end').textContent += ' · 奖励展示截至 ' + activityDate(row.rewardEndTime);
   const active = activityLifecycle(row) === 'active' && activitiesData && !activitiesData.catalogOnly;
@@ -1211,7 +1212,9 @@ async function refreshActivities() {
     renderActivityTabs(provisional);
   };
   const isUnavailable = () => !account || snapshot.connected !== true || snapshot.paused || disconnected.has(account);
-  const offlineStatus = () => !account ? '请先选择账号' : snapshot.paused ? '账号已暂停，可修改活动配置' : '账号未连接，可先配置活动';
+  const offlineStatus = () => !account ? '请先选择账号' : snapshot.paused ? '账号已暂停，可修改活动配置'
+    : snapshot.loginTimestampExpired ? '登录时间戳已过期，请在账号页重新授权' : snapshot.reconnecting ? '账号正在重连，连接恢复后将自动同步活动'
+    : '账号未连接，可先配置活动';
   status.textContent = isUnavailable() ? offlineStatus() : '正在同步活动进度…';
   if (activitiesData) {
     // Keep the list visible while refreshing, but require live confirmation for

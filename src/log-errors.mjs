@@ -45,6 +45,9 @@ function explainPrompt(reason, context) {
   return /[\u4e00-\u9fff]/.test(reason) ? '游戏服务器提示：' + reason : '游戏服务器拒绝了这项操作';
 }
 
+export const loginExpiryHint = '登录时间戳已过期，请在账号页通过原登录方式重新授权并更新该角色';
+export const isLoginTimestampExpired = message => /\blogin rejected: result=2\s+timestamp expired\b/i.test(message);
+
 export function describeLogError(message, context) {
   const translated = message
     .replace(/\btimeout waiting for \w+ \(sent (\w+)\)/g, (_, request) => {
@@ -52,7 +55,8 @@ export function describeLogError(message, context) {
       return (label ? label + '超时' : '请求超时') + '，游戏服务器未及时回复';
     })
     .replace(/\bserver prompt:\s*([^\n]+)/g, (_, reason) => explainPrompt(reason.trim(), context))
-    .replace(/\blogin rejected: result=(\d+)([^\n]*)/g, (_, code, reason) => {
+    .replace(/\blogin rejected: result=(\d+)([^\n]*)/g, (rejection, code, reason) => {
+      if (isLoginTimestampExpired(rejection)) return loginExpiryHint;
       const label = code === '1' ? '游戏服务器维护中，暂时无法登录' : '游戏服务器拒绝登录（结果码 ' + code + '）';
       return /[\u4e00-\u9fff]/.test(reason) ? label + '：' + reason.trim() : label;
     })

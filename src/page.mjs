@@ -752,6 +752,11 @@ function subscribe() {
     const { account } = JSON.parse(event.data);
     if (account === current) void refreshSavedLineups();
   });
+  stream.addEventListener('activities-changed', event => {
+    if (JSON.parse(event.data).account === current && snapshot.connected && !$('tab-activities').classList.contains('hidden')) {
+      void refreshActivities();
+    }
+  });
   stream.addEventListener('guild-aid-changed', event => {
     const account = JSON.parse(event.data).account;
     if (account !== current) return;
@@ -797,6 +802,20 @@ consoleStore.subscribe((state, previous) => {
 });
 syncAccountState(consoleStore.getState());
 
+function activityConnectionState(state) {
+  const status = CWConsoleState.selectCurrentStatus(state);
+  if (status.paused) return 'paused';
+  if (status.connected && !state.disconnected.has(state.currentAccountId)) return 'live';
+  return status.loginTimestampExpired ? 'expired' : status.reconnecting ? 'reconnecting' : 'offline';
+}
+consoleStore.subscribe((state, previous) => {
+  if (state.currentAccountId && state.currentAccountId === previous.currentAccountId
+      && (state.accountsById !== previous.accountsById || state.disconnected !== previous.disconnected)
+      && activityConnectionState(state) !== activityConnectionState(previous) && !$('tab-activities').classList.contains('hidden')) {
+    void refreshActivities();
+  }
+});
+
 function connectionStatus(status = {}) {
   status = status ?? {};
   if (status.syncingProduction) return '正在同步生产状态';
@@ -808,6 +827,7 @@ function connectionStatus(status = {}) {
     const seconds = Math.max(0, Math.ceil((nextAttemptAt - Date.now()) / 1000));
     return '异地登录 · ' + seconds + ' 秒后重试';
   }
+  if (status.loginTimestampExpired && !status.connected) return '登录时间戳已过期 · 请在账号页重新授权';
   if (status.loginBlocked) return '异地登录 · 等待恢复托管';
   if (status.loopStopping) return '暂停中…';
   if (status.connected) return status.looping ? '挂机中' : '已连接 · 未挂机';
@@ -1001,7 +1021,6 @@ $('account-pause').onclick = async () => {
     refreshManualWorld();
     refreshOverview();
     refreshLoop();
-    refreshActivities();
   } catch (error) {
     if (current === account) reportError(error);
   } finally {

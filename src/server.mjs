@@ -113,7 +113,7 @@ import { autoProduceView, runFactoryAutoProduce } from './factory-auto.mjs';
 import { runLoop, formatLoopRound, formatLoopStep } from './loop.mjs';
 import { foldBusinessEntry, createOperationJournal } from './business-journal.mjs';
 import { upgradeChanges } from './building-upgrade-log.mjs';
-import { describeLogError } from './log-errors.mjs';
+import { describeLogError, isLoginTimestampExpired, loginExpiryHint } from './log-errors.mjs';
 import { classifyLog } from './log-categories.mjs';
 import { resolveLogFeature } from './log-features.mjs';
 import { createLogAccountLabels } from './log-accounts.mjs';
@@ -574,6 +574,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       const results = saved.map(({ account, choice, created }) => {
         const session = sessionFor(account.id);
         session.loginBlocked = false;
+        session.loginTimestampExpired = false;
         session.loginRecovery = null;
         void startAutomaticLoop(session);
         emit(null, 'info', sourceLabel + (created ? '已新增' : '已更新') + '角色 ' + describeAccount(account).title);
@@ -760,6 +761,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       settingsFileStamp: settingsDiskStamp(),
       paused: saved?.paused === true,
       loginBlocked: saved?.loginBlocked === true,
+      loginTimestampExpired: saved?.loginRecovery?.status === 'failed' && isLoginTimestampExpired(saved.loginRecovery.error),
       loginRecovery: detailed.recovery ? null : saved?.loginRecovery ?? null,
       loginRecoveryJob: null,
       loginRecoveryController: null,
@@ -1373,15 +1375,21 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         instance.openRankActivity = body.openRankActivity ? rewardData(body.openRankActivity) : null;
         instance.festivals = body.festivalActivities ?? [];
         instance.seriesSnapshotDay = Math.floor(((Date.now()+(instance.serverClockOffsetMs||0))/1000+28800)/86400);
-        instance.tradeWindow = body.trade ? rewardData(body.trade) : null;
         instance.beautyWindow = body.beauty ? rewardData(body.beauty) : null;
         trace(session, '节日活动目录 ' + JSON.stringify(instance.festivals.map(row => ({
           type: row.type, start: row.startTime, end: row.endTime, open: row.openTime, close: row.closeTime,
           subs: row.subActivity.map(sub => sub.subActivityType),
         }))));
       }
-      if (activityCatalogPushNames.has(name)) {
+      if (session.client === instance && activityCatalogPushNames.has(name)) {
+        const previousTrade = instance.tradeWindow;
         rememberActivityPush(instance, name, body);
+        const trade = instance.tradeWindow;
+        if (previousTrade?.period !== trade?.period || previousTrade?.startTime !== trade?.startTime
+          || previousTrade?.endTime !== trade?.endTime) {
+          const event = `event: activities-changed\ndata: ${JSON.stringify({ account: session.id })}\n\n`;
+          for (const stream of streams) if (stream.allAccounts || stream.account === session.id) writeStream(stream, event);
+        }
         if (name === 'WeekInfoResponse') instance.weekActivities = (body.activityTime ?? []).map(row => ({
           type: row.type, period: row.period, startTime: row.startTime, endTime: row.endTime,
         }));
@@ -1789,6 +1797,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
     } catch (error) {
       if (client.connected) client.stop();
+      if (error.loginResponse && session.client === client && session.generation === generation) {
+        session.loginTimestampExpired = isLoginTimestampExpired(error.message);
+      }
       // 维护和系统繁忙沿用有退避的重连流程，不把临时拒绝记成凭证失效。
       const result = client.protocol?.LoginResult;
       if ([result?.SERVER_MAINTAIN ?? 1, result?.SYSTEM_BUSY ?? 4].includes(error.loginResponse?.result)) {
@@ -1802,6 +1813,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       client.stop();
       throw new Error('连接已取消');
     }
+    session.loginTimestampExpired = false;
     session.player = response.playerInfo || null;
     watchResidentRefreshes(client,usageFor(session),session.player);
     client.send('LoginFinishRequest', {});
@@ -1947,6 +1959,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       paused: session.paused,
       syncingProduction: Boolean(session.syncingProduction),
       loginBlocked: session.loginBlocked,
+      loginTimestampExpired: session.loginTimestampExpired,
       reconnecting: session.loginBlocked && loginRecoveryActive(session),
       loginRecovery: session.loginRecovery,
       connected: Boolean(session.client?.connected),
@@ -5850,7 +5863,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         emit(session, 'info', '自动挂机结束', session.loginBlocked ? { pauseChanged: true } : undefined);
         if (credentialFailed) {
           saveAutomation(account.id, { enabled: false });
-          emit(session, 'error', '服务器拒绝登录，凭证可能已失效。请在账号页重新采集后再开始挂机');
+          emit(session, 'error', session.loginTimestampExpired ? loginExpiryHint
+            : '服务器拒绝登录，凭证可能已失效。请在账号页重新采集后再开始挂机', { pauseChanged: true });
         }
       }
     })();

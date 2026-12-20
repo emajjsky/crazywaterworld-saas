@@ -11,6 +11,7 @@ function accountPickerPresentation(account, activeStatus) {
   else if (status.paused) label = '已暂停';
   else if (detail === '连接中…') label = '连接中';
   else if (status.reconnecting) label = '重连中';
+  else if (status.loginTimestampExpired && !status.connected) label = '需重新授权';
   else if (status.loginBlocked && !status.paused) label = '待恢复';
   const kind = connectionStatusKind(status, connecting || detail === '连接中…');
   return { label, detail, kind };

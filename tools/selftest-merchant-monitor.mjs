@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createUsageLedger } from '../src/automation-settings.mjs';
+import { rememberActivityPush } from '../src/activity-catalog.mjs';
+import { rewardSchedule } from '../src/reward-schedule.mjs';
 import { watchMerchant, merchantMonitorSeconds } from '../src/merchant-monitor.mjs';
 import { runLoop } from '../src/loop.mjs';
 import { seasonalFixture } from './fixtures/seasonal-suite.mjs';
@@ -124,6 +126,8 @@ try {
     monitor.observe({ event: event(), state: { cargo: { cityId: 10, moveEndTime: 0 } }, time: wall / 1000,
       config: smallConfig, settings: { merchant: { monitorSeconds: 300 } } });
     assert.equal(monitor.nextCheckAt, base / 1000 + 7200);
+    client.emit('message', { name: 'SCAllActivity', body: {} });
+    assert.equal(monitor.due(), false);
     client.emit('message', { name: 'SCAllActivity', body: { trade: { ...event(), period: 1002 } } });
     assert.equal(monitor.due(), true);
     assert.equal(monitor.snapshot().market, null);
@@ -290,8 +294,12 @@ try {
     f.sleepHook(ms => {
       if (!emitted) {
         emitted = true; wall += 1000;
-        f.client.tradeWindow = activeEvent;
-        f.client.emit('message', { name: 'SCAllActivity', body: { trade: activeEvent } });
+        const schedule = rewardSchedule(f.client);
+        for (const key of ['merchantRewards', 'tradeTasks', 'mail']) schedule.defer(key, f.now + 900);
+        const push = { name: 'SCTradeOpen', body: { trade: activeEvent } };
+        rememberActivityPush(f.client, push.name, push.body);
+        f.client.emit('message', push);
+        assert(schedule.due('merchantRewards') && schedule.due('tradeTasks') && !schedule.due('mail'));
         assert.equal(f.state.reads.length, 0);
         assert.equal(f.state.writes.length, 0);
       } else wall += ms;

@@ -1022,7 +1022,22 @@ await test('超凡英雄旧读取与配置草稿失败均不能覆盖新值', as
   assert.equal(f.state.calls.filter(call => call.method === 'POST').length, 1);
 });
 
-await test('海商王未开放默认收起，未连接与暂停仍能编辑已有配置', async () => {
+await test('旧期留档仍显示结束，本期未同步时不误报未开放，收到新期后置顶', async () => {
+  const f = fixture();
+  const now = f.state.now / 1000;
+  f.activities.activities = [{ id: 'archive:old', sourceId: 'merchant', name: '海商王', kind: 'weekly',
+    startTime: now - 300, endTime: now - 200, observed: false, taskKeys: [] }];
+  await f.api.refresh();
+  assert.equal(f.api.lifecycle(f.api.rows().find(row => row.id === 'merchant')), 'unknown');
+  assert.equal(f.api.lifecycle(f.api.rows().find(row => row.id === 'archive:old')), 'ended');
+  f.activities.activities.push({ id: 'merchant', name: '海商王', kind: 'weekly', observed: true,
+    startTime: now - 60, endTime: now + 60, taskKeys: [] });
+  await f.api.refresh();
+  assert.equal(f.api.rows().filter(row => row.id === 'merchant').length, 1);
+  assert(f.node('activity-tabs').querySelector('.activity-current-tabs').querySelector('[data-activity=merchant]'));
+});
+
+await test('海商王未收到本期时间时归入待确认，未连接与暂停仍能编辑已有配置', async () => {
   for (const state of ['connected', 'paused', 'notConnected', 'disconnected', 'readFailed']) {
     const f = fixture();
     if (state === 'paused') f.context.snapshot.paused = true;
@@ -1032,12 +1047,12 @@ await test('海商王未开放默认收起，未连接与暂停仍能编辑已�
       if (request.route === '/api/activities') throw Error('活动读取失败');
     };
     await f.api.refresh();
-    const tabs = f.node('activity-tabs'), group = tabs.querySelector('#activity-group-upcoming');
+    const tabs = f.node('activity-tabs'), group = tabs.querySelector('#activity-group-unknown');
     assert.equal(group.hidden, true);
     assert(group.querySelector('[data-activity=merchant]'));
     assert(!tabs.querySelector('.activity-current-tabs').querySelector('[data-activity=merchant]'));
     assert.equal(f.api.rows().find(row => row.id === 'merchant').kind, 'weekly');
-    tabs.querySelector('[data-activity-group=upcoming]').onclick();
+    tabs.querySelector('[data-activity-group=unknown]').onclick();
     tabs.querySelector('[data-activity=merchant]').onclick();
     assert.equal(f.node('activity-title').textContent, '海商王');
     assert.equal(f.seaInput('schedule.merchantTrade').getAttribute('aria-checked'), 'false');

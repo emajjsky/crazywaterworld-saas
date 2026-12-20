@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { merchantWindowPush } from './merchant-window.mjs';
 import { createHash } from 'node:crypto';
 import { dataDirectory } from './usage-ledger.mjs';
 import { atomicJson, readJson, withFileLock } from './json-store.mjs';
@@ -75,10 +76,13 @@ export function rememberActivityCatalog(account, activities, now) {
 
 // This display cache contains only server-published activity windows. It never
 // supplies the live festival/weekly data used to authorize game operations.
-export const activityCatalogPushNames = new Set(['SCAllActivity', 'SCHeroRaidOpen', 'SCGuildShipActivity', 'SCNewbieActivityUpdate',
+export const activityCatalogPushNames = new Set(['SCAllActivity', 'SCTradeOpen', 'SCHeroRaidOpen', 'SCGuildShipActivity', 'SCNewbieActivityUpdate',
   'WeekInfoResponse', 'SCMagicOceanActivity']);
 
 export function rememberActivityPush(client, name, body) {
+  // 只更新当前连接的实时窗口，绝不从历史目录恢复执行权限。
+  const trade = merchantWindowPush(name, body);
+  if (trade !== undefined) client.tradeWindow = trade;
   if (name === 'SCAllActivity') {
     client.activityCatalogWindows = {
       guildShip: client.activityCatalogWindows?.guildShip,

@@ -1,5 +1,6 @@
 // 海商王推送仅使快照失效并唤醒现有串行调度，不在监听器中发送任何协议。
 import { merchantFinalCargoStart, merchantPointerSeconds, merchantTiming } from './merchant-planner.mjs';
+import { merchantWindowPush } from './merchant-window.mjs';
 import { exactAutomationId } from './automation-policy.mjs';
 
 const watchers = new WeakMap();
@@ -44,8 +45,10 @@ export function watchMerchant(client) {
       }
     } else if (name === 'SCTradeCityReport') {
       if (positive(body?.cityId) && (body.cityId === cityId || ports.has(body.cityId))) invalidate('已知港口商情已变化');
-    } else if (name === 'SCAllActivity' && eventKey(body?.trade) !== eventKey(event)) {
-      event = body?.trade ? { period: body.trade.period, startTime: body.trade.startTime, endTime: body.trade.endTime } : null;
+    } else if (name === 'SCTradeOpen' || name === 'SCAllActivity') {
+      const trade = merchantWindowPush(name, body);
+      if (trade === undefined || eventKey(trade) === eventKey(event)) return;
+      event = trade;
       cityId = null; destination = null; market = null; ports.clear(); inboundShips.clear(); priorityAt = 0;
       invalidate('海商王活动期次或时间已变化');
     }
