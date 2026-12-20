@@ -160,7 +160,8 @@ export function createHomelandClient(protocol, id = 1, shared) {
       const from = state.cells.find(row => row.cellId === body.fromCellId), to = state.cells.find(row => row.cellId === body.toCellId);
       assert(from && to && from !== to && from.state === 2 && [1, 2].includes(to.state));
       assert(from.piece && to.piece && from.piece.pieceCfgId === to.piece.pieceCfgId);
-      const cfg = homelandTables.DualCombinePieceCfg.find(row => row.pieceId === from.piece.pieceCfgId); assert(cfg?.nextId);
+      const recipes = state.pieceConfigs ?? homelandTables.DualCombinePieceCfg;
+      const cfg = recipes.find(row => row.pieceId === from.piece.pieceCfgId); assert(cfg?.nextId);
       const uid = state.mergeUid === 'source' ? from.piece.uid : state.mergeUid === 'new' ? (state.nextUid = (state.nextUid ?? 10000) + 1) : to.piece.uid;
       delete from.piece; to.state = 2; to.piece = { uid, pieceCfgId: cfg.nextId };
       if (cfg.nextId === '玻璃5') to.piece.produceLeft = 12;

@@ -6,7 +6,7 @@ import { HOMELAND_ACTIONS, HOMELAND_DEFAULTS, homelandEnabled } from './homeland
 import { planHomelandMerges, sortHomelandOrders } from './homeland-merge.mjs';
 
 const COIN = '家园币', SHOP = 15, SEA_FILTER = '玻璃5';
-const STOCK_MIN_EMPTY_CELLS = 4;
+const WORKSHOP_EMPTY_CELL_TARGET = 4;
 const WATER = '水', GLASS = '玻璃';
 const requests = {
   freeStamina: ['DualCombineBuyStaminaRequest', 'DualCombineBuyStaminaResponse'],
@@ -529,8 +529,12 @@ function plan(config, state, options) {
       }
     }
   }
+  const needsBoardSpace = pref.autoMerge && pref.autoOrganize && pref.produceMaterials
+    && (unlocks.length > 0 || pref.submitOrders && productionOrders.length > 0)
+    && state.emptyCells < WORKSHOP_EMPTY_CELL_TARGET;
   const cleanup = planHomelandCleanup(state, pieceConfigs, paidQuotes, materialLimits, stockGroups, orderStock,
-    waterMaterial, waterSpaceNeeded, pref, orderMaterialGroups);
+    waterMaterial, waterSpaceNeeded, pref, orderMaterialGroups, needsBoardSpace);
+  let spaceMerge;
   if (cleanup?.kind === 'mergeOrders') {
     const { from, to, nextId } = cleanup;
     const purpose = cleanup.forOrganize ? '自动整理' : cleanup.unlock ? '解锁半格' : cleanup.forWater ? '水系备料' : '整理棋盘';
@@ -540,6 +544,10 @@ function plan(config, state, options) {
         ...(cleanup.forOrganize ? { forOrganize: true } : {}) });
     actions.at(-1).unlock = cleanup.unlock;
     actions.at(-1).waterStep = cleanup.forWater || !!waterSpaceReason && !cleanup.unlock;
+    if (cleanup.forSpace && !actions.at(-1).reason) {
+      spaceMerge = actions.at(-1);
+      spaceMerge.spaceStep = true;
+    }
   } else if (cleanup?.kind === 'takeWarehouse') {
     const { piece } = cleanup;
     const purpose = cleanup.unlock ? '合成解锁半格' : '与棋盘上的同级材料合成';
@@ -554,6 +562,7 @@ function plan(config, state, options) {
     actions.at(-1).waterStep = !!waterSpaceReason;
   }
   const beforeUids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
+  const boardSpaceReason = spaceMerge ? `整理棋盘以腾出 ${WORKSHOP_EMPTY_CELL_TARGET} 格，当前有 ${state.emptyCells} 格，等待${spaceMerge.detail}` : '';
   const occupied = state.cells.filter(cell => cell.state === 2 && cell.piece);
   const bottles = [];
   for (const cell of occupied) {
@@ -585,7 +594,7 @@ function plan(config, state, options) {
     const quote = quoteById.get(cell.piece.id);
     if (quote?.cost !== 0) continue;
     add('openBox', digest([cell.piece, state.cells]), { cellId: cell.cellId }, `自动打开${pieceName(config, cell.piece.id)}`, 0,
-      producerReason(cell, quote) || (state.emptyCells <= waterSpaceNeeded && waterTarget ? '棋盘空位优先用于水系合成'
+      producerReason(cell, quote) || boardSpaceReason || (state.emptyCells <= waterSpaceNeeded && waterTarget ? '棋盘空位优先用于水系合成'
         : state.emptyCells ? '' : '棋盘没有空位，先整理棋盘后开箱'),
       { staminaBefore: state.stamina, beforeUids, producerCellId: cell.cellId,
         pieceUid: cell.piece.uid, produceLeft: cell.piece.produceLeft });
@@ -608,14 +617,14 @@ function plan(config, state, options) {
     const beforeWarehouseUids = state.warehouse.map(piece => piece.uid);
     for (const { cell, quote, forUnlock, forOrder, forProducer, stockTarget } of [
       ...productionChoices,
-      ...(state.emptyCells >= STOCK_MIN_EMPTY_CELLS ? paidProducers.filter(cell => stockTargets.has(cell.piece.id))
+      ...(state.emptyCells >= WORKSHOP_EMPTY_CELL_TARGET ? paidProducers.filter(cell => stockTargets.has(cell.piece.id))
         .map(cell => ({ cell, quote: quoteById.get(cell.piece.id), stockTarget: stockTargets.get(cell.piece.id) })) : []),
     ]) {
       const target = digest([cell.cellId, state.stamina, beforeUids, state.emptyCells]);
       const detail = waterTarget ? (forProducer ? '打捞玻璃，合成海水过滤器' : `使用海水过滤器制水，合成${waterTarget.name}`)
         : stockTarget ? `用空位备料，合成${stockTarget.name}` : forProducer ? '生产所缺生产器的合成材料'
         : forUnlock ? '生产半格解锁材料' : '生产工坊材料';
-      const reason = producerReason(cell, quote) || waterSpaceReason;
+      const reason = producerReason(cell, quote) || waterSpaceReason || boardSpaceReason;
       add('produceMaterials', target, { cellId: cell.cellId }, detail, 0, reason,
         { staminaBefore: state.stamina, staminaCost: quote.cost, beforeUids, producerCellId: cell.cellId,
           producerUid: cell.piece.uid, producerId: cell.piece.id, producerLeft: cell.piece.produceLeft, beforeWarehouseUids,
@@ -625,10 +634,11 @@ function plan(config, state, options) {
   }
   if (!production.reason) {
     const planned = actions.filter(action => action.kind === 'produceMaterials' && automaticAction(action, pref));
-    if (!planned.length) {
+    if (boardSpaceReason) production.reason = boardSpaceReason;
+    else if (!planned.length) {
       production.reason = waterTarget ? (storedFilter && !boardFilter ? '等待取出仓库里的海水过滤器' : '等待取出仓库里的打捞网')
         : waterDemand && !stockTargets.size ? '缺少海水过滤器或打捞网，目前没有其他可生产的材料'
-        : forStock && stockTargets.size ? `备料需要至少 ${STOCK_MIN_EMPTY_CELLS} 个棋盘空位` : '现有生产器无法产出所缺材料';
+        : forStock && stockTargets.size ? `备料需要至少 ${WORKSHOP_EMPTY_CELL_TARGET} 个棋盘空位` : '现有生产器无法产出所缺材料';
     } else if (planned.every(row => row.reason)) production.reason = planned[0].reason;
     else if (forStock) production.reason = '所缺材料暂时无法生产，工坊会利用空位先备料';
   }
@@ -786,7 +796,7 @@ function productionSpace(target, board, byId, protectedUids) {
   return Math.max(1, target.level - occupied);
 }
 
-function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, orderStock, waterMaterial, waterSpaceNeeded, pref, orderMaterialGroups) {
+function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, orderStock, waterMaterial, waterSpaceNeeded, pref, orderMaterialGroups, needsBoardSpace) {
   const producerGroups = new Set(quotes.map(row => byId.get(row.produceid)?.pieceGroup));
   const hasSeaFilter = [...state.board, ...state.warehouse].some(piece => piece.id === SEA_FILTER && positive(piece.produceLeft));
   const { available, demands, protectedUids } = orderStock;
@@ -816,15 +826,15 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
         && byId.get(other.piece.id).level >= next.level);
     const forOrganize = pref.autoOrganize && target.state === 2 && !orderMaterialGroups.has(recipe.pieceGroup)
       && !forWater && !needsWaterSpace && !advancedDemand;
-    // 满盘时订单成品已经按数量预留，允许把同一材料链中的多余低级棋子合并一次腾位。
-    const surplus = needSpace && !state.emptyCells && ['普通', '产品'].includes(recipe.type)
+    // 空位紧张时，允许合并未预留的富余材料，腾位后再继续生产。
+    const surplus = needsBoardSpace && ['普通', '产品'].includes(recipe.type)
       && ['普通', '产品'].includes(next.type) && !forProducer;
     if (pref.autoOrganize && orderMaterialGroups.has(recipe.pieceGroup) && !unlock && !forWater && !advancedDemand
       && !needsWaterSpace && !surplus) continue;
-    if (!forOrganize && !unlock && !forProducer && !forWater && !needsWaterSpace && limit && !advancedDemand
+    if (!forOrganize && !unlock && !forProducer && !forWater && !needsWaterSpace && limit && !advancedDemand && !surplus
       && (next.level > limit || (state.emptyCells >= 8 && recipe.level < limit - 1 && !stockGroups.has(recipe.pieceGroup)))) continue;
     pairs.push({ kind: 'mergeOrders', from: { ...cell.piece, cellId: cell.cellId }, to: { ...target.piece, cellId: target.cellId, state: target.state }, nextId: recipe.nextId,
-      level: recipe.level, unlock, forProducer, forWater, forOrganize });
+      level: recipe.level, unlock, forProducer, forWater, forOrganize, forSpace: surplus });
   }
   pairs.sort((a, b) => Number(b.unlock) - Number(a.unlock) || Number(a.forOrganize) - Number(b.forOrganize)
     || Number(b.forWater) - Number(a.forWater) || Number(b.forProducer) - Number(a.forProducer)
@@ -878,7 +888,7 @@ function planHomelandCleanup(state, byId, quotes, materialLimits, stockGroups, o
 }
 const publicView = (view, options) => ({ ...view, actions: view.actions
   .filter(action => !options.automaticPreview || automaticAction(action, settingsOf(options)))
-  .map(({ body, expected, key, waterStep, ...action }) => ({ ...action, rubyCost: expected.rubyCost ?? 0 })) });
+  .map(({ body, expected, key, waterStep, spaceStep, ...action }) => ({ ...action, rubyCost: expected.rubyCost ?? 0 })) });
 export async function readHomeland(client, config, options) {
   check(options);
   const reason = available(client, config, options.player);
@@ -1051,13 +1061,13 @@ export async function runHomeland(client, config, options) {
         }
       };
       const growth = [...new Set([...current.coinPriority, ...HOMELAND_DEFAULTS.coinPriority])];
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'unlock', 'orderRecipe', 'waterStep', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
+      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'unlock', 'orderRecipe', 'boardSpace', 'waterStep', 'mergeOrders', 'useReward', 'warehouseBuffer', 'takeWarehouse', 'openBox', 'takeChest',
         ...growth.slice(0, 1), 'unlockFloors', 'clean', ...growth.slice(1), 'autoDecorate', 'produceMaterials', 'organize', 'stock', 'paidStaminaBox', 'paidStamina'];
       const candidates = view.actions.filter(action => automaticAction(action, current));
       const prioritizeWater = candidates.some(action => action.waterStep && !action.reason);
       const priorityOf = action => priority.indexOf(action.unlock || action.expected.to?.state === 1 ? 'unlock'
         : prioritizeWater && (action.recipeStep || action.forMerge && action.orderSlot !== null)
-        ? 'orderRecipe' : action.waterStep ? 'waterStep' : action.expected.forOrganize ? 'organize'
+        ? 'orderRecipe' : action.spaceStep ? 'boardSpace' : action.waterStep ? 'waterStep' : action.expected.forOrganize ? 'organize'
           : current.autoOrganize && action.expected.forStock ? 'stock' : action.kind);
       const action = candidates.filter(action => !action.reason).sort((a, b) => priorityOf(a) - priorityOf(b)
         || Number(b.recipeStep || b.forMerge) - Number(a.recipeStep || a.forMerge)

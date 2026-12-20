@@ -163,16 +163,43 @@ try {
     assert(!f.state.calls.includes('MonthCardRequest'));
     assert.equal(f.state.writes.length, 0);
   });
-  await test('满盘时合并订单同类的多余低级鱼，保留订单原件，有空位后停止额外合成', async () => {
+  await test('满盘时连续合并多余低级鱼，保留订单原件，富余配对用完后停止', async () => {
     const mixed = order('鱼1');
     mixed.reqs.push({ pieceCfgId: '鱼3', count: 1 }, { pieceCfgId: '水4', count: 1 });
     const f = setup(['鱼1', '鱼1', '鱼1', '鱼1', '鱼1', '鱼3'], [mixed]);
     Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true });
     await run(f);
-    assert.deepEqual(f.state.writes.map(row => row.name), ['DualCombineMoveRequest']);
+    assert.deepEqual(f.state.writes.map(row => row.name), Array(3).fill('DualCombineMoveRequest'));
     assert.equal(f.state.cells[0].piece.uid, 1);
     assert.equal(f.state.cells[5].piece.uid, 6);
-    assert.equal(f.state.cells.filter(c => !c.piece).length, 1);
+    assert.equal(f.state.cells.filter(c => !c.piece).length, 3);
+  });
+  await test('满盘满仓时连续合并富余烤鱼丸，腾出四格再生产并保留订单预留的鱼丸', async () => {
+    const config = structuredClone({ tables: h.config.tables });
+    const recipes = config.tables.DualCombinePieceCfg.data;
+    recipes.find(row => row.pieceId === '鱼4').nextId = '鱼5';
+    recipes.push({ pieceId: '鱼5', pieceGroup: '鱼', type: '产品', level: 5, nextId: '鱼6', name: '烤鱼丸' },
+      { pieceId: '鱼6', pieceGroup: '鱼', type: '产品', level: 6, nextId: '', name: '烤鱼' });
+    config.tables.DualCombineProduceCfg.data[0].group = '鱼';
+    const mixed = order('鱼4');
+    mixed.reqs.push({ pieceCfgId: '鱼3', count: 1 });
+    const f = setup(['钩1', '鱼4', '鱼4', ...Array(10).fill('鱼5')], [mixed], Array(5).fill('鱼5'));
+    Object.assign(f.settings.homeland, { autoOrganize: true, produceMaterials: true, keepStamina: 10, freeBox: false });
+    Object.assign(f.state, { stamina: 150, pieceConfigs: recipes, nextUid: 200 });
+    const options = { ...f.options, continuous: true };
+    const full = await readHomeland(f.client, config, options);
+    assert.match(full.production.reason, /仓库 5\/5，等待烤鱼丸 ×2 → 烤鱼/);
+    await runHomeland(f.client, config, options);
+    assert.deepEqual(f.state.writes.map(row => row.name), Array(4).fill('DualCombineMoveRequest'));
+    assert.deepEqual(f.state.cells.slice(1, 3).map(row => row.piece.uid), [2, 3]);
+    const after = await readHomeland(f.client, config, options);
+    assert.equal(after.board.empty, 4);
+    assert(!after.actions.some(row => /烤鱼丸 ×2/.test(row.detail)));
+    assert(after.actions.some(row => row.kind === 'produceMaterials' && !row.reason));
+    f.client.serverClockOffsetMs += 6000;
+    await runHomeland(f.client, config, options);
+    assert.equal(f.state.writes[4]?.name, 'DualCombineProduceRequest');
+    assert(f.state.stamina < 150);
   });
   await test('满盘不卖棋子、不扩仓，不挪用订单成品', async () => {
     const f = setup(['钩1', '鱼1'], [order('鱼1', 0, 2)], Array(5).fill('玻璃1'));

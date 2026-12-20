@@ -402,7 +402,7 @@ const configGroups = [
     configField('homeland.workshopEnabled', '工坊总开关', 'switch', { collapsible: false, help: '暂停工坊订单、生产、合成、仓库和商店动作。' }),
     configField('homeland.cardAutomation', '工坊合成与交单分工', 'choice', { parent: 'homeland.workshopEnabled', options: [['script', '脚本合成和交单'], ['merge', '游戏合成，脚本交单'], ['submit', '脚本合成，游戏交单'], ['both', '游戏合成和交单']], help: '请在游戏内关闭由脚本负责的功能，并在下方打开对应的脚本开关。脚本不检测月卡。游戏负责合成时，脚本同时暂停整理和仓库调度。' }),
     configField('homeland.autoMerge', '自动合成', 'switch', { parent: 'homeland.workshopEnabled', help: '保留交单成品，优先将同级棋子合入半锁格，再合成订单所需物品和升级生产器。没有高阶需求时，主产物合到 5 级，副产物和水合到 3 级。' }),
-    configField('homeland.autoOrganize', '自动整理', 'switch', { parent: 'homeland.workshopEnabled', help: '优先交单和备料，保留有效订单及其生产链所需的棋子，再把其余可合成棋子逐级合到最高级。' }),
+    configField('homeland.autoOrganize', '自动整理', 'switch', { parent: 'homeland.workshopEnabled', help: '保留订单预留的成品。缺料且空位不足时，优先合并富余棋子，尽量腾出 4 格再继续生产。其余闲置棋子可逐级合到最高级。' }),
     configField('homeland.useStaminaBottles', '自动使用满级体力瓶', 'switch', { parent: 'homeland.workshopEnabled', help: '工坊体力低于 200 时，每次使用一份，再读取最新体力。' }),
     configField('homeland.useBottlesForSpace', '满盘时允许使用未满级体力瓶', 'switch', { parent: 'homeland.useStaminaBottles', help: '自动合成、自动整理和缺料生产开启时，若棋盘和仓库均已满，且无法交单、合成或暂存，脚本可使用一瓶体力腾位，即使当前体力已达到 200。' }),
     configField('homeland.coinRewardLevel', '自动使用家园币道具的最低等级', 'number', { parent: 'homeland.workshopEnabled', help: '0 表示关闭。默认达到 5 级后自动领取。' }),
