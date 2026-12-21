@@ -495,9 +495,9 @@ function renderActivityTask(box, row, task) {
     holidayWishGift: '系统按活动阶段领取免费礼包，不购买付费礼包。',
     holidayKoi: '系统只在开奖前抽取当天的免费号码。游戏按相同位置的数字判奖。',
     holidaySocks: '开启农田挂机并采用非原生种植时，系统按每颗种子一块空田优先种袜，剩余地块照常排产。开启收获后，系统也会收取成熟的圣诞袜。',
-    holidayHarvest: '该开关只调整已启用的工坊订单顺序，不代开工坊，不购买体力。你可以在游戏内用一个采摘篮收取多棵树，再合并指定饰品清雪、用圣诞帽兑换姜饼。',
-    holidayMerge: '你可以在游戏内合并清雪任务指定的饰品。',
-    holidayHat: '你可以在游戏内用圣诞帽兑换姜饼。',
+    holidayHarvest: '已有的工坊交单功能会优先处理采摘篮订单。你可以在游戏内用一个采摘篮收取多棵树。',
+    holidayMerge: '系统会合并已解锁格里的同级物品，优先合成清雪所需的饰品。',
+    holidayHat: '系统会将已解锁格里的圣诞帽交给小肥强，换取圣诞饼干。',
     holidayAtlas: '系统依次领取已解锁的单品、整组和清单进度奖励。',
     holidayScore: '系统只领取已达标积分档位；选择大奖和使用圣诞礼券仍需你在游戏内手动完成。',
     festivalSign: '只签当天，免费。错过的日子要花钻石补签，本工具不会补签。',
@@ -523,10 +523,6 @@ function renderActivityTask(box, row, task) {
     item.appendChild(line);
   }
   if (descriptions[task.key]) item.appendChild(el('p', 'dim', descriptions[task.key]));
-  if (task.key === 'holidayMerge' || task.key === 'holidayHat') {
-    box.appendChild(item);
-    return;
-  }
   const bar = el('div', 'activity-controls');
   const button = smallButton(pendingActivities.has(key) ? '执行中…' : task.key === 'edict' ? '解符一次（最多 1 份贡品）' : task.key === 'weekOrderSubmit' ? '提交商人订单' : task.key === 'weekOrderFinal' ? '领取最终奖励' : '执行一次');
   button.dataset.activityRun = task.key;

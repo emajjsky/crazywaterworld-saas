@@ -1283,7 +1283,7 @@ export async function runLoop(client, protocol, {
           } catch(error) {report({label,ok:false,error:error.message});}
         }
         for (const taskKey of holidayKeys) {
-          if (['holidayHarvest', 'holidayMerge', 'holidayHat'].includes(taskKey) || !enabled(taskKey)) continue;
+          if (taskKey === 'holidayHarvest' || !enabled(taskKey)) continue;
           yield;
           try {
             await runHoliday(client, config, { taskKey, player, ledger: usageLedger, getSettings, scheduler: rewards,
