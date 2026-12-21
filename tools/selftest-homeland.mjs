@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHomelandHarness, createHomelandClient } from './fixtures/homeland-console.mjs';
+import { basketId } from '../src/holiday-tasks.mjs';
 
 const h = await createHomelandHarness();
 const { readHomeland, executeHomeland, runHomeland } = await import('../src/homeland.mjs');
@@ -30,6 +31,23 @@ try {
     assert.match(view.actions.find(row => row.kind === 'upgrade').reason, /累计消费/);
     assert.equal(view.orders[0].requirements[0].board, 1); assert.equal(f.state.writes.length, 0);
     f.client.protocol = {}; assert.equal((await read(f)).available, false);
+  });
+  await test('双旦采摘篮优先级只在活动开放且工坊交单已启用时生效', async () => {
+    for (const [mode, expected] of [['优先', 1], ['关闭优先', 0], ['活动结束', 0], ['关闭交单', null]]) {
+      const f = h.fixture(), now = Math.floor(Date.now() / 1000);
+      f.client.festivals = [{ type: '双旦活动', activityId: 17, startTime: now - 1000,
+        endTime: mode === '活动结束' ? now - 1 : now + 1000, subActivity: [{ subActivityType: 31 }] }];
+      f.settings.schedule.holidayHarvest = mode !== '关闭优先';
+      Object.assign(f.settings.homeland, { enabled: true, submitOrders: mode !== '关闭交单' });
+      f.state.orders.push({ ...f.state.orders[0], slot: 1, orderId: 12, activityReward: { id: basketId, num: 1 } });
+      const view = await read(f);
+      const firstOrder = view.actions.find(action => action.kind === 'submitOrders');
+      assert.equal(firstOrder.orderSlot, mode === '优先' || mode === '关闭交单' ? 1 : 0);
+      await runHomeland(f.client, h.config, f.options);
+      const submissions = f.state.writes.filter(write => write.name === 'DualCombineSubmitOrderRequest');
+      assert.deepEqual(submissions.map(write => write.body.slot), expected === null ? [] : [expected], mode);
+      assert.equal(f.state.writes.length, submissions.length, mode);
+    }
   });
   await test('免费体力与免费宝箱领取一次，过期页面不能重复执行或购买付费货', async () => {
     const f = h.fixture(), view = await read(f), action = view.actions.find(row => row.kind === 'freeStamina');

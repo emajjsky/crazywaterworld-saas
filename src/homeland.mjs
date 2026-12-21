@@ -1,3 +1,5 @@
+import { basketId } from './holiday-tasks.mjs';
+import { isActivityTaskAvailable } from './activity-availability.mjs';
 import { clock, dayOf, digest, natural, positive, table } from './activity-actions.mjs';
 import { exactAutomationId, createActionGuard } from './automation-policy.mjs';
 import { toNumber } from './client.mjs';
@@ -128,7 +130,11 @@ async function snapshot(client, config, options) {
   const warehouseCapacity = positive(workshop.warehouse?.warehouseCap) ? workshop.warehouse.warehouseCap : null;
   const mergeCells = cells.map(cell => ({ cellId: cell.cellId, state: cell.state,
     piece: cell.piece && cell.state !== 0 ? pieces([cell.piece], '合成棋子')[0] : null }));
-  const orders = list(workshop.orders, '工坊订单');
+  const settings = options.getSettings?.() ?? options.settings;
+  const preferBaskets = settings?.schedule?.holidayHarvest && isActivityTaskAvailable('holidayHarvest', client);
+  const orders = list(workshop.orders, '工坊订单').map(order => ({ ...order,
+    basketPriority: !!preferBaskets && order.activityReward?.id === basketId && positive(toNumber(order.activityReward.num)),
+  }));
   if (new Set(orders.map(order => order.slot)).size !== orders.length) throw Error('工坊订单槽位重复');
   for (const order of orders) {
     count(order.slot, '订单槽位'); count(order.orderId, '订单编号');
@@ -374,7 +380,7 @@ function plan(config, state, options) {
     const expiresAt = count(order.expireTs ?? 0, '订单到期时间');
     const expired = expiresAt > 0 && expiresAt <= state.now;
     const ready = needs.every(row => row.board >= row.num), target = orderIdentity(order);
-    const label = `订单 ${order.slot + 1}：` + needs.map(row => `${row.name} ×${row.num}`).join('、');
+    const label = (order.basketPriority ? '采摘篮优先 · ' : '') + `订单 ${order.slot + 1}：` + needs.map(row => `${row.name} ×${row.num}`).join('、');
     const ingredients = needs.map(row => ({ num: row.num, uids: state.board.filter(piece => piece.id === row.id).map(piece => piece.uid) }));
     add('submitOrders', target, { slot: order.slot }, label, 0, expired ? '订单已到期，等待刷新' : !ready ? '棋盘上物品不足' : '', { ingredients, orderSlot: order.slot });
     const missing = needs.find(row => row.num > row.board && row.warehouse > 0);
@@ -1003,7 +1009,8 @@ export const homelandNextCheck = client => schedules.get(client)?.next ?? 0;
 export async function runHomeland(client, config, options) {
   const settings = options.getSettings(), pref = settingsOf(options), now = clock(client);
   if (!homelandEnabled(settings) || !options.enabled()) return [];
-  const signature = digest([pref, dayOf(now)]), previous = schedules.get(client);
+  const basketPriority = settings.schedule?.holidayHarvest === true && isActivityTaskAvailable('holidayHarvest', client);
+  const signature = digest([pref, basketPriority, dayOf(now)]), previous = schedules.get(client);
   if (previous?.signature === signature && previous.next > now) return [];
   // 持续挂机用小批次让出账号队列，其他入口仍保留单次二十步的上限。
   const batchSize = options.continuous ? 4 : 20;

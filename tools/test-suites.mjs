@@ -98,6 +98,7 @@ const core = [
   ...weeklyActivity,
   'tools/selftest-activity-catalog.mjs',
   'tools/selftest-activity-availability.mjs',
+  'tools/selftest-holiday.mjs',
   'tools/selftest-activity-config-ui.mjs',
   'tools/selftest-activity-config-http.mjs',
   'tools/selftest-overview-power.mjs',

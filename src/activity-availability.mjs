@@ -1,3 +1,4 @@
+import { holidayKeys, holidaySub, isHoliday, sockId, seedId } from './holiday-tasks.mjs';
 // 官方 2026-11-04 活动预告：联动执行活动截至 11-11，满减商店另至 11-13。
 // https://game.xiaomi.com/viewpoint/1672495402_1793764138459_100
 // 只管理配置可见性和实际调度，不删除任务或修改用户保存的历史开关。
@@ -50,6 +51,20 @@ export function festivalTaskWindow(row, sub) {
   return endTime > startTime ? { startTime, endTime } : null;
 }
 
+// 活动任务和普通农田共用同一播种截止线。奖励展示期、模糊期次和无效配方不占田。
+export function sockPlantingWindow(festivals, crops, now) {
+  const recipes = crops.filter(crop => crop.id === sockId);
+  const crop = recipes[0];
+  if (recipes.length !== 1 || crop.limitType !== '2026双旦活动' || crop.material?.[0] !== seedId || crop.material[1] !== 1
+    || !Number.isSafeInteger(crop.time) || crop.time <= 0) return null;
+  const windows = (festivals ?? []).flatMap(row => {
+    const sub = holidaySub(row, 'holidaySocks', now, festivalTaskWindow);
+    return sub ? [festivalTaskWindow(row, sub)] : [];
+  });
+  if (windows.length !== 1) return null;
+  return { duration: crop.time, cutoff: windows[0].endTime - crop.time };
+}
+
 function hasOpenFestival(client, taskKey, alternatives, now) {
   return (Array.isArray(client?.festivals) ? client.festivals : []).some(row => {
     const subs = Array.isArray(row?.subActivity) ? row.subActivity : [];
@@ -72,6 +87,10 @@ function hasOpenFestival(client, taskKey, alternatives, now) {
 }
 
 export function isActivityTaskAvailable(taskKey, client = null) {
+  if (holidayKeys.includes(taskKey)) {
+    const now = (Date.now() + (client?.serverClockOffsetMs || 0)) / 1000;
+    return (client?.festivals ?? []).some(row => holidaySub(row, taskKey, now, festivalTaskWindow));
+  }
   const rule = taskRules.get(taskKey);
   if (!rule) return true;
   const offset = Number.isFinite(client?.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
@@ -89,7 +108,7 @@ const timedTasks = {
   beautyWindow: ['beautyGift', 'beautyVotes'],
 };
 export const activityTimeTasks = [...new Set([
-  ...taskRules.keys(), ...Object.values(weeklyTasks).flat(), ...Object.values(timedTasks).flat(), 'newbieLogin',
+  ...holidayKeys, ...taskRules.keys(), ...Object.values(weeklyTasks).flat(), ...Object.values(timedTasks).flat(), 'newbieLogin',
 ])];
 
 // Only live connection snapshots supply execution deadlines. The display archive
@@ -106,6 +125,12 @@ export function nextActivityBoundary(client, enabled = () => true, after = Date.
   };
   for (const row of Array.isArray(client?.festivals) ? client.festivals : []) {
     const subs = Array.isArray(row?.subActivity) ? row.subActivity : [];
+    if (isHoliday(row) && holidayKeys.some(enabled)) {
+      for (const sub of [row, ...subs, ...(row.limitTimeItem ?? [])]) {
+        const window = festivalTaskWindow(row, sub);
+        if (window) add(window.startTime, window.endTime);
+      }
+    }
     for (const [key, rule] of taskRules) {
       if (!enabled(key)) continue;
       const types = new Set(rule.alternatives.flat());

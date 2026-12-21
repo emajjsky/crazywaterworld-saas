@@ -12,7 +12,8 @@ const orderNeeds = order => {
   for (const row of order.reqs) needs.set(row.pieceCfgId, (needs.get(row.pieceCfgId) ?? 0) + row.count);
   return needs;
 };
-export const sortHomelandOrders = orders => [...orders].sort((a, b) => Number(b.orderType === 1) - Number(a.orderType === 1)
+export const sortHomelandOrders = orders => [...orders].sort((a, b) => Number(!!b.basketPriority) - Number(!!a.basketPriority)
+  || Number(b.orderType === 1) - Number(a.orderType === 1)
   || (Number(a.expireTs) || Infinity) - (Number(b.expireTs) || Infinity) || a.slot - b.slot);
 
 // Minimum free-cell requirement for an expression tree. Withdrawals occupy a

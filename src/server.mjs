@@ -61,6 +61,7 @@ import { fleetRecordReason, dispatchReservationReason, fleetDispatchView, dispat
 import { watchFreeRewardClock } from './extra-free-rewards.mjs';
 import { createPirateAdvanceTask } from './pirate-advance.mjs';
 import { automationControlView, setAutomationControl } from './automation-controls.mjs';
+import { syncFestivalDay } from './free-rewards.mjs';
 import { activityAvailability, isActivityTaskAvailable } from './activity-availability.mjs';
 import { activityAutomationFields, activityAutomationSettingFields, activityAutomationControl } from './activity-automation.mjs';
 import http from 'node:http';
@@ -1366,6 +1367,15 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         Object.assign(session.player.vip ??= {}, { vipLevel: body.vipLevel, vipExp: body.vipExp });
       }
       if (name === 'SCAllActivity' || name === 'SCNewbieActivityUpdate') instance.newbieActivity = normalize(body.newbieActivity);
+      if (name === 'SCActivityPaidMoneyUpdate' && Number.isSafeInteger(body.dailyPaidMoney)) {
+        const id = exactAutomationId(body.activityId);
+        const event = id && instance.festivals?.find(row => exactAutomationId(row.activityId) === id);
+        const detail = event?.subActivity?.find(sub => sub.subActivityType === 13)?.dailyAccumulateCharge;
+        if (detail) {
+          syncFestivalDay(instance);
+          detail.todayPaidMoney = body.dailyPaidMoney;
+        }
+      }
       if(name==='SCActivityActiveScoreUpdate'){
         const activity=instance.festivals?.find(row=>exactAutomationId(row.activityId)===exactAutomationId(body.activityId));
         const data=activity?.subActivity?.find(sub=>sub.subActivityType===11)?.dailyActive;
@@ -1375,6 +1385,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         instance.openRankActivity = body.openRankActivity ? rewardData(body.openRankActivity) : null;
         instance.festivals = body.festivalActivities ?? [];
         instance.seriesSnapshotDay = Math.floor(((Date.now()+(instance.serverClockOffsetMs||0))/1000+28800)/86400);
+        instance.festivalDay = instance.seriesSnapshotDay;
         instance.beautyWindow = body.beauty ? rewardData(body.beauty) : null;
         trace(session, '节日活动目录 ' + JSON.stringify(instance.festivals.map(row => ({
           type: row.type, start: row.startTime, end: row.endTime, open: row.openTime, close: row.closeTime,
@@ -4472,7 +4483,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const { account, session } = scoped_(parsed);
         json(await progressionJob(session, account, route, null, async (client, enabled) => {
           const config = loadConfigSafe();
-          const view = await activityView(client, client.festivals, config, session.player, session.id);
+          const view = await activityView(client, client.festivals, config, session.player, session.id, usageFor(session));
           for (const status of Object.values(view.status)) {
             for (const item of status.chip?.statistics?.inventory ?? []) item.thumbnail = itemIcon(item.id)?.thumb;
           }

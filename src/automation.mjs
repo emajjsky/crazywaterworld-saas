@@ -1,3 +1,4 @@
+import { holidayTasks } from './holiday-tasks.mjs';
 // All tasks start disabled. Only explicit saved choices enable an account's
 // schedule; adding a task must never silently opt existing accounts into it.
 export const defaultCompassSpinCount = 10;
@@ -122,6 +123,7 @@ export const automationTasks = [
   ['adSpeedUpBuilding', '建筑升级广告加速', '海面', false],
   ['adSpeedUpMuseum', '博物馆展柜广告加速', '海面', false],
   ['denyOrder', '拒单重刷', '海面', false],
+  ...Object.entries(holidayTasks).map(([key, [, label]]) => [key, label, '双旦活动', false]),
 ].map(([key, label, group, initial]) => ({ key, label, group, initial }));
 
 export function taskSettings(saved = {}) {

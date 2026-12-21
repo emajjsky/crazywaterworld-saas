@@ -3,13 +3,15 @@ import {exactAutomationId} from './automation-policy.mjs';
 import {loadProtocol} from './proto.mjs';
 import { seasonRows } from './season-config.mjs';
 import { recordsInWorld } from './fleet-settlement.mjs';
-import { pirateConfirmationStart, pirateConfirmationTimedOut, pirateHuntEnabled } from './pirates.mjs';
+import { pirateConfirmationStart, pirateConfirmationTimedOut, pirateHuntEnabled, pirateStageCap } from './pirates.mjs';
 import { inDailyWindows } from './daily-time-windows.mjs';
 const rows=(c,n)=>c?.tables?.[n]?.data??[];
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const now=c=>Math.floor((Date.now()+(c.serverClockOffsetMs||0))/1000);
 const day=t=>Math.floor((t+28800)/86400);
 const active=new WeakSet(),rejections=new WeakMap();
+const sweepStatePushes = new Set(['SCPirateUpdate', 'SCRemovePirates', 'SCPirateCampaignBegin', 'SCPirateCampaignEnd',
+ 'SCPirateKillRecordUpdate', 'SCPirateSweepTimes', 'SCSeasonTeamProgress', 'SCSeasonPlayerProgress']);
 const reward=r=>r?.reward?.asset?.some(a=>Number(a.num)>0)||['hero','antique','equipIds','badge','supply'].some(k=>r?.[k]?.length>0);
 function pendingHuntLevels(keyRecords, world, serverNow, ledger) {
  const levels = new Map();
@@ -24,6 +26,31 @@ function pendingHuntLevels(keyRecords, world, serverNow, ledger) {
  return levels;
 }
 
+// 三种海盗共用次数。检查整个地图，而不只是当前扫荡配额指向的种类。
+// 舰队忙碌、汽油不足、连败或未启用自动挑战都不代表地图上没有更高目标。
+function sweepBlocker(configs, cap, pirates, records, hunts) {
+ if (!cap || !configs.length) return '扫荡监测：赛季阶段或海盗配置尚未确认';
+ const cleared = new Map();
+ for (const { type, maxKilledLevel } of records) {
+  if (![1,2,3].includes(type)) continue;
+  if (!valid(maxKilledLevel) || cleared.has(type)) return '扫荡监测：个人首杀记录异常';
+  cleared.set(type, maxKilledLevel);
+ }
+ for (const [type, level] of hunts) {
+  if (level > (cleared.get(type) ?? 0)) return `扫荡监测：等待 ${level} 级海盗的首杀战果`;
+ }
+ const uidCounts=new Map();
+ for(const target of pirates)if(valid(target?.uid)&&target.uid>0)uidCounts.set(target.uid,(uidCounts.get(target.uid)??0)+1);
+ for (const target of pirates) {
+  if(!target||![1,2,3].includes(target.type)||!valid(target.level)||!target.level)continue;
+  if(target.level>cap||target.level!==(cleared.get(target.type)??0)+1)continue;
+  const cfg=configs.find(r=>r.type===target.type&&r.level===target.level);
+  if(!cfg||!(valid(target.uid)&&target.uid>0&&uidCounts.get(target.uid)===1&&valid(target.cityId)&&target.cityId>0&&valid(target.gridIdx)))continue;
+  return `扫荡监测：地图仍有可首杀的 ${target.level} 级${cfg.showName||'海盗'}，保留免费次数`;
+ }
+ return '';
+}
+
 export async function readPirateSweeps(client,config,player,settings,usage={}){
  const time=now(client),state={day:day(time),used:null,limit:null,left:null,allocations:[],target:null,reason:''};
  const world=exactAutomationId(player?.worldId),level=rows(config,'ModuleOpenCfg').find(r=>r.moduleId==='世界')?.playerLevel;
@@ -34,6 +61,8 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  const base=rows(config,'PirateParamCfg').find(r=>r.paramName==='每日野怪扫荡次数')?.paramValue;
  const vip=rows(config,'VipLevelCfg').find(r=>r.level===player.vip?.vipLevel);
  if(!valid(base)||!vip)return {...state,reason:'每日扫荡次数或VIP权益未确认'};
+ const monitor = settings.pirate?.monitorBeforeSweep === true;
+ const cap = monitor ? await pirateStageCap(client, config, player) : null;
  const [all,record,card]=await Promise.all([
   client.request('AllPirateRequest',{},'AllPirateResponse'),client.request('PirateKillRecordRequest',{},'PirateKillRecordResponse'),client.request('MonthCardRequest',{},'MonthCardResponse'),
  ]);
@@ -55,7 +84,7 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  const keyRecords = usage.keyRecords?.() ?? usage;
  const records=Object.entries(keyRecords).filter(([key,r])=>key.startsWith(prefix)&&!r.expired);
  const today=records.filter(([,r])=>r.details?.day===state.day);
- const huntLevels = pirateHuntEnabled(settings)
+ const huntLevels = monitor || pirateHuntEnabled(settings)
   ? pendingHuntLevels(keyRecords, world, Date.now() + (client.serverClockOffsetMs || 0), usage) : new Map();
  const uidCounts=new Map();
  for(const p of all.pirates)uidCounts.set(p.uid,(uidCounts.get(p.uid)??0)+1);
@@ -85,6 +114,10 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  const remaining=state.allocations.filter(row=>row.times===-1).sort((a,b)=>a.used-b.used||a.type-b.type);
  if(state.allocations.length&&!fixed.length&&!remaining.length)return {...state,quotaComplete:true,reason:'今日所选海盗的扫荡次数已完成'};
  // 暂缺地图目标时保留该类固定次数，只有超出预留的次数才能用于其余目标。
+ if (monitor) {
+  const reason = sweepBlocker(configs, cap, all.pirates, record.records, huntLevels);
+  if (reason) return { ...state, pending: true, reason };
+ }
  const eligible=state.left>reserved ? [...fixed,...remaining] : fixed;
  const next=eligible.find(row=>row.target);
  if (next) {
@@ -115,6 +148,9 @@ export async function runPirateSweeps(client,config,player,{getSettings,ledger,e
  if(!enabled()||active.has(client))return;
  active.add(client);
  const title='海盗日常扫荡',emit=e=>report({...e,label:e.label??title,taskKey:'pirate'});
+ // 地图和首杀推送若夹在最后一次读取与写请求之间，取消本次发送并重新核对。
+ let pirateRevision=0, watching=false;
+ const onPirateUpdate=({name}={})=>{if(sweepStatePushes.has(name))pirateRevision++;};
  try{
   for(let attempts=0;attempts<100&&enabled();attempts++){
    const settings=getSettings(),state=await readPirateSweeps(client,config,player,settings,ledger);
@@ -129,13 +165,22 @@ export async function runPirateSweeps(client,config,player,{getSettings,ledger,e
    if(ledger.hasKey(key)){emit({skipped:true,reason:'本次扫荡次数已记录，等待服务器计数更新'});return;}
    const signature=key+':'+state.target.uid,rejected=rejections.get(client);
    if(rejected?.signature===signature&&rejected.until>Date.now()){emit({skipped:true,reason:'服务器此前拒绝此目标，稍后核对再试'});return;}
+   const monitor=settings.pirate?.monitorBeforeSweep === true;
+   if(monitor&&!watching){client.on?.('message',onPirateUpdate);watching=true;}
+   const revisionBeforeFresh=pirateRevision;
    const fresh=await readPirateSweeps(client,config,player,getSettings(),ledger);
+   if(monitor&&pirateRevision!==revisionBeforeFresh){emit({skipped:true,reason:'最终地图读取期间收到海盗更新，等待重新核对'});return;}
+   const checkedRevision=pirateRevision;
    if(!enabled()||getSettings()!==settings||day(now(client))!==state.day||exactAutomationId(player.worldId)!==state.world)return;
    if(fresh.reason||fresh.day!==state.day||fresh.world!==state.world||fresh.used!==state.used||fresh.target?.uid!==state.target.uid||fresh.target.cityId!==state.target.cityId||fresh.type!==state.type||fresh.level!==state.level){emit({skipped:true,reason:fresh.reason||'扫荡前目标或剩余次数已变化，等待重新核对'});return;}
    const ticket=ledger.reserve({pirateSweeps:1},{},{},{uniqueKey:key,details:{kind:'pirateSweep',day:state.day,used:state.used,type:state.type,level:state.level}});
    if(!enabled()){ledger.cancel(ticket);return;}
    try{
-    const reply=await client.request('PirateSweepRequest',{uid:fresh.target.uid,cityId:fresh.target.cityId},'GotRewardResponse');
+    const reply=await client.request('PirateSweepRequest',{uid:fresh.target.uid,cityId:fresh.target.cityId},'GotRewardResponse',undefined,()=>{
+     const changed = monitor && pirateRevision!==checkedRevision;
+     if(!enabled() || getSettings()!==settings || day(now(client))!==state.day || exactAutomationId(player.worldId)!==state.world || changed)
+      throw Object.assign(Error(changed?'地图或首杀在扫荡发送前发生变化':'扫荡设置、日期或角色已变化'),{notSent:true});
+    });
     let after;
     for(let i=0;i<4;i++){
      after=await client.request('AllPirateRequest',{},'AllPirateResponse');
@@ -144,7 +189,7 @@ export async function runPirateSweeps(client,config,player,{getSettings,ledger,e
     }
     if(day(now(client))!==state.day||!reward(reply)||!valid(after?.sweepTimes)||after.sweepTimes<=state.used)throw Error('奖励或每日扫荡次数尚未确认，保留记录等待核对');
     ledger.confirm(ticket);emit({label:title+' · '+state.name+' '+state.level+'级',ok:true,status:'confirmed',reason:'已确认领取奖励，今日已用 '+after.sweepTimes+'/'+state.limit+' 次'});
-   }catch(error){const refused=error.prompt&&error.request==='PirateSweepRequest';if(refused){ledger.cancel(ticket);rejections.set(client,{signature,until:Date.now()+300000});}emit({ok:false,status:refused?'rejected':'unknown',error:error.message});return;}
+   }catch(error){if(error.notSent){ledger.cancel(ticket);if(/地图或首杀/.test(error.message))emit({skipped:true,reason:error.message});return;}const refused=error.prompt&&error.request==='PirateSweepRequest';if(refused){ledger.cancel(ticket);rejections.set(client,{signature,until:Date.now()+300000});}emit({ok:false,status:refused?'rejected':'unknown',error:error.message});return;}
   }
- }finally{active.delete(client);}
+ }finally{if(watching)client.off?.('message',onPirateUpdate);active.delete(client);}
 }

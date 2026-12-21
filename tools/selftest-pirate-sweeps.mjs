@@ -11,8 +11,9 @@ function setup(){
  const settings=defaultSettings(),client=new EventEmitter(),player={level:37,worldId:1001001,vip:{vipLevel:3}},events=[],calls=[];client.connected=true;
  const state={used:0,fail:null,cards:[],records:[1,2,3].map(type=>({type,maxKilledLevel:5})),pirates:[1,2,3].flatMap(type=>[4,5,6].map(level=>({uid:type*100+level,type,level,cityId:1})))};
  const config={tables:{ModuleOpenCfg:{data:[{moduleId:'世界',playerLevel:16}]},PirateParamCfg:{data:[{paramName:'每日野怪扫荡次数',paramValue:2}]},VipLevelCfg:{data:[{level:3,effects:[['野怪扫荡次数',1]]}]},MonthCardCfg:{data:[{id:'普通月卡',effectList:[['野怪扫荡次数',2]]}]},WorldPirateCfg:{data:state.pirates.map(t=>({season:1,type:t.type,level:t.level,showName:['','海盗先锋','海盗精锐','海盗头目'][t.type]}))}}};
- client.request=async(n,b={},r)=>{calls.push({n,b});assert(p[n],n);p[n].decode(p[n].encode(b).finish());let value;
-  if(n==='AllPirateRequest')value={pirates:state.pirates,sweepTimes:state.used};
+ client.request=async(n,b={},r,timeout,beforeSend)=>{if(n==='PirateSweepRequest')state.beforeSweepSend?.();beforeSend?.();calls.push({n,b});assert(p[n],n);p[n].decode(p[n].encode(b).finish());let value;
+  if(n==='SeasonTaskStageRequest')value={stage:state.stage??0};
+  else if(n==='AllPirateRequest')value={pirates:state.pirates,sweepTimes:state.used};
   else if(n==='PirateKillRecordRequest')value={records:state.records};
   else if(n==='MonthCardRequest')value={cardItem:state.cards};
   else if(n==='PirateSweepRequest'){if(state.fail==='unknown')throw Error('隔离超时');if(state.fail==='reject')throw Object.assign(Error('隔离拒绝'),{prompt:true,request:n});state.used++;value={reward:{asset:[{id:'木材',num:10}]}};}
@@ -132,5 +133,48 @@ await test('未知回执重启后仍占本类次数，预览与执行选择相�
  f.client.serverClockOffsetMs=86400000;f.state.used=0;
  f.options.ledger=createUsageLedger('isolated',{file,now:()=>Date.now()+86400000});
  await sweep(f);assert.deepEqual(targets(f),[105,205,105,205]);
+});
+await test('监测全部类型，即使首杀未开启、另一类有新目标也不消耗次数',async()=>{
+ const f=setup();f.settings.pirate.monitorBeforeSweep=true;
+ f.state.pirates=f.state.pirates.filter(p=>p.level<=5||p.type===3);
+ const preview=await readPirateSweeps(f.client,f.config,f.player,f.settings,f.ledger);
+ assert.match(preview.reason,/6 级海盗头目/);assert(!preview.target);
+ await sweep(f);assert.deepEqual(targets(f),[]);
+ f.state.records.find(r=>r.type===3).maxKilledLevel=6;
+ await sweep(f);assert.deepEqual(targets(f),[105,105,105]);
+});
+await test('监测忽略无配置、重复UID和记录外的目标',async()=>{
+ const f=setup();f.settings.pirate.monitorBeforeSweep=true;
+ f.state.pirates=f.state.pirates.filter(p=>p.level<=5);
+ f.config.tables.WorldPirateCfg.data=f.config.tables.WorldPirateCfg.data.filter(r=>r.type!==3||r.level!==6);
+ f.state.pirates.push({uid:1000,type:1,level:6,cityId:1,gridIdx:1},{uid:1000,type:2,level:6,cityId:1,gridIdx:1},{uid:999,type:3,level:6,cityId:1,gridIdx:2});
+ await sweep(f);assert.equal(f.state.used,3);
+});
+await test('监测只认赛季开放的下一级，阶段不明则等待',async()=>{
+ const f=setup();f.settings.pirate.monitorBeforeSweep=true;f.state.stage=1;
+ await sweep(f);assert.deepEqual(targets(f),[]);
+ f.config.tables['1_SeasonTaskCfg']={data:[{stage:1,season:1,maxPirateLevel:5}]};
+ await sweep(f);assert.equal(f.state.used,3);
+});
+await test('最后发送前海盗推送导致目标出现或消失时取消扫荡',async()=>{
+ for(const change of ['appear','disappear']){
+  const f=setup();f.settings.pirate.monitorBeforeSweep=true;f.state.pirates=f.state.pirates.filter(p=>p.level<=5);
+  f.state.beforeSweepSend=()=>{
+   if(change==='appear')for(const type of [1,2,3])f.state.pirates.push({uid:type*100+6,type,level:6,cityId:1});
+   else f.state.pirates=f.state.pirates.filter(p=>p.uid!==105);
+   f.client.emit('message',{name:change==='appear'?'SCPirateUpdate':'SCRemovePirates'});
+  };
+  await sweep(f);assert.equal(f.state.used,0);assert.equal(targets(f).length,0);assert.match(f.events.at(-1).reason,/发生变化/);
+ }
+});
+await test('发送前或两次扫荡之间出现新目标，后续次数全部保留',async()=>{
+ for(const [at,expected] of [[2,0],[4,1]]){
+  const f=setup();f.settings.pirate.monitorBeforeSweep=true;
+  const request=f.client.request;let reads=0;
+  f.client.request=async(...args)=>{const result=await request(...args);
+   if(args[0]==='AllPirateRequest'&&++reads<at)result.pirates=result.pirates.filter(p=>p.level!==6);
+   return result;};
+  await sweep(f);assert.equal(f.state.used,expected);assert.match(f.events.at(-1).reason,/扫荡监测/);
+ }
 });
 console.log('海盗免费扫荡专项 '+count+'/'+count+' 通过');

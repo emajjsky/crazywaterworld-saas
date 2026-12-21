@@ -1,3 +1,5 @@
+import { holidayKeys, isHoliday } from './holiday-tasks.mjs';
+import { holidayView, runHoliday } from './holiday.mjs';
 import { createHash } from 'node:crypto';
 import { usageLimits, resourceReserve, exactAutomationId, AutomationSkip } from './automation-policy.mjs';
 import { displayMaterial } from './config.mjs';
@@ -191,6 +193,13 @@ export function activityEntries(client, week = [], festivals = client.festivals 
   }));
   for (const row of festivals) {
     const before = activities.length;
+    if (isHoliday(row)) {
+      const id = exactAutomationId(row.activityId);
+      if (id && (includeInactive || playable(row, null, time))) activities.push({
+        id: 'festival:' + id, kind: 'limited', name: '双旦活动', taskKeys: holidayKeys, ...festivalDisplayWindow(row),
+      });
+      continue;
+    }
     const linkage = (row.subActivity ?? []).filter(sub => linkageNames[sub.subActivityType]);
     if (linkage.length) {
       for (const sub of linkage) {
@@ -261,7 +270,9 @@ export async function runActivity(client, config, { activityId, taskKey, enabled
     || activityEntries(client, week).some(row => row.id === activityId));
   const results = [];
   const collect = entry => { results.push(entry); report(entry); };
-  if (taskKey === 'weekOrderSubmit' && ledger && getSettings()) {
+  if (holidayKeys.includes(taskKey)) {
+    await runHoliday(client, config, { activityId, taskKey, player, ledger, getSettings, enabled: () => allowed(taskKey), report: collect });
+  } else if (taskKey === 'weekOrderSubmit' && ledger && getSettings()) {
     const view = await readWeekOrder(client, week, config);
     const result = await runWeekOrder(client, config, getSettings(), ledger,
       () => allowed(taskKey), 'submit', { orderKey: orderKey ?? view.orderKey }, { player });
@@ -292,7 +303,7 @@ export async function runActivity(client, config, { activityId, taskKey, enabled
 const text = (config, rows = []) => rows.map(([id, num]) => displayMaterial(config, id) + ' ×' + num).join('、');
 
 // One line per reward so each tab says what can be collected before anything is clicked.
-async function rewardStatus(client, config, activities, week, player, { readOrder, readInventory }, owner) {
+async function rewardStatus(client, config, activities, week, player, { readOrder, readInventory }, owner, ledger) {
   const status = {};
   const put = (id, lines, ready, badge = '可领') => { status[id] = { lines, ready, badge }; };
   const safely = async (id, work) => {
@@ -300,6 +311,13 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
   };
   syncFestivalDay(client);
   for (const row of client.festivals ?? []) {
+    if (isHoliday(row)) {
+      const key = 'festival:' + exactAutomationId(row.activityId);
+      if (activities.some(entry => entry.id === key)) await safely(key, async () => {
+        status[key] = await holidayView(client, config, row, player, readInventory, ledger);
+      });
+      continue;
+    }
     const state = festivalRewardState(client, row, config);
     const id = type => 'linkage:' + exactAutomationId(row.activityId) + ':' + type;
     if (state.sign && activities.some(item => item.id === id(11))) {
@@ -371,7 +389,7 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
   return status;
 }
 
-export async function activityView(client, festivals = [], config = null, player = null, owner = null) {
+export async function activityView(client, festivals = [], config = null, player = null, owner = null, ledger = null) {
   const schedule = await weekSchedule(client), time = serverNow(client);
   const week = schedule.filter(row => open(row, time));
   const activities = activityEntries(client, schedule, festivals, { includeInactive: true });
@@ -383,7 +401,7 @@ export async function activityView(client, festivals = [], config = null, player
     readOrder: () => orderRead ??= readWeekOrder(client, week, config),
     readInventory: () => inventoryRead ??= readWeekOrderInventory(client),
   };
-  const status = await rewardStatus(client, config, active, week, player, reads, owner);
+  const status = await rewardStatus(client, config, active, week, player, reads, owner, ledger);
   const heroActivities = active.filter(row => row.id.startsWith('hero-raid:'));
   if (heroActivities.length) {
     const state = watchHeroRaidPushes(client);

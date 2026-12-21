@@ -1,0 +1,313 @@
+import { automationWireId, exactAutomationId, resourceReserve } from './automation-policy.mjs';
+import { clock, dayOf, natural, positive, table, hasReward, digest } from './activity-actions.mjs';
+import { festivalTaskWindow, sockPlantingWindow } from './activity-availability.mjs';
+import { claimOnce } from './extra-free-rewards.mjs';
+import { syncFestivalDay } from './free-rewards.mjs';
+import { rowsForSeason, seasonOf } from './season-config.mjs';
+import { holidayTasks, holidayKeys, holidaySub, isHoliday, sockId, seedId, basketId } from './holiday-tasks.mjs';
+import { factoryInsertions } from './factory-insert-store.mjs';
+import { makeTypeResolver, runWorld } from './world.mjs';
+import { farmInventory } from './farm-planting.mjs';
+import { farmUsesManualPlanting } from './farm-settings.mjs';
+import { normalize } from './worlds.mjs';
+
+const subAt = (row, key, time) => holidaySub(row, key, time, festivalTaskWindow);
+const eventId = row => 'festival:' + exactAutomationId(row.activityId);
+const dailyClaims = new Set(['holidayDeal', 'holidayWishGift', 'holidayCharge', 'holidayKoi']);
+const claimKey = (row, key, day, token) => `holiday:${exactAutomationId(row.activityId)}:${row.startTime}:${key}:${dailyClaims.has(key) ? day : 'event'}:${digest(token)}`;
+const validRow = (row, now) => {
+  const window = festivalTaskWindow(row);
+  return isHoliday(row) && exactAutomationId(row.activityId) && window && window.startTime <= now && now < window.endTime;
+};
+const unique = rows => rows.length === 1 ? rows[0] : null;
+const waiting = text => ({ text, ready: false });
+const offer = (text, op) => ({ text, ready: true, op });
+const unconfirmed = '当前进度或配置尚未同步';
+const prizeNames = ['', '双旦豪礼', '一等奖', '二等奖', '三等奖', '参与奖'];
+const ticketNumber = num => Number.isSafeInteger(num) && num > 0 && num < 100000 ? String(num) : null;
+const assets = (config, items) => (items ?? []).map(([id, count]) =>
+  `${config?.materialName?.(id) || id.replace('活动26双旦_', '')} ×${count}`).join('、');
+
+function matchesReward(reply, expected) {
+  const actual = normalize(reply?.reward)?.asset;
+  return Array.isArray(actual) && expected.length === actual.length
+    && expected.every(([id, num]) => actual.some(item => item.id === id && item.num === num));
+}
+
+// 不复用联动礼包的 packId 去重：两期特惠都使用 1000，但发放不同的物品。
+function rewardPlan({ config, row, player, now, key, sub }) {
+  const season = positive(row.season) ? row.season : seasonOf(player);
+  const cfg = name => table(config, 'YuanDan' + name + 'Cfg');
+  const active = sub.dailyActive;
+  if (key === 'holidaySign') {
+    const start = festivalTaskWindow(row).startTime;
+    const day = dayOf(now) - dayOf(start) + 1;
+    const sign = unique(cfg('Sign').filter(r => r.signDay === day));
+    if (dayOf(festivalTaskWindow(row, sub).startTime) !== dayOf(start) || !positive(sign?.rewardId) || !Array.isArray(active?.checkInId))
+      return waiting('今天的免费签到日尚未确认，已跳过补签');
+    if (active.checkInId.includes(sign.rewardId)) return waiting(`第 ${day} 天已签到`);
+    return offer(`第 ${day} 天 · ${assets(config, sign.rewards)}`, {
+      token: sign.rewardId, request: 'ClaimActivityDailyCheckInRewardRequest', response: 'ClaimActivityDailyCheckInRewardResponse',
+      body: { checkId: sign.rewardId }, verify: r => r.checkId?.includes(sign.rewardId),
+      apply: r => { active.checkInId = [...r.checkId]; },
+    });
+  }
+  if (key === 'holidayActive') {
+    if (!active) return waiting(unconfirmed);
+    const score = active.activeScore ?? 0, claimed = active.claimedRewardId ?? 0;
+    const tiers = cfg('ActiveReward');
+    if (!tiers.length || !natural(score) || !natural(claimed)) return waiting(unconfirmed);
+    const next = tiers.find(r => r.rewardId === claimed + 1);
+    if (!next) return waiting(`活跃 ${score} 分 · 已领取 ${claimed} 档`);
+    const text = `活跃 ${score} / ${next.score} 分 · 第 ${next.rewardId} 档 ${assets(config, [next.reward])}`;
+    if (!positive(next.score) || score < next.score) return waiting(text);
+    return offer(text, { token: next.rewardId, request: 'ClaimActivityDailyActiveRewardRequest', response: 'ClaimActivityDailyActiveRewardResponse',
+      verify: r => r.claimedId >= next.rewardId && tiers.some(t => t.rewardId === r.claimedId && t.score <= score),
+      apply: r => { active.claimedRewardId = r.claimedId; }, repeat: true });
+  }
+  if (key === 'holidayCharge') {
+    const detail = sub.dailyAccumulateCharge, paid = detail?.todayPaidMoney ?? 0;
+    const tiers = rowsForSeason(cfg('DailyRecharge'), season).filter(r => positive(r.amount) && positive(r.id)).sort((a,b) => a.amount - b.amount);
+    if (!natural(paid) || !Array.isArray(detail?.claimedDailyCumulativeId) || !tiers.length) return waiting(unconfirmed);
+    const next = tiers.find(r => !detail.claimedDailyCumulativeId.includes(r.id));
+    if (!next) return waiting('今天的累充奖励已全部领取');
+    const text = `今日累充 ${paid} / ${next.amount} · ${assets(config, next.rewards)}`;
+    if (paid < next.amount) return waiting(text);
+    return offer(text, { token: next.id, request: 'ClaimFestivalCumulativeRewardRequest', response: null, body: { activityId: automationWireId(row.activityId), cumulativeId: next.id },
+      claimed: current => current?.dailyAccumulateCharge?.claimedDailyCumulativeId?.includes(next.id),
+      rewards: next.rewards, apply: () => { if (!detail.claimedDailyCumulativeId.includes(next.id)) detail.claimedDailyCumulativeId.push(next.id); }, repeat: true });
+  }
+  if (key === 'holidayDeal' || key === 'holidayWishGift') {
+    const deal = key === 'holidayDeal';
+    const rows = deal ? rowsForSeason(cfg('DailyDeal'), season) : cfg('LimitPack');
+    const pack = unique(rows.filter(r => r.instanceId === sub.instanceId && positive(r.instanceId) && r.price === 0 && !r.chargeId));
+    const bought = deal ? sub.dailyCombGift?.boughtGiftId : sub.dailySelectGift?.boughtTimes;
+    if (!positive(pack?.packId) || !bought || (deal ? !Array.isArray(bought) : !natural(bought[pack.packId] ?? 0))) return waiting(unconfirmed);
+    if (deal ? bought.includes(pack.packId) : bought[pack.packId] > 0) return waiting(`${pack.name} · 今日已领`);
+    return offer(`${pack.name} · ${assets(config, pack.rewards ?? pack.fixedRewards)}`, {
+      token: `${sub.instanceId}:${pack.packId}`, request: deal ? 'ClaimDailyCombGiftRequest' : 'ClaimFreeSelectGiftRequest', response: null,
+      claimed: current => deal ? current?.dailyCombGift?.boughtGiftId?.includes(pack.packId) === true
+        : (current?.dailySelectGift?.boughtTimes?.[pack.packId] ?? 0) > 0,
+      rewards: pack.rewards ?? pack.fixedRewards,
+      body: { giftId: pack.packId, ...(deal ? { instanceId: sub.instanceId } : {}) },
+      apply: () => { if (deal) { if (!bought.includes(pack.packId)) bought.push(pack.packId); } else bought[pack.packId] = 1; },
+    });
+  }
+  if (key === 'holidayScore') {
+    const cake = sub.cakeDetail, score = cake?.cakeScore ?? 0, claimed = cake?.claimedId ?? 0;
+    const tiers = cfg('CakeAccReward');
+    if (!cake || !tiers.length || !natural(score) || !natural(claimed)) return waiting(unconfirmed);
+    const next = tiers.find(r => r.id === claimed + 1);
+    const text = `已许愿 ${cake.times ?? 0} 次 · 大奖 ${cake.topTimes ?? 0} 次 · 积分 ${score}` + (next ? ` / ${next.score}` : ' · 已领完');
+    if (!positive(next?.score) || next.score > score) return waiting(text);
+    return offer(text, { token: next.id, request: 'ClaimCakeLotteryRewardRequest', response: null, body: { activityId: automationWireId(row.activityId) },
+      claimed: current => current?.cakeDetail?.claimedId >= next.id, rewards: next.rewards,
+      apply: () => { cake.claimedId = Math.max(cake.claimedId ?? 0, next.id); }, repeat: true });
+  }
+}
+
+async function koiPlan({ client, row, now }) {
+  const body = { activityId: automationWireId(row.activityId) };
+  const { detail } = await client.request('QueryKoiDetailRequest', body, 'QueryKoiDetailResponse');
+  if (!detail || (detail.today && !Array.isArray(detail.today.ticket))) return waiting(unconfirmed);
+  const tickets = detail.today?.ticket ?? [];
+  const midnight = dayOf(now) * 86400 - 28800;
+  const draw = detail.drawTime;
+  const published = midnight + 21 * 3600;
+  const serverDraw = positive(draw) && draw < 86400 ? midnight + draw : draw || published;
+  if (!positive(serverDraw) || dayOf(serverDraw) !== dayOf(now)) return waiting('开奖日期尚未同步');
+  const cutoff = Math.min(serverDraw, published);
+  const time = new Date(cutoff * 1000).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+  const numbers = tickets.map(t => `${ticketNumber(t.number) ?? '待确认'} ${prizeNames[t.prize] ?? ''}`.trim()).join('、');
+  const text = `${time} 开奖 · ${numbers ? '我的号码 ' + numbers : now >= cutoff ? '今日抽号已截止' : '今天尚未抽号'}`;
+  if (tickets.some(t => t.source === 1) || now >= cutoff || detail.today?.winNum > 0) return waiting(text);
+  return offer(text, { token: 'free', request: 'DrawKoiTicketRequest', response: 'DrawKoiTicketResponse', cutoff,
+    verify: r => exactAutomationId(r.activityId) === exactAutomationId(row.activityId) && r.ticket?.source === 1 && !!ticketNumber(r.ticket.number) });
+}
+
+async function socksPlan({ client, config, player, stock, now, settings }) {
+  const window = sockPlantingWindow(client.festivals, table(config, 'FarmlandPlantCfg'), now);
+  if (!window) return waiting(unconfirmed);
+  const water = normalize(await client.request('OnWaterRequest', {}, 'OnWaterResponse'));
+  const typeOf = makeTypeResolver(config), reserved = factoryInsertions(player);
+  const plots = water.building?.filter(b => typeOf(b.buildingId) === '农田' && b.level > 0 && !b.buildStartTime && !b.buildFinishTime
+    && !reserved[b.buildingId]?.jobs?.length && !reserved[b.buildingId]?.flight) ?? [];
+  const planted = plots.filter(b => b.farm?.productId === sockId);
+  const ripe = planted.filter(b => positive(b.farm.ripeTime) && b.farm.ripeTime <= now);
+  const empty = plots.filter(b => !b.farm?.productId);
+  const seeds = stock.get(seedId) ?? 0;
+  const available = Math.max(0, seeds - resourceReserve(settings, seedId));
+  const text = `种子 ${seeds} 颗 · 已种 ${planted.length} 块 · 成熟 ${ripe.length} 块 · 空田 ${empty.length} 块 · 基础生长 ${window.duration / 60} 分钟`;
+  if (water.autoFarming) return waiting(text + '。游戏内自动种植已开启，请先在游戏内关闭。');
+  const harvest = !settings || settings.farm.harvest && !settings.factory?.blockedCollectionTypes?.includes('农田');
+  if (ripe.length && harvest) return offer(text, { request: 'FarmHarvestRequest', response: 'FarmHarvestResponse', body: { buildingId: ripe.map(b => b.buildingId) } });
+  if (!empty.length || !available) return waiting(text);
+  if (now >= window.cutoff) return waiting(text + '。剩余时间不足以成熟。');
+  const args = empty.slice(0, available).map(b => ({ buildingId: b.buildingId, productId: sockId }));
+  return offer(`${text} · 优先播种 ${args.length} 块`, { request: 'FarmPlantRequest', response: 'OkResponse',
+    costs: [{ id: seedId, num: args.length }], body: { args }, cutoff: window.cutoff });
+}
+
+async function partyState(client) {
+  const { state } = await client.request('MergePartyInfoRequest', {}, 'MergePartyInfoResponse');
+  if (!Array.isArray(state?.collection) || !Array.isArray(state.cell)) throw Error('圣诞清单尚未同步');
+  return state;
+}
+
+function partyPlan({ config, state }) {
+  const pieces = table(config, 'MergePartyPieceCfg'), groups = table(config, 'MergePartyAtlasCfg');
+  const known = new Map(state.collection.map(p => [p.pieceId, p]));
+  const listed = pieces.filter(p => groups.some(g => g.groupId === p.groupId));
+  if (!listed.length || !Array.isArray(state.claimedGroup)) return waiting(unconfirmed);
+  const collected = listed.filter(p => known.has(p.pieceId));
+  const summary = `清单 ${collected.length} / ${listed.length}`;
+  const claim = collected.find(p => !known.get(p.pieceId).claimed);
+  if (claim) return offer(`${summary} · 可领${claim.name}奖励`, { token: 'piece:' + claim.pieceId,
+    request: 'MergePartyClaimPieceRequest', response: null, body: { pieceId: claim.pieceId }, check: s => s.collection.some(p => p.pieceId === claim.pieceId && p.claimed) });
+  for (const group of groups) {
+    const all = listed.filter(p => p.groupId === group.groupId);
+    if (all.length && !state.claimedGroup.includes(group.groupId) && all.every(p => known.has(p.pieceId)))
+      return offer(`${summary} · 可领${group.name}整组奖励`, { token: 'group:' + group.groupId,
+        request: 'MergePartyClaimGroupRequest', response: null, body: { groupId: group.groupId }, check: s => s.claimedGroup.includes(group.groupId) });
+  }
+  const tier = (state.progressClaimed ?? 0) + 1;
+  const next = table(config, 'MergePartyProgressCfg')[tier - 1];
+  if (!positive(next?.count)) return waiting(summary);
+  const text = `${summary} · ${next.count} 项奖励：${assets(config, [next.reward])}`;
+  if (collected.length < next.count) return waiting(text);
+  return offer(text, { token: 'tier:' + tier, request: 'MergePartyClaimProgressRequest', response: null, body: { tier }, check: s => s.progressClaimed >= tier });
+}
+
+function eligible(client, key, now) {
+  return (client.festivals ?? []).filter(row => validRow(row, now) && subAt(row, key, now));
+}
+async function plan(ctx) {
+  const { client, key, sub, now } = ctx;
+  if (!sub) return waiting('当前阶段未开放');
+  if (key === 'holidayKoi') return koiPlan(ctx);
+  if (key === 'holidaySocks') return socksPlan({ ...ctx, stock: await ctx.inventory() });
+  if (key === 'holidayMerge') return waiting('自动合并需要明确保留目标，目前请手动在圣诞派对棋盘操作');
+  if (key === 'holidayHat') return waiting('圣诞帽兑换会消耗棋子，目前请手动选择兑换目标');
+  if (key === 'holidayHarvest') return waiting('采摘树木和使用采摘篮需要棋盘操作；挂机只优先完成已启用的采摘篮工坊订单');
+  if (holidayTasks[key][0] === 31) {
+    // 派对协议不带活动编号，只允许当前唯一的开放棋盘。
+    const boards = (client.festivals ?? []).flatMap(event => (event.subActivity ?? []).filter(s => {
+      const window = festivalTaskWindow(event, s);
+      return s.subActivityType === 31 && window && window.startTime <= now && now < window.endTime;
+    }));
+    if (unique(boards) !== sub) return waiting('当前派对棋盘不唯一');
+    if (key !== 'holidayAtlas') return waiting('该圣诞派对操作暂由玩家在游戏内手动选择');
+    return partyPlan({ ...ctx, state: await ctx.board() });
+  }
+  return rewardPlan(ctx);
+}
+
+export async function holidayView(client, config, row, player, inventory, ledger) {
+  const now = clock(client), tasks = {}, lines = [];
+  const records = ledger?.keyRecords() ?? {};
+  let boardRead;
+  const board = () => boardRead ??= partyState(client);
+  try {
+    const stock = await inventory();
+    lines.push(['圣诞种子', '采摘篮', '抽奖券', '货币'].map((id, i) =>
+      `${['圣诞袜种子', '采摘篮', '圣诞礼券', '圣诞星'][i]} ${stock.get('活动26双旦_' + id) ?? 0}`).join('　·　'));
+  } catch { lines.push('活动库存尚未同步'); }
+  try {
+    const { finishOrderCount, orders } = await client.request('DualCombineInfoRequest', {}, 'DualCombineInfoResponse');
+    if (natural(finishOrderCount)) {
+      const basketOrders = Array.isArray(orders) ? orders.filter(order => order.activityReward?.id === basketId && positive(order.activityReward.num)).length : null;
+      lines.push(`工坊累计完成 ${finishOrderCount} 单 · 当前采摘篮奖励订单 ${basketOrders ?? '未同步'} · 活动提示：累计完成 15 单后开放，每日仅前 10 单出现采摘篮`);
+    } else lines.push('工坊采摘篮进度尚未同步');
+  } catch { lines.push('工坊采摘篮进度尚未同步'); }
+  for (const key of holidayKeys) {
+    try {
+      const { text, ready, op } = await plan({ client, config, row, player, key, now, sub: subAt(row, key, now), inventory, board });
+      const record = op?.token != null && records[claimKey(row, key, dayOf(now), op.token)];
+      tasks[key] = record ? waiting(text + ' · ' + (record.confirmed ? '领取已确认，等待进度同步' : '领取结果待确认')) : { text, ready };
+    } catch (error) { tasks[key] = waiting('进度读取失败：' + error.message); }
+  }
+  const count = Object.values(tasks).filter(t => t.ready).length;
+  return { lines, tasks, ready: count > 0, badge: `${count} 项可办` };
+}
+
+export async function runHoliday(client, config, { activityId, taskKey: key, player, ledger, getSettings = () => null, enabled, report, scheduler }) {
+  syncFestivalDay(client);
+  const now = clock(client), today = dayOf(now);
+  const candidates = eligible(client, key, now).filter(r => !activityId || eventId(r) === activityId);
+  const row = unique(candidates), sub = row && subAt(row, key, now);
+  const label = holidayTasks[key][1];
+  const emit = entry => report({ taskKey: key, label, ...entry });
+  if (!row) return emit({ skipped: true, reason: '当前子活动未开放或期次不唯一' });
+  const id = exactAutomationId(row.activityId), start = row.startTime;
+  const allowed = () => {
+    const time = clock(client);
+    return enabled() && client.connected !== false && dayOf(time) === today && start === row.startTime && exactAutomationId(row.activityId) === id
+      && unique(eligible(client, key, time).filter(r => !activityId || eventId(r) === activityId)) === row && subAt(row, key, time) === sub;
+  };
+  const inventory = async () => farmInventory(normalize(await client.request('AllItemRequest', {}, 'AllItemResponse')));
+  const farmAllowed = request => {
+    const settings = getSettings();
+    return settings?.loop?.world && settings?.farm?.enabled
+      && farmUsesManualPlanting(settings.farm, player?.vip?.vipLevel ?? 0)
+      && (request !== 'FarmHarvestRequest' || settings.farm.harvest && !settings.factory?.blockedCollectionTypes?.includes('农田'));
+  };
+  let cooldown = key === 'holidaySocks' ? 60 : 300;
+  for (let i = 0; i < 32 && allowed(); i++) {
+    if (key === 'holidaySocks' && !farmAllowed()) {
+      emit({ skipped: true, reason: '请先开启海面与农田挂机，并设置非原生种植模式' });
+      break;
+    }
+    const { op, text } = await plan({ client, config, row, key, sub, player, settings: getSettings(), now: clock(client), inventory, board: () => partyState(client) });
+    if (!op) {
+      if (!i) emit({ skipped: true, reason: text });
+      if (['holidaySign','holidayDeal','holidayWishGift','holidayKoi'].includes(key) && text !== unconfirmed) cooldown = 1800;
+      break;
+    }
+    if (key === 'holidaySocks' && i > 0 && !op.costs) break;
+    const canSend = () => allowed() && (!op.cutoff || clock(client) < op.cutoff);
+    const beforeSend = () => { if (!canSend()) throw Object.assign(Error('活动时间或账号状态已变化'), { notSent: true }); };
+    if (!canSend()) break;
+    if (key !== 'holidaySocks' && !ledger) { emit({ skipped: true, reason: '领取记录账本不可用；为避免重复领奖，本次不发送请求' }); break; }
+    if (key === 'holidaySocks') {
+      if (!player?.playerId || !player.worldId || !client.protocol?.[op.response]) return emit({ skipped: true, reason: '农田状态无法核验' });
+      const enabledFarm = () => canSend() && farmAllowed(op.request);
+      const step = { ...op, label, kind: 'farm', beforeFarmSend: () => {
+        beforeSend();
+        if (!farmAllowed(op.request)) throw Error('农田挂机或种植模式已变化');
+        const entries = factoryInsertions(player);
+        if (op.body.args?.some(({ buildingId }) => entries[buildingId]?.jobs?.length || entries[buildingId]?.flight)) throw Error('农田已有插单');
+      } };
+      const { results } = await runWorld(client, client.protocol, { actions: [step] }, { allowMutate: true, enabled: enabledFarm, player, config, settings: getSettings(), getSettings });
+      const result = results[0];
+      if (result) emit({ ok: result.ok, skipped: result.skipped, status: result.status, label: op.costs ? `圣诞袜播种 ${op.body.args.length} 块田` : '收获成熟圣诞袜', error: result.error ?? result.reason });
+      cooldown = 60;
+      // 收获后等待新地块和库存快照，再安排一次补种；不能根据旧快照重复收获。
+      if (scheduler && result?.ok && !op.costs && !i) continue;
+      break;
+    }
+    const party = holidayTasks[key][0] === 31;
+    const body = party ? op.body : { activityId: automationWireId(id), ...op.body };
+    let sent = false, rewarded = false;
+    const onReward = ({ name, body }) => {
+      if (sent && name === 'GotRewardResponse' && matchesReward(body, op.rewards)) rewarded = true;
+    };
+    const verify = op.claimed ? async () => {
+      const current = unique(eligible(client, key, clock(client)).filter(event => eventId(event) === eventId(row) && event.startTime === start));
+      return rewarded || dayOf(clock(client)) === today && op.claimed(current && subAt(current, key, clock(client)));
+    } : op.check ? async () => op.check(await partyState(client)) : op.verify ?? hasReward;
+    const watchReward = op.response === null && op.claimed && op.rewards?.length;
+    let reply;
+    if (watchReward) client.on?.('message', onReward);
+    try {
+      reply = await claimOnce(client, { ledger, key: claimKey(row, key, today, op.token),
+        request: op.request, body, response: op.response, enabled: canSend, beforeSend: () => { beforeSend(); sent = true; },
+        title: key === 'holidayKoi' ? label : label + ' · ' + text, report: emit, verify });
+    } finally {
+      if (watchReward) client.off?.('message', onReward);
+    }
+    if (!reply || !allowed()) break;
+    op.apply?.(reply);
+    if (!op.repeat && !op.check) break;
+  }
+  if (scheduler) scheduler.defer(key, Math.min(scheduler.nextDay(), scheduler.now() + cooldown));
+}

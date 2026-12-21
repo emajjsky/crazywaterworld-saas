@@ -541,7 +541,8 @@ const configGroups = [
   { id: 'pirate-hunt', title: '海盗', category: 'world', fields: [
     configField('pirate.enabled','开启挂机'),
     configHours('pirate.windows', '挂机时段', '所选时段内自动首杀和免费扫荡。'),
-    configField('schedule.pirate','每日免费扫荡','switch',{help:'同时开启自动挑战时，先检查首杀。已派出舰队的种类等战果确认后再扫荡。没有可派舰队时，按已首杀的最高等级扫荡。'}),
+    configField('schedule.pirate','每日免费扫荡','switch',{help:'同时开启自动挑战时，先检查首杀。已派出舰队的种类等战果确认后再扫荡。未开启扫荡监测时，舰队忙碌也可以扫荡。'}),
+    configField('pirate.monitorBeforeSweep','扫荡监测 · 无可首杀目标再扫荡','switch',{help:'每次扫荡前检查先锋、精锐和头目。任一类有已开放的下一级目标，或首杀战果待确认时，系统都会保留次数。即使舰队忙碌或自动挑战关闭，系统也会等待。'}),
     configField('pirateSweep.types','免费扫荡目标','multi',{options:[['1','海盗先锋'],['2','海盗精锐'],['3','海盗头目']],selectAll:true,empty:'未选择扫荡目标',help:'三类共享每日免费次数。固定次数按先锋、精锐、头目的顺序分配，每类扫荡已首杀的最高等级。'}),
     ...['海盗先锋','海盗精锐','海盗头目'].map((name,index)=>configField('pirateSweep.times'+(index+1),name+'每日扫荡次数','number',{
       unit:'次',when:d=>d.pirateSweep.types.includes(String(index+1)),help:'填正整数指定每日次数，0 表示跳过，-1 表示使用固定次数分配后的余额。多个种类填 -1 时优先扫荡今天刷得较少的种类。',
@@ -1163,7 +1164,7 @@ function configRender() {
   // These switches used to determine the order of the numbered schedule bookmarks.
   const movedCombatTasks = new Set(['arena', 'leagueCollect', 'leaguePassRewards']);
   const tasks = (configEditor.data.tasks ?? []).filter(task => !mapped.has(task.key)&&!hiddenFields.has('schedule.'+task.key)&&!activityOwnedSettings.has('schedule.'+task.key)&&(!staticFields.has('schedule.'+task.key)||movedCombatTasks.has(task.key))).map(task => task.key === 'freeRecruit' ? { ...task, group: '招募' } : task);
-  const destinations = { '联盟': ['cityWar', '联盟城战'], '海面': ['building', '建筑'], '领奖': ['rewards', '任务与领奖'],
+  const destinations = { '双旦活动': ['holiday-activities', '双旦活动'], '联盟': ['cityWar', '联盟城战'], '海面': ['building', '建筑'], '领奖': ['rewards', '任务与领奖'],
     '周期活动': ['daily-weekly', '周期活动'], '限时活动': ['river-series', '限时 · 联动系列'], '藏品': ['antique-recruit', '藏品招募'],
     '招募': ['hero-recruit', '英雄招募'], '日常': ['daily-actions', '日常行动'], '挑战': ['daily-challenges', '挑战与扫荡'] };
   configLegacyGroups.clear();

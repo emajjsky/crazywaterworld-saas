@@ -1150,4 +1150,43 @@ test('同级单线先给下游送一秒速料，长料同时加工，已有优�
   f.survey.cargoOrder.delete(b.itemId+'成品'); f.survey.weekOrder.set(b.itemId+'成品',1);
   assert.deepEqual(products(f.plan()), [a.itemId,b.itemId]);
 });
+test('双旦种袜按有种子数量优先预留空田，不改变原生模式或活动外种植', () => {
+  const f = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  f.config.tables.BuildingCfg.data.push({ buildingType: '农田', name: '农田' });
+  f.config.tables.FarmlandPlantCfg = table([
+    { id: '番茄', material: ['番茄种子', 1], produceNum: 1, time: 60 },
+    { id: '活动26双旦_圣诞袜', material: ['活动26双旦_圣诞种子', 1], produceNum: 1, time: 5400, limitType: '2026双旦活动' },
+  ]);
+  f.settings.farm.enabled = true;
+  f.settings.farm.harvest = true;
+  f.settings.farm.autoPlant = true;
+  f.settings.farm.customPlant = true;
+  f.settings.farm.plantMode = 'custom';
+  f.settings.schedule.holidaySocks = true;
+  f.settings.farm.crops = [{ id: '番茄', target: 10 }];
+  f.stock.set('番茄种子', 2);
+  f.stock.set('活动26双旦_圣诞种子', 1);
+  const event = { type: '双旦活动', activityId: 20261221, startTime: now - 60, openTime: now - 60,
+    closeTime: now + 86400, endTime: now + 86400, limitTimeItem: [{ item: '2026双旦活动', openTime: now - 60, closeTime: now + 86400 }] };
+  f.survey.festivals = [event];
+  f.survey.serverNow = now;
+  const plot = id => ({ buildingId: id + '农田', type: '农田', level: 1, product: [], farm: null });
+  f.survey.buildings.push(plot('2'), plot('3'));
+  const sockPlan = () => planWorld(f.survey, { config: f.config, settings: f.settings, enabled: kind => kind === 'farm' }).actions.filter(step => step.request === 'FarmPlantRequest');
+  assert.deepEqual(sockPlan().map(step => step.body.args[0]), [{ buildingId: '3农田', productId: '番茄' }],
+    '一颗活动种子先为一块空田保留名额，普通需求只使用另一块空田');
+  f.stock.set('活动26双旦_圣诞种子', 0);
+  assert.equal(sockPlan().length, 2, '没有活动种子时普通农田可以正常播种');
+  f.stock.set('活动26双旦_圣诞种子', 1);
+  f.settings.schedule.holidaySocks = false;
+  assert.equal(sockPlan().length, 2, '关闭双旦种袜后普通农田可以使用全部地块');
+  f.settings.schedule.holidaySocks = true;
+  f.settings.farm.plantMode = 'native';
+  f.settings.farm.autoPlant = false;
+  f.settings.farm.customPlant = false;
+  f.settings.farm.plantingEnabled = true;
+  f.survey.player.vip = { vipLevel: 6 };
+  assert.equal(sockPlan().length, 0, 'VIP 原生种植模式不假称活动优先级已生效');
+});
 console.log('工厂排产计划专项 ' + passed + '/' + passed + ' 通过');

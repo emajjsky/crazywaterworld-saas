@@ -320,6 +320,9 @@ function renderActivityDetail() {
   if (!isSeaMerchantActivity(row)) {
     for (const line of activitiesData.status?.[row.id]?.lines ?? []) box.appendChild(el('p', null, line));
   }
+  if (row.taskKeys?.includes('holidaySign')) {
+    box.appendChild(el('p', 'dim', '系统按北京时间判断签到和开奖。自动挂机只执行你单独开启的项目。'));
+  }
   if (row.weekType === 4) {
     const lottery = activitiesData.lottery;
     box.appendChild(el('p', null, lottery ? '累计抽奖 ' + lottery.times + ' 次 · ' + (lottery.required == null ? '全部档位已领完' : '下一档 ' + lottery.required + ' 次' + (lottery.ready ? '（可领取）' : '')) : activitiesData.lotteryError ? '抽奖进度读取失败，详情见运行日志' : '暂无抽奖进度'));
@@ -485,6 +488,18 @@ function renderActivityTask(box, row, task) {
     weekGift: '领取本期可用的免费礼包。',
     weekTimes: '领取已达标的累计抽奖次数奖励，不进行抽奖。',
     newbieLogin: '领取当前已解锁的登录奖励。',
+    holidaySign: '系统只领取当天的免费签到奖励，不花钻石补签。',
+    holidayActive: '系统按已达成的活跃档位依次领奖。',
+    holidayCharge: '系统只领取已达标的奖励，不发起充值。',
+    holidayDeal: '系统只领取当前阶段的零元特惠。',
+    holidayWishGift: '系统按活动阶段领取免费礼包，不购买付费礼包。',
+    holidayKoi: '系统只在开奖前抽取当天的免费号码。游戏按相同位置的数字判奖。',
+    holidaySocks: '开启农田挂机并采用非原生种植时，系统按每颗种子一块空田优先种袜，剩余地块照常排产。开启收获后，系统也会收取成熟的圣诞袜。',
+    holidayHarvest: '该开关只调整已启用的工坊订单顺序，不代开工坊，不购买体力。你可以在游戏内用一个采摘篮收取多棵树，再合并指定饰品清雪、用圣诞帽兑换姜饼。',
+    holidayMerge: '你可以在游戏内合并清雪任务指定的饰品。',
+    holidayHat: '你可以在游戏内用圣诞帽兑换姜饼。',
+    holidayAtlas: '系统依次领取已解锁的单品、整组和清单进度奖励。',
+    holidayScore: '系统只领取已达标积分档位；选择大奖和使用圣诞礼券仍需你在游戏内手动完成。',
     festivalSign: '只签当天，免费。错过的日子要花钻石补签，本工具不会补签。',
     festivalActive: '领取活跃积分已达标的档位。',
     festivalGifts: '领取今天的免费礼包，付费礼包不会购买。',
@@ -502,11 +517,20 @@ function renderActivityTask(box, row, task) {
     weekOrderSubmit: '材料备齐后提交一次商人订单。',
     openRankRewards: '领取各个开服冲榜已达标的积分奖励。排名奖励由游戏在活动结束后发放。',
   };
+  const progress = activitiesData.status?.[row.id]?.tasks?.[task.key];
+  if (progress) {
+    const line = el('span', progress.ready ? 'holiday-progress ready' : 'holiday-progress', progress.text);
+    item.appendChild(line);
+  }
   if (descriptions[task.key]) item.appendChild(el('p', 'dim', descriptions[task.key]));
+  if (task.key === 'holidayMerge' || task.key === 'holidayHat') {
+    box.appendChild(item);
+    return;
+  }
   const bar = el('div', 'activity-controls');
   const button = smallButton(pendingActivities.has(key) ? '执行中…' : task.key === 'edict' ? '解符一次（最多 1 份贡品）' : task.key === 'weekOrderSubmit' ? '提交商人订单' : task.key === 'weekOrderFinal' ? '领取最终奖励' : '执行一次');
   button.dataset.activityRun = task.key;
-  button.disabled = pendingActivities.has(key) || snapshot.connected !== true || snapshot.paused || disconnected.has(account)
+  button.disabled = (task.key.startsWith('holiday') && !progress?.ready) || pendingActivities.has(key) || snapshot.connected !== true || snapshot.paused || disconnected.has(account)
     || activityLifecycle(row) !== 'active' || activitiesData.catalogOnly;
   const spinInput = task.key === 'compassSpin' ? spinCountInput(account) : null;
   button.onclick = async () => {
@@ -518,7 +542,11 @@ function renderActivityTask(box, row, task) {
     pendingActivities.add(key);
     renderActivityDetail();
     try {
-      await call('/api/activities/run?account=' + encodeURIComponent(account), { method: 'POST', body: JSON.stringify({ activityId: row.id, taskKey: task.key, spinCount, confirm: true }) });
+      const result = await call('/api/activities/run?account=' + encodeURIComponent(account), { method: 'POST', body: JSON.stringify({ activityId: row.id, taskKey: task.key, spinCount, confirm: true }) });
+      if (task.key.startsWith('holiday')) {
+        const issue = result?.results?.find(entry => entry.ok === false || entry.skipped);
+        if (account === current && issue) reportError(new Error(issue.error || issue.reason || '进度待确认'), task.label);
+      }
     } catch (error) { reportError(error, '单次执行活动'); }
     finally {
       pendingActivities.delete(key);
@@ -531,7 +559,7 @@ function renderActivityTask(box, row, task) {
     bar.append(field);
     if (activitiesData.compassSpinEditable === false) bar.appendChild(el('span', 'dim', '在挂机配置中修改'));
   }
-  bar.appendChild(button);
+  if (task.key !== 'holidayHarvest') bar.appendChild(button);
   if (row.weekType !== 5) {
     const auto = el('label', 'activity-auto');
     const toggle = component('ui-event-switch');

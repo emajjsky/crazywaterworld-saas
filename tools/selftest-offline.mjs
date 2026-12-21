@@ -88,6 +88,7 @@ const cases = [
   ['selftest-activity-config-http.mjs'],
   ['selftest-activity-catalog.mjs'],
   ['selftest-activity-availability.mjs'],
+  ['selftest-holiday.mjs'],
   ['selftest-progression-budgets.mjs'],
   ['selftest-base-status.mjs'],
   ['selftest-pending-operation.mjs'],

@@ -1,3 +1,4 @@
+import { isHoliday } from './holiday-tasks.mjs';
 import { normalize } from './worlds.mjs';
 import { displayMaterial } from './config.mjs';
 import { toNumber } from './client.mjs';
@@ -49,6 +50,10 @@ export function syncFestivalDay(client) {
   if (!rollover) return;
   for (const row of client.festivals ?? []) {
     for (const sub of row.subActivity ?? []) {
+      if (isHoliday(row) && sub.dailyAccumulateCharge) {
+        sub.dailyAccumulateCharge.todayPaidMoney = 0;
+        sub.dailyAccumulateCharge.claimedDailyCumulativeId = [];
+      }
       if (sub.dailyCombGift) sub.dailyCombGift.boughtGiftId = [];
       if (sub.dailySelectGift) sub.dailySelectGift.boughtTimes = {};
     }

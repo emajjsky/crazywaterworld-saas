@@ -909,6 +909,10 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
   .week-chip-notice { flex-basis:100% }
   .week-chip-footer>button { width:100% }
 }
+.holiday-progress { grid-column:1; color:var(--muted-foreground); font-size:14px; margin:5px 0 2px; overflow-wrap:anywhere }
+.holiday-progress.ready { color:var(--primary); font-weight:500 }
+.activity-task:has(.holiday-progress) .activity-controls { grid-row:1 / span 3 }
+@container main (max-width:520px) { .activity-task:has(.holiday-progress) .activity-controls { grid-row:auto } }
 .activity-task>strong,.activity-task>.dim { grid-column:1 }
 .activity-task>strong { font-weight:500 }
 .activity-task>.dim { margin-top:2px }

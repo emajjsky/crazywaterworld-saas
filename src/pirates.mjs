@@ -291,6 +291,16 @@ export function pirateTypePlan(progress, options, autoState) {
   return { done: '海盗已达到当前赛季阶段的首杀等级上限' + (limits.length === 1 ? '（' + limits[0] + ' 级）' : '') };
 }
 
+// 首杀与扫荡监测使用同一个阶段上限，阶段 0 表示没有阶段限制。
+export async function pirateStageCap(client, config, player) {
+  const { stage } = await client.request('SeasonTaskStageRequest', {}, 'SeasonTaskStageResponse');
+  if (stage === 0) return Infinity;
+  if (!Number.isSafeInteger(stage) || stage < 0) return null;
+  const stages = seasonRows(config, (player.scenarioId || 1) + '_SeasonTaskCfg', player);
+  const cap = stages.find(r => r.stage === stage)?.maxPirateLevel;
+  return Number.isSafeInteger(cap) && cap > 0 ? cap : null;
+}
+
 export async function inspectHunt(client, config, player, enterMap = false, allowPreset = false, { advanceOptions, autoState, skipCapped = false } = {}) {
   const session = huntSession(client);
   const world = normalize(player?.worldId);
@@ -305,9 +315,7 @@ export async function inspectHunt(client, config, player, enterMap = false, allo
   const scenario = player.scenarioId || 1;
   const configRows = seasonRows(config, 'WorldPirateCfg', player);
   if (!configRows?.length) { view.reason = '缺少本赛季海盗配置'; return snapshot; }
-  const { stage } = await client.request('SeasonTaskStageRequest', {}, 'SeasonTaskStageResponse');
-  const stages = seasonRows(config, scenario + '_SeasonTaskCfg', player);
-  const stageCap = stage === 0 ? Infinity : stages.find(r => r.stage === stage)?.maxPirateLevel;
+  const stageCap = await pirateStageCap(client, config, player);
   if (!stageCap) view.reason = '无法确认当前赛季阶段的海盗等级上限';
   const readKillRecords = async () => {
     const { records } = await client.request('PirateKillRecordRequest', {}, 'PirateKillRecordResponse');

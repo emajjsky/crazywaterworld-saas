@@ -17,7 +17,7 @@ export async function claimOnce(client,{ledger,key,title,request,body={},respons
  if(ledger.hasKey(key)){report({label:title,skipped:true,status:ledger.keyRecords()[key].confirmed?'confirmed':'pending',reason:ledger.keyRecords()[key].confirmed?'该领取记录已确认，等待服务器状态同步':'前次领取结果待确认，未重复提交'});return false;}
  const ticket=ledger.reserve({},{},{},{uniqueKey:key,details:{...details,kind:'freeReward',request}});
  if(!enabled()){ledger.cancel(ticket);return false;}
- try{const reply=await client.request(request,body,response,undefined,beforeSend);if(!await verify(reply))throw Error('服务器尚未确认领取成功');ledger.confirm(ticket);report({label:title,ok:true,status:'confirmed'});return reply;}
+ try{const reply=response===null?await client.sendWatch(request,body,{beforeSend}):await client.request(request,body,response,undefined,beforeSend);if(!await verify(reply))throw Error('服务器尚未确认领取成功');ledger.confirm(ticket);report({label:title,ok:true,status:'confirmed'});return reply;}
  catch(error){if(error.notSent||error.prompt&&error.request===request)ledger.cancel(ticket);report({label:title,ok:false,status:error.notSent||error.prompt&&error.request===request?'rejected':'unknown',error:error.message});return false;}
 }
 export async function claimVipDaily(client, config, { player, enabled, ledger, report, scheduler }) {

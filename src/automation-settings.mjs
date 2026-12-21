@@ -1,3 +1,4 @@
+import { holidayKeys } from './holiday-tasks.mjs';
 import { automationControlFields, automationControls, idleAutomationControls, idleControlFields } from './automation-controls.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -105,7 +106,7 @@ export const DEFAULT_SETTINGS = {
   fleetSpeed: { fleets: [1,2,3].map(id => fleetSpeedDefaults(id + '远征船')) },
   worldBoss: { enabled: false, windows: [], fleetIds: [], fleetPresets: [], minDurabilityPercent: 80 },
   radar: { runEnabled:false, enabled:false, repairIdle:false, fleetIds:[], types:['pirate','collect','refugee','spy','fixed'], allowMaterials:false, minDurabilityPercent:80, checkEverySeconds:30 },
-  pirate: { enabled: false, windows: [] },
+  pirate: { enabled: false, windows: [], monitorBeforeSweep: false },
   pirateSweep: { types: ['1'], times1: -1, times2: 1, times3: 1 },
   pirateHunt: { enabled: false, maxFailures: 3, fleetIds: [], minDurabilityPercent: 80, checkEverySeconds: 15 },
   treasure: { enabled: false, windows: [], largeShips: ['1', '2'], autoJoin: false, migrateIdleFleets: false, qualities: Object.keys(treasureQualityLabels), follow: false, followMode: 'trigger', fleetIds: [], followNames: [], followPlayerIds: [], avoidPlayerIds: [],
@@ -419,6 +420,13 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   input = migrateMerchantPreset(input, DEFAULT_SETTINGS.merchant);
   if (plain(input?.merchant) && !Object.hasOwn(input.merchant, 'periodPointerLimit')) {
     input = { ...input, merchant: { ...input.merchant, periodPointerLimit: DEFAULT_SETTINGS.merchant.periodPointerLimit } };
+  }
+  if (plain(input?.pirate) && !Object.hasOwn(input.pirate, 'monitorBeforeSweep')) {
+    input = { ...input, pirate: { ...input.pirate, monitorBeforeSweep: false } };
+  }
+  // 旧版本的配置没有双旦开关，保留用户显式选择并只补齐新增项。
+  if (plain(input?.schedule) && holidayKeys.some(key => !Object.hasOwn(input.schedule, key))) {
+    input = { ...input, schedule: { ...Object.fromEntries(holidayKeys.map(key => [key, false])), ...input.schedule } };
   }
   // 新增的情报门槛默认关闭，已保存的用针策略保持原样。
   if (plain(input?.merchant) && !Object.hasOwn(input.merchant, 'speedUpIntelPorts')) {

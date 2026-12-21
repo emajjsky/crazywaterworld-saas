@@ -1,3 +1,5 @@
+import { sockId, seedId } from './holiday-tasks.mjs';
+import { sockPlantingWindow } from './activity-availability.mjs';
 // 海面世界的只读探测与计划器：收成品、竣工、建造新建筑、交居民订单、按订单缺口排产、余料升级建筑。
 //
 // 所有事实都来自客户端自身的调用点与配置表，没有推测：
@@ -1237,7 +1239,16 @@ export function planWorld(survey, {
       return rank < 0 ? Infinity : rank;
     };
     const projected = id => have(id) + (planted.get(id) ?? 0) + (plannedFarmOutput.get(id) ?? 0);
-    const emptyPlots = plots.filter(b => !b.farm?.productId && !survey.factoryInsertions?.[b.buildingId]?.jobs?.length);
+    const emptyPlots = plots.filter(b => !b.farm?.productId && !survey.factoryInsertions?.[b.buildingId]?.jobs?.length && !survey.factoryInsertions?.[b.buildingId]?.flight);
+    // 活动任务负责整批播种。普通计划只让出实际有种子的空田，不重复派发或扣除在田产量。
+    const farmTime = survey.serverNow ?? now;
+    const sockWindow = settings?.schedule?.holidaySocks === true && settings.loop?.world
+      && sockPlantingWindow(survey.festivals, crops, farmTime);
+    if (sockWindow && farmTime < sockWindow.cutoff) {
+      const slots = survey.stockKnown === false ? emptyPlots.length : Math.max(0, free(seedId));
+      const held = emptyPlots.splice(0, slots);
+      if (held.length) notes.push(`双旦活动优先为圣诞袜预留 ${held.length} 块空田`);
+    }
     if (automaticFallback && survey.stockKnown === false) notes.push('自动种植等待仓库库存同步，暂不播种');
     const farmSeedNeed = (crop, amount) => {
       const seedId = crop.material?.[0], seedCount = crop.material?.[1];
@@ -1252,6 +1263,8 @@ export function planWorld(survey, {
       const blockedForPlot = new Set();
       while (true) {
         const choices = crops.filter(crop => {
+          // 双旦专用种子仅由活动任务或用户明确指定的自定义种植计划使用。
+          if (crop.id === sockId && (sockWindow || !custom?.has(sockId))) return false;
           if (!crop.material?.[0] || !Number.isSafeInteger(crop.material[1]) || crop.material[1] <= 0
             || !Number.isSafeInteger(crop.produceNum) || crop.produceNum <= 0 || blockedForPlot.has(crop.id)
             || survey.stockCap > 0 && projected(crop.id) >= survey.stockCap * 5) return false;
@@ -2031,6 +2044,7 @@ export function planWorld(survey, {
     }
     if (settings?.farm.enabled && enabled('farm')) {
       for (const b of survey.buildings) {
+        if (b.farm?.productId === sockId && settings.schedule?.holidaySocks) continue;
         if (!(b.farm?.ripeTime > (survey.serverNow ?? now)) || left <= 0) continue;
         const cropNeed = detailedNeeds?.get(b.farm.productId);
         const demandSources = (cropNeed?.sources ?? []).filter(source => settings.farm.speedUpSources.includes(source)
@@ -2653,6 +2667,7 @@ export async function runWorld(client, protocol, plan, {
           }
           dispatched = writePending = true;
           const body = await client.request(step.request, actual.body, response, timeout, () => {
+            step.beforeFarmSend?.();
             if (step.kind === 'gainFactory' && step.expectedGains) {
               releaseStockChange = expectFactoryStockChange?.(new Map(step.expectedGains.map(({ id, num }) => [id, num])));
             }

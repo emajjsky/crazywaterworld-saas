@@ -1,5 +1,6 @@
 // Version migration uses synthetic settings and a temporary data directory.
 import assert from 'node:assert/strict';
+import { holidayKeys } from '../src/holiday-tasks.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -849,6 +850,8 @@ try {
       expected.alliance.memberIds = [];
       expected.alliance.techLevels = {};
       for (const group of ['alliance', 'pirate', 'worldBoss']) expected[group].windows = [];
+      expected.pirate.monitorBeforeSweep = false;
+      for (const key of holidayKeys) expected.schedule[key] = false;
       expected.treasure.largeShips = ['1', '2'];
       expected.treasure.migrateIdleFleets = false;
       expected.resourceFields.autoUpgrade = false;

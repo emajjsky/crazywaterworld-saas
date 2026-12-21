@@ -1,3 +1,5 @@
+import { holidayKeys } from './holiday-tasks.mjs';
+import { runHoliday } from './holiday.mjs';
 import {checkFleetSettlement} from './fleet-settlement.mjs';
 import { summarizeUpgradeChecks } from './building-upgrade-log.mjs';
 import { militaryRewards, riverActivity, edictPassActivity, compassActivity, beautyActivity } from './seasonal-activities.mjs';
@@ -355,7 +357,7 @@ export async function runLoop(client, protocol, {
   function syncDailyPreferences(settings) {
     if (!rewards || !settings) return;
     rewards.syncPreference('gold.enabled', settings.gold);
-    rewards.syncPreference('pirate', [settings.pirateSweep, settings.pirate?.windows]);
+    rewards.syncPreference('pirate', [settings.pirateSweep, settings.pirate?.windows, settings.pirate?.monitorBeforeSweep]);
     rewards.syncPreference('trialPaidSweep', [settings.trials?.paid, settings.trials?.paidPerRaidLimit,
       settings.trials?.dailyDiamondBudget, settings.resources?.diamondDailyLimit]);
     rewards.syncPreference('trialAdSweep', settings.trials?.ads);
@@ -1279,6 +1281,14 @@ export async function runLoop(client, protocol, {
               freeOnly:key==='riverHelp'&&!active(key),enabled:()=>serviceActive(key),report});
             if (!reported) report({label,skipped:true,reason:'已检查，当前没有可领取的新增奖励'});
           } catch(error) {report({label,ok:false,error:error.message});}
+        }
+        for (const taskKey of holidayKeys) {
+          if (['holidayHarvest', 'holidayMerge', 'holidayHat'].includes(taskKey) || !enabled(taskKey)) continue;
+          yield;
+          try {
+            await runHoliday(client, config, { taskKey, player, ledger: usageLedger, getSettings, scheduler: rewards,
+              enabled: () => active(taskKey), report: serviceReport('tasks', '双旦活动') });
+          } catch (error) { phaseFailure('tasks', '双旦活动', error, taskKey); }
         }
         if(enabled('festivalSign')||serviceEnabled('festivalFreeGift'))try{await observed(['festivalSign','festivalFreeGift'],()=>claimLinkageFree(client,config,{player,enabled:serviceActive,ledger:usageLedger,report:extraReport}));}catch(error){phaseFailure('tasks','酆都免费奖励',error);}
         if(enabled('heroAdRecruit')||enabled('antiqueAdRecruit'))try{await observed(['heroAdRecruit','antiqueAdRecruit'],()=>recruitWithSkipAds(client,config,{...adChannel,player,getSettings,enabled,ledger:usageLedger,report:extraReport,scheduler:rewards}));}catch(error){phaseFailure('tasks','免广告招募',error);}
