@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { atomicJson } from './json-store.mjs';
 import { worldName, worldNumber } from './world-name.mjs';
 
 // 账号身份按渠道与 openId 区分；历史抖音凭证与电脑采集沿用同一身份空间。
@@ -117,16 +118,20 @@ function normalizeStore(raw) {
 }
 
 export function saveStore(store) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = `${ACCOUNTS_PATH}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`);
-  fs.renameSync(tmp, ACCOUNTS_PATH);
+  atomicJson(ACCOUNTS_PATH, store);
 }
 
 export function refreshProfileLogin(profile, credential, worldId = profile.login.worldId) {
+  const current = profile.login.eworldParams;
+  const incoming = credential.login.eworldParams;
+  if (profile.automation?.loginTimestampExpired && (current?.token !== incoming?.token || current?.sign !== incoming?.sign
+    || JSON.stringify(current?.timestamp) !== JSON.stringify(incoming?.timestamp))) {
+    profile.automation.loginTimestampExpired = false;
+  }
   profile.login = { ...credential.login, ...(worldId != null ? { worldId } : {}) };
   profile.url = credential.url;
   profile.source = credential.source;
+  if (profile.source !== 'phone') delete profile.appLoginSession;
   profile.capturedAt = credential.capturedAt;
   profile.loginFrameHex = worldNumber(worldId || 0) === worldNumber(credential.login.worldId || 0) ? credential.loginFrameHex : null;
 }

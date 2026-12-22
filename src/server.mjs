@@ -149,7 +149,7 @@ import { captureManualProductionMaterialState, refreshOrderMaterialSpends } from
 import { createStageTask } from './stages.mjs';
 import { createChallengeRun } from './challenge-automation.mjs';
 import { runAction } from './actions.mjs';
-import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, updateWorldEntry, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR, ACCOUNT_BINDING_LIMIT } from './accounts.mjs';
+import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, updateWorldEntry, refreshProfileLogin, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR, ACCOUNT_BINDING_LIMIT } from './accounts.mjs';
 import { ACCOUNT_BACKUP_MAX_BYTES, exportAccountBackup, previewAccountImport, importAccountBackup } from './account-backup.mjs';
 import { startCapture, stopCapture, captureState, inspectCaptureRecovery, recoverCapture, DEFAULT_PROXY_PORT } from './capture.mjs';
 import { createPhoneLogin, loadDeviceProfile, saveDeviceProfile, DEVICE_PROFILE_PATH } from './phone-login.mjs';
@@ -253,6 +253,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   quotaSweepTimer?.unref?.();
   const hostingChanges = new Map();
   const worldReads = new Map();
+  const appLoginRenewals = new Map();
   let closing = false;
   let settingsWatchStarted = false;
   const resources = resourceUpdater || (resourceUpdates ? createResourceUpdater({ onEvent: ({ level, message }) => emit(null, level, message) }) : null);
@@ -542,8 +543,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const fallbackLabel = ['alipay', 'wechat', 'douyin'].includes(entry.credential.source) ? '未命名角色' : entry.userName;
     const label = existing?.label && existing.label !== existing.lastSeen?.nickname ? existing.label : choice.role.nickname || fallbackLabel;
     const { account, created } = upsertAccount(store, credential, { label, roleId: uidText(choice.role.id) });
+    if (entry.appLoginSession) {
+      for (const profile of loginProfiles(store, account)) profile.appLoginSession = entry.appLoginSession;
+    }
     account.roleId = uidText(choice.role.id);
-    account.automation = { ...account.automation, autoStart: autoStartEnabled(account), loginBlocked: false, loginRecovery: null };
+    account.automation = { ...account.automation, autoStart: autoStartEnabled(account), loginBlocked: false, loginRecovery: null, loginTimestampExpired: false };
     rememberSeen(account, { ...choice.role, nickname: choice.role.nickname || '未命名角色', worldId: choice.role.worldId || choice.worldId });
     return { account, choice, created };
   }
@@ -572,6 +576,15 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       setActive(store, saved[0].account.id);
       saveStore(store);
       rememberLogAccounts(store.accounts);
+      const selectedIds = new Set(saved.map(({ account }) => account.id));
+      for (const { account } of saved) {
+        for (const profile of loginProfiles(store, account)) {
+          const sibling = sessions.get(profile.id);
+          if (selectedIds.has(profile.id) || !sibling?.loginTimestampExpired || savedLoginExpired(profile.automation)) continue;
+          sibling.loginTimestampExpired = false;
+          void startAutomaticLoop(sibling);
+        }
+      }
       const results = saved.map(({ account, choice, created }) => {
         const session = sessionFor(account.id);
         session.loginBlocked = false;
@@ -762,7 +775,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       settingsFileStamp: settingsDiskStamp(),
       paused: saved?.paused === true,
       loginBlocked: saved?.loginBlocked === true,
-      loginTimestampExpired: saved?.loginRecovery?.status === 'failed' && isLoginTimestampExpired(saved.loginRecovery.error),
+      loginTimestampExpired: savedLoginExpired(saved),
       loginRecovery: detailed.recovery ? null : saved?.loginRecovery ?? null,
       loginRecoveryJob: null,
       loginRecoveryController: null,
@@ -1768,6 +1781,52 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
   }
 
+  function savedLoginExpired(automation) {
+    return automation?.loginTimestampExpired ?? (automation?.loginRecovery?.status === 'failed'
+      && isLoginTimestampExpired(automation.loginRecovery.error));
+  }
+
+  function markLoginExpired(session, expired) {
+    if (session.loginTimestampExpired === expired) return;
+    saveAutomation(session.id, { loginTimestampExpired: expired });
+    session.loginTimestampExpired = expired;
+    if (expired) emit(session, 'state', '游戏服务器已拒绝过期的登录票据', { pauseChanged: true });
+  }
+
+  async function renewAppLogin(account, active) {
+    const identity = accountId(account);
+    const saved = account.appLoginSession;
+    const sessionKey = JSON.stringify(saved);
+    const cancelled = () => Object.assign(new Error('账号已暂停或登录资料已更新，自动续期已取消'), { recoverable: false });
+    const pending = appLoginRenewals.get(identity);
+    if (pending && pending.sessionKey !== sessionKey) {
+      await pending.job.catch(() => {});
+      if (!active()) throw cancelled();
+      return renewAppLogin(account, active);
+    }
+    const job = pending?.job ?? (async () => {
+      const phone = createPhoneLogin({ device: saved.device });
+      try {
+        return phone.credential(await phone.gameLogin({ ewan: saved.ewan }));
+      } catch (error) {
+        if (error.recoverable) throw Object.assign(new Error('APP 登录服务暂时无法续期，稍后重试'), { recoverable: true });
+        throw Object.assign(new Error(loginExpiryHint), { recoverable: false });
+      }
+    })().finally(() => appLoginRenewals.delete(identity));
+    if (!pending) appLoginRenewals.set(identity, { sessionKey, job });
+    const credential = await job;
+    if (accountId(credential) !== identity) throw Object.assign(new Error('APP 续期返回了其他登录账号，请重新授权原角色'), { recoverable: false });
+    const store = loadStore();
+    const target = store.accounts.find(row => row.id === account.id);
+    if (!active() || !target || target.roleId !== account.roleId || accountId(target) !== identity
+      || target.source !== 'phone' || JSON.stringify(target.appLoginSession) !== sessionKey
+      || JSON.stringify(target.login) !== JSON.stringify(account.login)) throw cancelled();
+    refreshProfileLogin(target, credential);
+    target.automation = { ...target.automation, loginTimestampExpired: false };
+    saveStore(store);
+    return target;
+  }
+
   async function loginSession(session, account) {
     if (session.client?.connected) throw new Error('这个账号已经连上了');
     const generation = session.generation, drain = session.productionSyncDrain;
@@ -1789,13 +1848,29 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
     try {
     let loginResult;
+    const active = () => !closing && session.client === client && session.generation === generation && !session.paused && !client.stopping;
+    const roleOptions = {
+      active,
+      canRefresh: worldId => !loginProfiles(loadStore(), account).some(row => row.id !== account.id &&
+        (sessions.get(row.id)?.client?.connected || sessions.get(row.id)?.connecting || worldId && toNumber(row.login.worldId) === worldId)),
+      onRefresh: () => emit(session, 'info', '原区服入口已变化，正在按角色编号重新核对区服列表'),
+    };
+    const renewable = account.source === 'phone' && account.roleId && account.appLoginSession?.ewan?.token && account.appLoginSession.device;
     try {
-      loginResult = await connectSavedRole(client, account, {
-        active: () => !closing && session.client === client && session.generation === generation && !session.paused && !client.stopping,
-        canRefresh: worldId => !loginProfiles(loadStore(), account).some(row => row.id !== account.id &&
-          (sessions.get(row.id)?.client?.connected || sessions.get(row.id)?.connecting || worldId && toNumber(row.login.worldId) === worldId)),
-        onRefresh: () => emit(session, 'info', '原区服入口已变化，正在按角色编号重新核对区服列表'),
-      });
+      if (!renewable || !savedLoginExpired(account.automation)) {
+        try {
+          loginResult = await connectSavedRole(client, account, roleOptions);
+        } catch (error) {
+          if (!renewable || !active() || !isLoginTimestampExpired(error.message)) throw error;
+          markLoginExpired(session, true);
+        }
+      }
+      if (!loginResult) {
+        account = await renewAppLogin(account, active);
+        session.loginTimestampExpired = false;
+        loginResult = await connectSavedRole(client, account, roleOptions);
+        emit(session, 'info', 'APP 登录票据已续期，原角色已通过校验');
+      }
       if (loginResult.worldId) {
         const store = loadStore(), target = store.accounts.find(row => row.id === account.id);
         if (!target || target.roleId !== account.roleId || accountId(target) !== accountId(account)
@@ -1807,10 +1882,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         emit(session, 'info', `原角色已核实，登录入口已刷新为 ${loginResult.worldId}`);
       }
     } catch (error) {
-      if (client.connected) client.stop();
-      if (error.loginResponse && session.client === client && session.generation === generation) {
-        session.loginTimestampExpired = isLoginTimestampExpired(error.message);
-      }
+      if (error.loginResponse && active()) markLoginExpired(session, isLoginTimestampExpired(error.message));
+      if (client.connected || error.recoverable && client.closeReason === 'login-rejected') client.stop();
       // 维护和系统繁忙沿用有退避的重连流程，不把临时拒绝记成凭证失效。
       const result = client.protocol?.LoginResult;
       if ([result?.SERVER_MAINTAIN ?? 1, result?.SYSTEM_BUSY ?? 4].includes(error.loginResponse?.result)) {
@@ -1824,7 +1897,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       client.stop();
       throw new Error('连接已取消');
     }
-    session.loginTimestampExpired = false;
+    markLoginExpired(session, false);
     session.player = response.playerInfo || null;
     watchResidentRefreshes(client,usageFor(session),session.player);
     client.send('LoginFinishRequest', {});
@@ -1922,6 +1995,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (session.loginBlocked && !explicitLogin && !authorizedRecovery) throw new Error('账号在别处登录，已停止自动登录；退出游戏后请点击「恢复托管」「连接」或「开始挂机」');
     if (session.loop.running && (session.loop.recovery || session.loop.connectionFailure) && !backgroundRecovery && !authorizedRecovery) throw new Error('后台正在恢复连接，请稍后重试');
     if (session.connecting) return session.connecting;
+    if (savedLoginExpired(account.automation) && !account.appLoginSession && !explicitLogin) {
+      throw Object.assign(new Error(loginExpiryHint), { recoverable: false });
+    }
     if (explicitLogin && session.loginRecovery) saveLoginRecovery(session, null);
     const connecting = loginSession(session, account);
     session.connecting = connecting;
@@ -1970,7 +2046,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       paused: session.paused,
       syncingProduction: Boolean(session.syncingProduction),
       loginBlocked: session.loginBlocked,
-      loginTimestampExpired: session.loginTimestampExpired,
+      loginTimestampExpired: session.loginTimestampExpired && !session.connecting && !session.loop.recovery,
       reconnecting: session.loginBlocked && loginRecoveryActive(session),
       loginRecovery: session.loginRecovery,
       connected: Boolean(session.client?.connected),
@@ -2097,15 +2173,15 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     };
   }
 
-  async function overview(session, account, cardClient = null) {
-    const instance = cardClient ?? await ensureConnected(session, account);
+  async function overview(session, account, { client, card = false } = {}) {
+    const instance = client ?? await ensureConnected(session, account);
     const player = session.player;
     const config = loadConfigSafe();
     const [{ ok, failed }] = await Promise.all([
-      collectState(instance, protocolFor(instance), { queries: cardClient ? accountCardQueries : overviewQueries, signals: [], timeout: 8000 }),
+      collectState(instance, protocolFor(instance), { queries: card ? accountCardQueries : overviewQueries, signals: [], timeout: 8000 }),
       refreshPlayerPower(session, instance),
     ]);
-    const profile = cardClient
+    const profile = card
       ? await readAccountProfile(instance, player, config).catch(() => null)
       : null;
     const sections = { AllResourceRequest: '资源', AllItemRequest: '仓库', AllHeroRequest: '英雄', MainTaskInfoRequest: '主线任务',
@@ -2121,17 +2197,17 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       const amount=quantities?.every(n=>Number.isSafeInteger(n)&&n>=0)&&Number.isSafeInteger(total)?total:null;
       return {res:id,name:displayMaterial(config,id),amount,sources:config?.materialSources(id),icon:itemIcon(id)};
     });
-    const card = {
+    const overviewCard = {
       player: describeRole(session.player),
       afk: view.afk,
       profile: profile ?? (uidText(session.lastCard?.player?.id) === uidText(player?.playerId) ? session.lastCard.profile : null),
       readAt: Date.now(),
       resources: [...view.resources.map((entry) => ({ ...entry, sources: config?.materialSources(entry.res), icon: resourceIcon(entry.res) })), ...worldResources],
     };
-    if (instance === session.client && instance.connected && player === session.player) session.lastCard = card;
-    if (cardClient) return session.lastCard ?? null;
+    if (instance === session.client && instance.connected && player === session.player) session.lastCard = overviewCard;
+    if (card) return session.lastCard ?? null;
     return {
-      ...card,
+      ...overviewCard,
       account: describeAccount(account, { active: account.id === loadStore().activeId }),
       status: accountStatus(session),
       weekCalendar: await readWeekCalendar(instance).then(items=>({items})).catch(error=>({items:[],error:error.message})),
@@ -3390,7 +3466,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         }
         needConfirm(payload);
         const result = importAccountBackup(payload.document, payload.token);
-        rememberLogAccounts(loadStore().accounts);
+        const importedStore = loadStore();
+        rememberLogAccounts(importedStore.accounts);
+        for (const account of importedStore.accounts) {
+          const session = sessions.get(account.id);
+          if (session?.loginTimestampExpired) session.loginTimestampExpired = savedLoginExpired(account.automation);
+        }
         for (const entry of result.saved) {
           const session = sessions.get(entry.id);
           if (!session) continue;
@@ -3552,7 +3633,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             const credential = client.credential(game, { account: phone });
             const openId = credential.login.eworldParams.openId;
             if (pending.entries.some(entry => entry.credential.login.eworldParams.openId === openId)) return;
-            const entry = { credential, userName: result.ewan?.userName || result.selectedAccount?.userName || maskPhone(phone), choices: [], roleError: null };
+            const entry = { credential, appLoginSession: client.renewalSession(game),
+              userName: result.ewan?.userName || result.selectedAccount?.userName || maskPhone(phone), choices: [], roleError: null };
             pending.entries.push(entry);
             await readPhoneRoles(entry);
           }
@@ -4185,7 +4267,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const client = session.client;
         const readable = () => client?.connected && session.client === client && !session.paused && !session.loginBlocked;
         if (readable()) {
-          session.cardRead ??= readJob(session, () => readable() ? overview(session, account, client) : session.lastCard, { recoverFormation: false })
+          session.cardRead ??= readJob(session, () => readable() ? overview(session, account, { client, card: true }) : session.lastCard, { recoverFormation: false })
             .finally(() => { session.cardRead = null; });
           await session.cardRead;
         }
@@ -4195,9 +4277,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (route === 'GET /api/overview') {
         const { account, session } = scoped_(parsed);
         if (session.claiming) await session.claiming;
+        const onlineOnly = parsed.searchParams.get('online') === '1';
+        const client = onlineOnly ? session.client : null;
+        if (onlineOnly && (!client?.connected || !session.player || session.connecting || session.paused || session.loginBlocked)) {
+          json({ status: accountStatus(session), offline: true });
+          return;
+        }
+        const read = () => overview(session, account, { client });
         session.overviewRead ??= (session.queueTail && session.client?.connected && session.client.interleaveRead
           && !session.connecting && !session.syncingProduction && !session.productionSyncRequired
-          ? session.client.interleaveRead(() => overview(session, account)) : overview(session, account)).finally(() => { session.overviewRead = null; });
+          ? session.client.interleaveRead(read) : read()).finally(() => { session.overviewRead = null; });
         json(await session.overviewRead);
         return;
       }
@@ -5064,6 +5153,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           const { account: saved } = upsertAccount(store, {
             ...owner, login: { ...owner.login, worldId }, loginFrameHex: null,
           }, { label: choice.role.nickname, refreshCredentials: false });
+          if (owner.appLoginSession) saved.appLoginSession = owner.appLoginSession;
           saved.roleId = uidText(choice.role.id);
           rememberSeen(saved, choice.role);
           return saved.id;
@@ -5648,7 +5738,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (closing || sessions.get(session.id) !== session || generation !== session.generation
         || session.paused || session.loop.running || session.loginBlocked && !loginRecoveryActive(session)) return;
       const account = loadStore().accounts.find(row => row.id === session.id);
-      if (!account || !autoStartEnabled(account)) return;
+      if (!account || !autoStartEnabled(account) || savedLoginExpired(account.automation) && !account.appLoginSession) return;
       startLoop(session, account, { rounds: 0 });
     } catch (error) {
       session.loop.error = error.message;
@@ -5736,7 +5826,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (session.loginBlocked) throw Object.assign(new Error('账号在别处登录，自动重连已停止，请检查登录设置和日志'), { recoverable: false });
         const currentAccount = loadStore().accounts.find(row => row.id === account.id);
         if (!currentAccount || session.paused) break;
-        const connecting = ensureConnected(session, currentAccount, { backgroundRecovery: true });
+        const connecting = ensureConnected(session, currentAccount, { backgroundRecovery: true, explicitLogin: options.explicitLogin && recoveryAttempts === 0 });
         attemptClient = session.client;
         const client = await connecting;
         if (signal.aborted) return;

@@ -330,10 +330,10 @@ await test('旧总览响应保留较新的异地登录状态，同时继续展�
     { id: 'account-a', title: '甲角色', status: { connected: true } },
   ], 'account-a', { overview: true });
   const gate = deferred();
-  env.respond = route => route === '/api/overview' ? gate.promise
+  env.respond = route => route === '/api/overview?online=1' ? gate.promise
     : Promise.resolve({ accounts: env.serverAccounts, activeId: 'account-a' });
   const overview = env.api.refreshOverview();
-  assert.equal(env.calls[0].route, '/api/overview');
+  assert.equal(env.calls[0].route, '/api/overview?online=1');
   env.serverAccounts[0].status = {
     connected: false, loginBlocked: true, reconnecting: true,
     loginRecovery: { status: 'waiting', nextAttemptAt: fixedNow + 5000 },
@@ -354,6 +354,19 @@ await test('旧总览响应保留较新的异地登录状态，同时继续展�
   assert.deepEqual(env.overviews[0].status, env.api.snapshot(), '角色概况使用较新的连接状态');
   assert.equal(env.overviews[0].player.nickname, '服务器最新角色名');
   assert.equal(env.overviews[0].resources[0].amount, 321);
+});
+
+await test('切换到离线角色和轮询总览均不尝试登录', async () => {
+  const env = fixture([
+    { id: 'account-a', title: '在线角色', status: { connected: true } },
+    { id: 'account-b', title: '离线角色', status: { connected: false, loginTimestampExpired: true } },
+  ], 'account-a', { overview: true });
+  env.node('account').value = 'account-b';
+  env.respond = async () => ({ ok: true, activeId: 'account-b' });
+  await env.node('account').onchange();
+  await env.api.refreshOverview();
+  assert.equal(env.api.current(), 'account-b');
+  assert.deepEqual(env.calls.map(({ route }) => route), ['/api/accounts/active']);
 });
 
 await test('账号页轮询走卡片读取，离开账号页后停止', async () => {

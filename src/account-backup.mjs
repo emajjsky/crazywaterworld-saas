@@ -147,7 +147,9 @@ function importPlan(document) {
       created++;
     } else {
       const previous = next.accounts[index];
-      next.accounts[index] = { ...previous, ...account, label: account.label ?? previous.label,
+      const updatedLogin = { ...previous, automation: { ...previous.automation } };
+      refreshProfileLogin(updatedLogin, account, account.login.worldId);
+      next.accounts[index] = { ...updatedLogin, ...account, label: account.label ?? previous.label,
         addedAt: previous.addedAt ?? account.addedAt, lastSeen: previous.lastSeen ?? account.lastSeen };
       updated++;
     }

@@ -503,9 +503,12 @@ export function createPhoneLogin({
       });
     } catch (error) {
       if (signal.aborted || error.name === 'TimeoutError') {
-        throw new PhoneLoginError('游戏登录服务响应超时，请稍后重试', { cause: error });
+        throw Object.assign(new PhoneLoginError('游戏登录服务响应超时，请稍后重试', { cause: error }), { recoverable: true });
       }
-      throw new PhoneLoginError(`游戏登录服务连接失败：${error.message}`, { cause: error });
+      throw Object.assign(new PhoneLoginError(`游戏登录服务连接失败：${error.message}`, { cause: error }), { recoverable: true });
+    }
+    if (response.status === 429 || response.status >= 500) {
+      throw Object.assign(new PhoneLoginError(`游戏登录服务暂时不可用（HTTP ${response.status}）`), { recoverable: true });
     }
     let payload;
     try {
@@ -722,6 +725,15 @@ export function createPhoneLogin({
     };
   }
 
+  function renewalSession(game) {
+    const { openId, token, userName, raw } = game.ewan;
+    const { model, sysVersion, businessDid, businessDeviceCode } = device;
+    return {
+      ewan: { openId, token, userName, raw: { birthday: raw?.birthday ?? null } },
+      device: { model, sysVersion, businessDid, businessDeviceCode },
+    };
+  }
+
   return {
     device,
     loginWithPassword,
@@ -732,6 +744,7 @@ export function createPhoneLogin({
     candidateUids,
     gameLogin,
     credential,
+    renewalSession,
     mask(text) {
       const value = String(text ?? '');
       if (value.length <= 4) return '*'.repeat(value.length);

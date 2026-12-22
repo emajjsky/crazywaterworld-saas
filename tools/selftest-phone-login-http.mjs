@@ -12,7 +12,7 @@ process.env.CW_CONFIG_PACK = path.join(directory, 'config.json');
 process.env.CW_CA_DIR = path.join(directory, 'certificates');
 fs.writeFileSync(process.env.CW_CONFIG_PACK, '[]');
 const { createConsole } = await import('../src/server.mjs');
-const { loadStore } = await import('../src/accounts.mjs');
+const { loadStore, saveStore } = await import('../src/accounts.mjs');
 const { GameClient } = await import('../src/client.mjs');
 const { describeRole, listGroup } = await import('../src/worlds.mjs');
 const { PHONE_LOGIN, encryptForm, decryptBody, loadDeviceProfile } = await import('../src/phone-login.mjs');
@@ -41,6 +41,9 @@ let smsStarted = null;
 let passwordFailure = false;
 let secondAccountFailure = false;
 let gameToken = 'fixture-token';
+let expiredGameToken = null;
+let wrongRenewalIdentity = false;
+const businessLogins = [];
 let externalCalls = 0;
 const roleFailures = new Set();
 const liveClients = new Set();
@@ -65,6 +68,11 @@ GameClient.prototype.connect = async function (login) {
   this.login = login;
   this.stopping = false;
   connections.push({ client: this, login });
+  if (login.eworldParams.token === expiredGameToken) {
+    this.closeReason = 'login-rejected';
+    throw Object.assign(new Error('login rejected: result=2 timestamp expired'), { loginResponse: { result: 2 }, recoverable: false });
+  }
+  this.closeReason = null;
   liveClients.add(this);
   const roles = roleLists.get(login.eworldParams.openId) || [];
   const role = (roles.find(row => row.worldId === login.worldId) ?? roles[0])?.roleInfo;
@@ -102,10 +110,11 @@ globalThis.fetch = async (url, options) => {
       businessDevices.push({ did: body.did, dc: body.dc });
     }
     const sdkId = options.body ? JSON.parse(options.body)?.channel?.uid : null;
+    if (sdkId) businessLogins.push(JSON.parse(options.body).channel);
     const bodies = {
       '/api/public/info': { publicKey: publicKeyBase64 },
       '/api/init': { initId: 'fixture-init', channel: { appKey: channelAppKey } },
-      '/api/user/login': { openId: sdkId === 'fixture-sdk-id-2' ? 'fixture-game-id-2' : 'fixture-game-id', token: gameToken, sign: 'fixture-sign', ts: Date.now() },
+      '/api/user/login': { openId: sdkId === 'fixture-sdk-id-2' || wrongRenewalIdentity ? 'fixture-game-id-2' : 'fixture-game-id', token: gameToken, sign: 'fixture-sign', ts: Date.now() },
     };
     assert.ok(bodies[parsed.pathname], 'unexpected game login request');
     return Response.json({ code: 0, data: bodies[parsed.pathname] });
@@ -170,12 +179,13 @@ globalThis.fetch = async (url, options) => {
   return new Response(encryptForm(JSON.stringify(payload)));
 };
 
-const app = createConsole({ port: 0,
+const createApp = () => createConsole({ port: 0,
   protocol: { OnWaterRequest: true, OnWaterResponse: true, AllItemRequest: true, AllItemResponse: true },
   captureController: { inspectCaptureRecovery: () => ({ pending: false }) } });
+let app = createApp();
 let closed = false;
 try {
-  const root = await app.listen();
+  let root = await app.listen();
   async function request(route, body) {
     const response = await nativeFetch(root + '/api/accounts/phone-login' + route, {
       method: body === undefined ? 'GET' : 'POST',
@@ -184,7 +194,7 @@ try {
     return { status: response.status, data: await response.json() };
   }
   async function accountApi(route, body, id = 'fixture-game-id') {
-    const response = await nativeFetch(root + '/api/' + route + '?account=' + encodeURIComponent(id), {
+    const response = await nativeFetch(root + '/api/' + route + (route.includes('?') ? '&' : '?') + 'account=' + encodeURIComponent(id), {
       method: body === undefined ? 'GET' : 'POST',
       body: body === undefined ? undefined : JSON.stringify({ confirm: true, ...body }),
       signal: AbortSignal.timeout(5000),
@@ -478,6 +488,44 @@ try {
   assert.equal(loadStore().accounts[0].automation.autoStart, true);
   await disconnect('fixture-game-id');
   assert.equal(loadStore().accounts[0].automation.autoStart, false);
+  assert.equal(saved.data.account.appLoginSession, undefined);
+  const backup = await accountApi('accounts/export', { all: true });
+  assert.equal(backup.accounts.some(row => row.appLoginSession), false);
+  const beforeSwitch = connections.length;
+  await accountApi('accounts/active', { id: secondRoleId });
+  const idle = await accountApi('overview?online=1');
+  assert.equal(idle.offline, true);
+  assert.equal(connections.length, beforeSwitch);
+
+  expiredGameToken = gameToken;
+  gameToken = 'fixture-renewed-token';
+  wrongRenewalIdentity = true;
+  await assert.rejects(accountApi('connect', {}), /其他登录账号/);
+  wrongRenewalIdentity = false;
+  assert.equal(connections.length, beforeSwitch + 1, '身份不一致时只保留原角色的过期票据');
+  assert.equal(loadStore().accounts[0].login.eworldParams.token, expiredGameToken);
+  assert.equal(loadStore().accounts[0].automation.loginTimestampExpired, true);
+
+  const sdkAttemptsBeforeRenewal = accountAttempts;
+  const businessAttemptsBeforeRenewal = businessLogins.length;
+  const beforeRestart = loadStore();
+  beforeRestart.accounts[0].automation.autoStart = true;
+  saveStore(beforeRestart);
+  await app.close();
+  app = createApp();
+  root = await app.listen();
+  await waitForLoop('fixture-game-id', 3000000001);
+  assert.equal(connections.length, beforeSwitch + 2, '已知过期时只向网关提交一次新票据');
+  assert.equal(accountAttempts, sdkAttemptsBeforeRenewal, '续期期间无需再次密码或短信登录');
+  assert.equal(businessLogins.length, businessAttemptsBeforeRenewal + 1);
+  assert.equal(businessLogins.at(-1).uid, 'fixture-sdk-id');
+  assert.equal(JSON.parse(businessLogins.at(-1).extJson).token, 'fixture-sdk-token');
+  assert.deepEqual(businessDevices.at(-1), { did: 'legacy-did', dc: profile.deviceCode.toLowerCase() });
+  assert.equal(loadStore().accounts[0].login.eworldParams.token, gameToken);
+  assert.equal(loadStore().accounts[0].automation.loginTimestampExpired, false);
+  assert.equal(loadStore().accounts.find(row => row.id === secondRoleId).login.eworldParams.token, expiredGameToken);
+  await disconnect('fixture-game-id');
+  expiredGameToken = null;
   // 网关回落到其他角色时，在发送业务请求前终止连接。
   const beforeFallback = roleLists.get('fixture-game-id');
   roleLists.set('fixture-game-id', [beforeFallback[1]]);

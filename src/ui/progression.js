@@ -20,7 +20,7 @@ async function refreshProgression(only) {
     viewVersions.set(view.id,version);
     const valid=()=>version===viewVersions.get(view.id)&&account===current;
     const same=box.dataset.owner===account;
-    const offline = disconnected.has(account) || (view.id === 'crafting' && !only && !snapshot.connected);
+    const offline = disconnected.has(account) || snapshot.loginTimestampExpired || (!only && !snapshot.connected);
     if(!same||!account||snapshot.paused||offline){
       clear(box);delete box.progressSnapshot;
       if(view.id==='pirate-manual')setManualPirateChoices(null);

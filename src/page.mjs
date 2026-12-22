@@ -1097,18 +1097,18 @@ async function connectAccount(account) {
 let overviewPending = null;
 async function refreshOverview() {
   if (!$('tab-account').classList.contains('hidden')) return refreshAccountCards();
-  if (!current || overviewPending?.account === current || snapshot.paused || snapshot.loginBlocked || disconnected.has(current) || document.hidden) return;
+  if (!current || overviewPending?.account === current || !snapshot.connected || snapshot.paused || snapshot.loginBlocked || disconnected.has(current) || document.hidden) return;
   if ($('tab-overview').classList.contains('hidden')) return;
   const account = current;
   const statusRevision = accountStatusRevision;
   const request = { account };
   overviewPending = request;
-  if (!snapshot.connected) setBusy('连接中…');
   try {
-    const data = await call('/api/overview');
+    const data = await call('/api/overview?online=1');
     if (overviewPending !== request || account !== current || snapshot.paused || disconnected.has(account)) return;
     if (statusRevision === accountStatusRevision) setAccountStatus(account, data.status);
     else data.status = snapshot;
+    if (data.offline) return;
     stateActions.setGameData(account, 'overview', data);
     renderAccountSelect();
     if(!$('tab-overview').classList.contains('hidden'))maybeRefreshWorldMap();
@@ -2437,7 +2437,7 @@ $('farm-page-refresh').onclick = () => refreshManualWorld(true);
 let displayedWorldProductionRevision = null, nextWorldRefresh = 0;
 const recentWorldUpdates = new Map();
 function refreshChangedManualWorld() {
-  if (document.hidden || $('modal').open || worldRead || !current || snapshot.paused || disconnected.has(current)
+  if (document.hidden || $('modal').open || worldRead || !current || !snapshot.connected || snapshot.paused || disconnected.has(current)
     || $('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')
       && $('tab-resource').classList.contains('hidden') && $('tab-farm').classList.contains('hidden')
     || Date.now() < nextWorldRefresh) return;
@@ -2471,7 +2471,7 @@ function refreshManualWorld(force = false) {
     return;
   }
   const account = current;
-  const available = account && !snapshot.paused && !disconnected.has(account);
+  const available = account && snapshot.connected && !snapshot.paused && !disconnected.has(account);
   if (displayedWorldAccount !== account || !available) {
     $('inventory-status').textContent = available ? '正在读取库存' : !account ? '请先选择账号'
       : snapshot.paused ? '账号已暂停' : '账号已断开连接';
@@ -3447,9 +3447,8 @@ async function boot() {
     : savedView?.tab === 'login-settings' ? 'account'
     : savedView?.tab === 'resources' && savedResource === 'activities' ? 'activities' : savedView?.tab;
   try {
-    // 恢复账号页时先显示保存的角色资料，由该页按连接状态决定是否读取资源。
-    await loadAccounts(true, initialTab !== 'account'
-      && !(initialTab === 'resources' && ['shops', 'homeland', 'season-preview', 'chat', 'heroes'].includes(savedResource)));
+    // 等目标页面生效后，由对应页面读取当前角色的资料。
+    await loadAccounts(true, false);
   } catch (error) {
     reportError(error);
     return;
