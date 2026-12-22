@@ -9,6 +9,7 @@ const rows=(c,n)=>c?.tables?.[n]?.data??[];
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const now=c=>Math.floor((Date.now()+(c.serverClockOffsetMs||0))/1000);
 const day=t=>Math.floor((t+28800)/86400);
+const previousSweepDay=(record, today)=>record.details?.kind==='pirateSweep'&&valid(record.details.day)&&record.details.day<today;
 const active=new WeakSet(),rejections=new WeakMap();
 const sweepStatePushes = new Set(['SCPirateUpdate', 'SCRemovePirates', 'SCPirateCampaignBegin', 'SCPirateCampaignEnd',
  'SCPirateKillRecordUpdate', 'SCPirateSweepTimes', 'SCSeasonTeamProgress', 'SCSeasonPlayerProgress']);
@@ -66,6 +67,7 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  const [all,record,card]=await Promise.all([
   client.request('AllPirateRequest',{},'AllPirateResponse'),client.request('PirateKillRecordRequest',{},'PirateKillRecordResponse'),client.request('MonthCardRequest',{},'MonthCardResponse'),
  ]);
+ if(day(now(client))!==state.day||exactAutomationId(player.worldId)!==world)return {...state,reason:'日期或区服已变化，等待重新核对扫荡次数'};
  if(!Array.isArray(all.pirates)||!valid(all.sweepTimes)||!Array.isArray(record.records)||!Array.isArray(card.cardItem))return {...state,reason:'海盗列表、每日次数、首杀记录或月卡状态未同步'};
  let limit=base;const add=effects=>{for(const [key,value]of effects??[])if(key==='野怪扫荡次数'){if(!valid(value))throw Error('海盗扫荡权益次数无效');limit+=value;}};
  add(vip.effects);
@@ -107,7 +109,7 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
   }
   state.allocations.push(row);
  }
- if(records.some(([,r])=>!r.confirmed&&!(r.details?.day===state.day&&state.used>r.details.used)))return {...state,pending:true,reason:'前次扫荡次数尚未确认，未重复提交'};
+ if(records.some(([,r])=>!r.confirmed&&!previousSweepDay(r,state.day)&&!(r.details?.day===state.day&&state.used>r.details.used)))return {...state,pending:true,reason:'前次扫荡次数尚未确认，未重复提交'};
  if(!state.left)return {...state,reason:'今日免费扫荡次数已用完（'+state.used+'/'+limit+'）'};
  const fixed=state.allocations.filter(row=>row.times>row.used);
  const reserved=fixed.reduce((sum,row)=>sum+row.times-row.used,0);
@@ -155,7 +157,13 @@ export async function runPirateSweeps(client,config,player,{getSettings,ledger,e
   for(let attempts=0;attempts<100&&enabled();attempts++){
    const settings=getSettings(),state=await readPirateSweeps(client,config,player,settings,ledger);
    const prefix='pirate-sweep:'+state.world+':';
-   for(const [key,r]of Object.entries(ledger.keyRecords()))if(key.startsWith(prefix)&&!r.confirmed&&r.details?.day===state.day&&valid(state.used)&&state.used>r.details.used)ledger.resolveKey(key,true);
+   if(valid(state.used)&&day(now(client))===state.day&&exactAutomationId(player.worldId)===state.world){
+    for(const [key,record] of Object.entries(ledger.keyRecords())){
+     if(!key.startsWith(prefix)||record.confirmed||record.expired)continue;
+     if(previousSweepDay(record,state.day))ledger.retireUnknownKey(key,record);
+     else if(record.details?.day===state.day&&state.used>record.details.used)ledger.resolveKey(key,true);
+    }
+   }
    if(state.reason){
     emit({skipped:true,...(state.pending?{status:'pending'}:{}),reason:state.reason});
     if(!state.pending&&(state.left===0||state.quotaComplete)&&settings===getSettings()&&state.day===day(now(client)))scheduler?.defer('pirate',scheduler.nextDay());

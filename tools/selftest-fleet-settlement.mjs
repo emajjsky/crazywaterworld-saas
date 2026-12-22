@@ -160,7 +160,7 @@ await test('关闭任务或跨重启也核对旧占用，核对只读、不派�
   assert.equal(f.client.writes.length, 0);
   assert.equal(l.confirmedCounters().radarPetrol, 500);
 });
-await test('旧情报派遣未获确认，等待十五分钟后按新回包释放归队舰队，保留汽油和防重键', async () => {
+await test('旧情报派遣未获确认，等待十五分钟后释放已归队的城战委任舰队，保留汽油和防重键', async () => {
   const id = '2远征船', uid = '9007199254740995', key = 'radar-send:' + world + ':' + uid;
   const event = { uid, eventId: 20001, state: 1, createTime: 1, gridIdx: 0, citySpy: { cityId: 100 } };
   for (const events of [[event], []]) {
@@ -169,7 +169,7 @@ await test('旧情报派遣未获确认，等待十五分钟后按新回包释�
     add(old, key, { kind: 'radarSend', buildingId: id, eventKey: uid, active: true }, false, { radarPetrol: 500 });
     const ledger = createUsageLedger('sample', { file });
     const client = { request: async name => {
-      if (name === 'MyFleetsRequest') return { fleets: [home(id)] };
+      if (name === 'MyFleetsRequest') return { fleets: [{ ...home(id), autoFight: { isOn: true } }] };
       if (name === 'RadarInfoRequest') return { radarInfo: { events } };
       assert.fail('不应补发操作 ' + name);
     } };
@@ -190,13 +190,12 @@ await test('过期的未知情报仍须完整事件和同队空闲证据；迟�
     file: path.join(dir, ++seq + '.json'), now: () => Date.now() - 16 * 60_000
   });
   add(l, key, { kind: 'radarSend', buildingId: id, eventKey: fk, active: true }, false);
-  const fleet = home(id);
+  const fleet = { ...home(id), autoFight: { isOn: true } };
   const reservedAt = l.reservationTime(key);
   assert.deepEqual(settle(l, [fleet], { events: [], readStartedAt: reservedAt + 15 * 60_000 - 1 }), []);
   for (const fleets of [[], [home('1远征船')], [fleet, fleet], [{ ...fleet, state: 2 }],
     [{ ...fleet, curGridIdx: undefined }], [{ ...fleet, targetGridIdx: 999 }],
-    [{ ...fleet, targetCityId: 5 }], [{ ...fleet, repairing: { endTs: now + 1 } }],
-    [{ ...fleet, autoFight: { isOn: true } }]]) {
+    [{ ...fleet, targetCityId: 5 }], [{ ...fleet, repairing: { endTs: now + 1 } }]]) {
     assert.deepEqual(settle(l, fleets, { events: [] }), []);
   }
   for (const events of [null, radarEvents({ events: [], fixedEvent: { ...radar, state: 2 } }),
@@ -220,7 +219,7 @@ await test('联盟情报自动处理可用已解锁舰队处理新目标，原�
     false, { radarPetrol: 500 });
   const ledger = createUsageLedger('sample', { file });
   f.player.guildId = '1001007';
-  f.fleet.autoFight.isOn = false;
+  f.fleet.autoFight.isOn = true;
   Object.assign(f.settings.radar, { runEnabled: true, enabled: true, fleetIds: [id], types: ['refugee', 'pirate'], allowMaterials: true });
   f.config.tables.ModuleOpenCfg.data.push({ moduleId: '联盟情报', playerLevel: 16 });
   f.config.tables.WorldParamCfg.data.push({ paramName: '情报事件消耗汽油', paramValue: 500 });

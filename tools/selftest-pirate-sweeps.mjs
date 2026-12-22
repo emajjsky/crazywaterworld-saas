@@ -134,6 +134,27 @@ await test('未知回执重启后仍占本类次数，预览与执行选择相�
  f.options.ledger=createUsageLedger('isolated',{file,now:()=>Date.now()+86400000});
  await sweep(f);assert.deepEqual(targets(f),[105,205,105,205]);
 });
+await test('上一日未确认的扫荡保留历史记录，次日按服务器次数继续',async()=>{
+ const f=setup(),file=path.join(root,'unconfirmed-before-reset.json');
+ f.options.ledger=createUsageLedger('isolated',{file});
+ f.state.fail='unknown';
+ await sweep(f);
+ const [oldKey]=Object.keys(f.options.ledger.keyRecords());
+ assert.equal(f.options.ledger.pendingCounters().pirateSweeps,1);
+ f.state.fail=null;
+ f.client.serverClockOffsetMs=86400000;
+ const ledger=createUsageLedger('isolated',{file,now:()=>Date.now()+86400000});
+ f.options.ledger=ledger;
+ const preview=await readPirateSweeps(f.client,f.config,f.player,f.settings,ledger);
+ assert.equal(preview.target.uid,105);
+ assert.equal(ledger.keyRecords()[oldKey].expired,undefined);
+ await sweep(f);
+ assert.deepEqual(targets(f),[105,105,105,105]);
+ assert.equal(ledger.keyRecords()[oldKey].expired,true);
+ assert.equal(ledger.keyRecords()[oldKey].confirmed,false);
+ assert.equal(ledger.confirmedCounters().pirateSweeps,3);
+ assert.equal(ledger.pendingCounters().pirateSweeps??0,0);
+});
 await test('监测全部类型，即使首杀未开启、另一类有新目标也不消耗次数',async()=>{
  const f=setup();f.settings.pirate.monitorBeforeSweep=true;
  f.state.pirates=f.state.pirates.filter(p=>p.level<=5||p.type===3);
