@@ -64,6 +64,25 @@ const output = path.resolve('output/account-controls');
 fs.mkdirSync(output, { recursive: true });
 let browser;
 const errors = [];
+
+async function checkCardActions(card, width, expectedCount) {
+  const layout = await card.locator('.account-card-actions').evaluate(actions => {
+    const box = actions.getBoundingClientRect();
+    return [...actions.children].filter(button => !button.hidden).map(button => {
+      const rect = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const text = range.getBoundingClientRect();
+      return { top: rect.top, fits: rect.left >= box.left - 1 && rect.right <= box.right + 1,
+        textFits: text.left >= rect.left && text.right <= rect.right && text.top >= rect.top && text.bottom <= rect.bottom };
+    });
+  });
+  assert.equal(layout.length, expectedCount, width + 'px卡片显示全部应有的操作');
+  assert.ok(layout.every(button => button.fits && button.textFits), width + 'px按钮及文字完整可见');
+  assert.ok(layout.every(button => Math.abs(button.top - layout[0].top) < 1), width + 'px卡片按钮保持单行');
+  return layout[0].top;
+}
+
 try {
   const root = await app.listen();
   assert.deepEqual(logins, [], '新账号启动控制台不连接挂机');
@@ -77,6 +96,16 @@ try {
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.setDefaultTimeout(10000);
+    await page.route(url => url.pathname === '/api/accounts', async route => {
+      const response = await route.fetch();
+      const document = await response.json();
+      for (const account of document.accounts) {
+        account.platformQuota = account.id === 'first'
+          ? { assigned: true, valid: true, availableDays: 100, remainingDays: 17, expiresOn: '2027-01-07' }
+          : { assigned: false, valid: false, availableDays: 100 };
+      }
+      await route.fulfill({ response, json: document });
+    });
     if (width === 1280) {
       await page.addInitScript(() => history.replaceState({consoleView:{tab:'account'}}, ''));
     }
@@ -247,21 +276,11 @@ try {
     await cards.nth(0).scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(output, 'accounts-' + width + '.png'), fullPage: true, animations: 'disabled' });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, '页面无横向溢出');
-    for (const card of await cards.all()) {
-      const layout = await card.locator('.account-card-actions').evaluate(actions => {
-        const box = actions.getBoundingClientRect();
-        return [...actions.children].filter(button => !button.hidden).map(button => {
-          const rect = button.getBoundingClientRect();
-          const range = document.createRange();
-          range.selectNodeContents(button);
-          const text = range.getBoundingClientRect();
-          return { top: rect.top, fits: rect.left >= box.left - 1 && rect.right <= box.right + 1,
-            textFits: text.left >= rect.left && text.right <= rect.right && text.top >= rect.top && text.bottom <= rect.bottom };
-        });
-      });
-      assert.ok(layout.every(button => button.fits && button.textFits), width + 'px按钮及文字完整可见');
-      assert.ok(layout.every(button => Math.abs(button.top - layout[0].top) < 1), width + 'px卡片按钮保持单行');
-    }
+    await cards.nth(0).getByRole('button', { name: '续期' }).waitFor();
+    await cards.nth(1).getByRole('button', { name: '分配额度' }).waitFor();
+    const currentActionsTop = await checkCardActions(cards.nth(0), width, 4);
+    const otherActionsTop = await checkCardActions(cards.nth(1), width, 5);
+    if (width === 1280) assert.ok(Math.abs(currentActionsTop - otherActionsTop) < 1, '并排卡片的按钮行对齐');
 
     await second.click();
     await second.filter({ hasText: '开始挂机' }).waitFor();
@@ -323,6 +342,10 @@ try {
       await firstGold.waitFor();
       await secondGold.waitFor();
       assert.equal(app.sessions.get('first').paused, true, '重开账号页可查看已暂停角色的上次余额');
+      await nextRole.getByRole('button', { name: '切换账号' }).click();
+      await cards.nth(0).getByRole('button', { name: '切换账号' }).waitFor();
+      await first.filter({ hasText: '同时托管此角色' }).waitFor();
+      await checkCardActions(cards.nth(0), width, 5);
       console.log('通过：从当前账号卡片添加二区，保留原区并切换托管');
     }
     console.log('通过：' + width + 'px账号启停、单行按钮、请求锁及当前账号隔离');

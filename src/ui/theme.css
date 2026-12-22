@@ -538,6 +538,17 @@ html[data-theme="dark"] {
 }
 
 /* 只放必须盖过工具类的规则。 */
+.account-card-actions > button { padding-inline:4px; font-size:13px; }
+.account-card-action-short { display:none; }
+@container account-card (width < 400px) {
+  .account-card-actions > button { padding-inline:3px; font-size:12px; }
+}
+@container account-card (width < 364px) {
+  .account-card-footer { padding-inline:10px; }
+  .account-card-actions > button { padding-inline:2px; }
+  .account-card-action-full { display:none; }
+  .account-card-action-short { display:inline; }
+}
 :is(.hosting-controls, #config-root) :is([data-slot=button][data-size=sm], .config-small-button:not(.config-dispatch-handle), .history-action) {
   position:relative; height:var(--compact-control-height); min-height:var(--compact-control-height);
   padding:0 var(--compact-control-padding); gap:var(--compact-control-gap); border-radius:var(--radius-md);

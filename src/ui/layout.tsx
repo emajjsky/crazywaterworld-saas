@@ -287,11 +287,17 @@ export function templates() {
         <CardFooter className="account-card-footer items-stretch px-4">
           <p className="dim" data-account-field="seen" />
           <div className="account-card-actions">
-            <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="worlds" aria-haspopup="dialog" aria-controls="account-worlds-dialog">区服管理</Button>
-            <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="login-settings" aria-haspopup="dialog" aria-controls="account-login-dialog">登录设置</Button>
-            <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="quota" hidden>分配额度</Button>
-            <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="select">切换账号</Button>
-            <Button type="button" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="loop">开始挂机</Button>
+            <Button type="button" variant="outline" size="sm" data-account-action="worlds" aria-label="区服管理" aria-haspopup="dialog" aria-controls="account-worlds-dialog">
+              <span className="account-card-action-full">区服管理</span>
+              <span className="account-card-action-short">区服</span>
+            </Button>
+            <Button type="button" variant="outline" size="sm" data-account-action="login-settings" aria-haspopup="dialog" aria-controls="account-login-dialog">登录设置</Button>
+            <Button type="button" variant="outline" size="sm" data-account-action="quota" hidden>分配额度</Button>
+            <Button type="button" variant="outline" size="sm" data-account-action="select" aria-label="切换账号">
+              <span className="account-card-action-full">切换账号</span>
+              <span className="account-card-action-short">切换</span>
+            </Button>
+            <Button type="button" size="sm" data-account-action="loop">开始挂机</Button>
           </div>
         </CardFooter>
       </Card>

@@ -572,7 +572,7 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .account-page-title h2 { margin:0 }
 .account-page-actions { margin-inline-start:auto; flex-wrap:wrap; justify-content:flex-end }
 .account-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr)); gap:16px }
-.account-card { min-width:0 }
+.account-card { min-width:0; container:account-card / inline-size }
 .account-card-heading { display:flex; align-items:center; flex-wrap:wrap; gap:2px 6px }
 .account-card-heading [data-account-field=quota][data-state=active] { color:var(--color-green-700,#15803d); border-color:var(--color-green-200,#bbf7d0) }
 .account-card-heading [data-account-field=quota][data-state=expired] { color:var(--color-red-700,#b91c1c); border-color:var(--color-red-200,#fecaca) }
@@ -584,7 +584,7 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .account-card-data dd { min-width:0; margin:0; overflow-wrap:anywhere; font-size:14px; font-weight:500 }
 .account-card-footer { flex-direction:column; align-items:stretch; gap:8px; margin-top:auto }
 .account-card-footer [data-account-field=seen] { font-size:12px; overflow-wrap:anywhere }
-.account-card-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:4px }
+.account-card-actions { display:flex; align-items:center; justify-content:flex-end; gap:4px }
 .account-card-menu { position:relative }
 .account-card-menu>summary { width:32px; height:32px; justify-content:center }
 .account-card-menu>summary::after { display:none }
