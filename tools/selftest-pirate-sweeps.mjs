@@ -155,6 +155,39 @@ await test('上一日未确认的扫荡保留历史记录，次日按服务器�
  assert.equal(ledger.confirmedCounters().pirateSweeps,3);
  assert.equal(ledger.pendingCounters().pirateSweeps??0,0);
 });
+await test('当天旧扫荡超时后连续两次计数未变才自动重试，补回计数时无需重试原次数',async()=>{
+ for(const lateConfirmation of [false,true]){
+  const f=setup(),time=Date.UTC(2026,0,1,4);
+  const ledger=createUsageLedger('isolated',{file:path.join(root,'sweep-retry-'+lateConfirmation+'.json'),now:()=>time});
+  f.options.ledger=ledger;
+  f.client.serverClockOffsetMs=time-Date.now();
+  f.state.fail='unknown';
+  await sweep(f);
+  const [key]=Object.keys(ledger.keyRecords());
+  const original=ledger.keyRecords()[key];
+  const request=f.client.request;
+  let reads=0;
+  f.client.request=(name,...args)=>{
+   if(name==='AllPirateRequest'&&++reads===2&&lateConfirmation)f.state.used=1;
+   if(name==='PirateSweepRequest')assert(reads>=4);
+   return request(name,...args);
+  };
+  f.state.fail=null;
+  await sweep(f);
+  if(lateConfirmation){
+   assert.deepEqual(targets(f),[105]);
+   assert.equal(ledger.keyRecords()[key].id,original.id);
+   await sweep(f);
+   assert.deepEqual(targets(f),[105,105,105]);
+  }else{
+   assert.deepEqual(targets(f),[105,105,105,105]);
+   assert.notEqual(ledger.keyRecords()[key].id,original.id);
+  }
+  assert.equal(ledger.confirmedCounters().pirateSweeps,3);
+  assert.equal(ledger.snapshot().counters.pirateSweeps,3);
+  assert.equal(ledger.pendingCounters().pirateSweeps??0,0);
+ }
+});
 await test('监测全部类型，即使首杀未开启、另一类有新目标也不消耗次数',async()=>{
  const f=setup();f.settings.pirate.monitorBeforeSweep=true;
  f.state.pirates=f.state.pirates.filter(p=>p.level<=5||p.type===3);

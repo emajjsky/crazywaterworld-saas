@@ -155,13 +155,26 @@ export async function runPirateSweeps(client,config,player,{getSettings,ledger,e
  const onPirateUpdate=({name}={})=>{if(sweepStatePushes.has(name))pirateRevision++;};
  try{
   for(let attempts=0;attempts<100&&enabled();attempts++){
+   const readStartedAt=Date.now();
    const settings=getSettings(),state=await readPirateSweeps(client,config,player,settings,ledger);
    const prefix='pirate-sweep:'+state.world+':';
+   let retry;
    if(valid(state.used)&&day(now(client))===state.day&&exactAutomationId(player.worldId)===state.world){
     for(const [key,record] of Object.entries(ledger.keyRecords())){
      if(!key.startsWith(prefix)||record.confirmed||record.expired)continue;
      if(previousSweepDay(record,state.day))ledger.retireUnknownKey(key,record);
      else if(record.details?.day===state.day&&state.used>record.details.used)ledger.resolveKey(key,true);
+     else if(record.details?.kind==='pirateSweep'&&record.details.day===state.day&&record.details.used===state.used&&
+      key===prefix+state.day+':'+state.used&&pirateConfirmationTimedOut(ledger.reservationTime(key),readStartedAt))retry=record;
+    }
+   }
+   if(retry&&enabled()&&client.connected!==false){
+    // 超时回执需要两次当天的服务器计数复核。计数有变化时，按新的次数结算。
+    const recheck=await readPirateSweeps(client,config,player,settings,ledger);
+    if(enabled()&&client.connected!==false&&getSettings()===settings&&recheck.world===state.world&&recheck.day===state.day&&
+     day(now(client))===state.day&&exactAutomationId(player.worldId)===state.world&&recheck.used===state.used){
+     ledger.cancel({id:retry.id,day:ledger.snapshot().day});
+     continue;
     }
    }
    if(state.reason){
