@@ -109,7 +109,7 @@ export function createUserApi({ store, manager, uiDir }) {
       const user = authenticate(store, req, 'user')?.user;
       if (!user) return sendJson(res, 401, { error: 'unauthorized' });
       try {
-        manager.assignQuota(user, body.accountId, body.days, user.username);
+        manager.assignQuota(user, body.accountId, body.days, user.username, body.expectedExpiresOn ?? null);
       } catch (error) {
         if (!error.status) throw error;
         return sendJson(res, error.status, { error: error.code, message: error.message });

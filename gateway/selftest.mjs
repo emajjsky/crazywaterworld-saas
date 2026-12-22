@@ -62,7 +62,7 @@ await test('配额：分配当天起算 N 个自然日，顺延与到期重算',
   assert.ok(!isQuotaValid({ enabled: true, expiresOn: '2026-11-21' }, endOfDay + 1000));
 });
 
-await test('角色额度：余额分配、一次锁定、旧用户额度迁移', () => {
+await test('角色额度：从余额分配、有效期顺延、到期后续期与旧额度迁移', () => {
   const now = Date.parse('2026-11-19T02:00:00Z');
   const user = { id: 'quota-user', enabled: true, availableDays: 12, accountQuotas: {} };
   Object.assign(user, assignAccountDays(user, 'role-a', 7, 'root', now));
@@ -70,10 +70,18 @@ await test('角色额度：余额分配、一次锁定、旧用户额度迁移',
   assert.deepEqual(quotaForAccount(user.accountQuotas, 'role-a', now), {
     assigned: true, days: 7, expiresOn: addDays(beijingDay(now), 6), remainingDays: 7, valid: true,
   });
-  assert.throws(() => assignAccountDays(user, 'role-a', 1, 'root', now), /已经分配/);
   assert.throws(() => assignAccountDays(user, 'role-b', 6, 'root', now), /不足/);
   assert.deepEqual(accountQuotaSummary(user, [{ id: 'role-a' }, { id: 'role-b' }], now), {
     availableDays: 5, assignedAccounts: 1, activeAccounts: 1, totalAccounts: 2,
+  });
+  Object.assign(user, assignAccountDays(user, 'role-a', 2, 'root', now));
+  assert.equal(user.availableDays, 3);
+  assert.equal(quotaForAccount(user.accountQuotas, 'role-a', now).expiresOn, '2026-11-27');
+  const afterExpiry = Date.parse('2026-11-30T16:30:00Z');
+  Object.assign(user, assignAccountDays(user, 'role-a', 1, 'root', afterExpiry));
+  assert.equal(user.availableDays, 2);
+  assert.deepEqual(quotaForAccount(user.accountQuotas, 'role-a', afterExpiry), {
+    assigned: true, days: 10, expiresOn: '2026-12-01', remainingDays: 1, valid: true,
   });
 
   const dir = path.join(temporary, 'legacy-account-quota');
@@ -383,28 +391,23 @@ try {
     assert.equal((await res.json()).error, 'account_required');
   });
 
-  await test('HTTP：管理员增加余额，用户给角色一次性分配额度', async () => {
+await test('HTTP：用户从余额分配和续期，重复确认只扣一次余额', async () => {
     const userDir = path.join(dataDir, 'users', uid);
     fs.mkdirSync(userDir, { recursive: true });
     fs.writeFileSync(path.join(userDir, 'accounts.json'), JSON.stringify({ version: 1, activeId: 'acc1',
       accounts: [{ id: 'acc1', label: '测试角色', url: 'ws://fixture.invalid', source: 'phone',
         login: { worldId: 1001001, eworldParams: { openId: 'fixture' } } }] }));
-    const credited = await fetch(`${adminBase}/api/admin/users/${uid}/quota`, { method: 'POST', headers: { 'content-type': 'application/json', ...adminJar.header() }, body: JSON.stringify({ days: 3 }) });
+    const credited = await fetch(`${adminBase}/api/admin/users/${uid}/quota`, { method: 'POST', headers: { 'content-type': 'application/json', ...adminJar.header() }, body: JSON.stringify({ days: 7 }) });
     assert.equal(credited.status, 200);
     const me = await (await fetch(`${userBase}/platform/api/me`, { headers: userJar.header() })).json();
-    assert.equal(me.quotaSummary.availableDays, 3);
+    assert.equal(me.quotaSummary.availableDays, 7);
     const allocation = await fetch(`${userBase}/platform/api/account-quota`, { method: 'POST',
       headers: { 'content-type': 'application/json', ...userJar.header() },
       body: JSON.stringify({ accountId: 'acc1', days: 3, confirm: true }) });
     assert.equal(allocation.status, 200);
     const allocated = await allocation.json();
-    assert.equal(allocated.user.quotaSummary.availableDays, 0);
+    assert.equal(allocated.user.quotaSummary.availableDays, 4);
     assert.equal(allocated.user.quotaSummary.activeAccounts, 1);
-    const repeated = await fetch(`${userBase}/platform/api/account-quota`, { method: 'POST',
-      headers: { 'content-type': 'application/json', ...userJar.header() },
-      body: JSON.stringify({ accountId: 'acc1', days: 1, confirm: true }) });
-    assert.equal(repeated.status, 409);
-    assert.equal((await repeated.json()).error, 'quota_locked');
     const initialFrame = await fetch(`${userBase}/`, {
       headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() },
       redirect: 'manual',
@@ -421,6 +424,23 @@ try {
     assert.equal(proxied.accounts.length, 1);
     assert.equal(proxied.accounts[0].platformQuota.days, 3);
     assert.equal(proxied.accounts[0].platformQuota.valid, true);
+    const currentExpiry = proxied.accounts[0].platformQuota.expiresOn;
+    const renew = (days, expectedExpiresOn) => jsonRequest(userBase, '/platform/api/account-quota', 'POST', {
+      accountId: 'acc1', days, expectedExpiresOn, confirm: true,
+    }, userJar);
+    const responses = await Promise.all([renew(2, currentExpiry), renew(2, currentExpiry)]);
+    const renewed = responses.find(res => res.status === 200);
+    const duplicate = responses.find(res => res.status === 409);
+    assert.ok(renewed && duplicate, '两次基于同一到期日的确认应只有一次成功');
+    assert.equal((await renewed.json()).user.quotaSummary.availableDays, 2);
+    assert.equal((await duplicate.json()).error, 'quota_changed');
+    const updated = (await waitWorker(userJar)).accounts[0].platformQuota;
+    assert.equal(updated.days, 5);
+    assert.equal(updated.expiresOn, addDays(currentExpiry, 2));
+    assert.equal(updated.availableDays, 2);
+    const insufficient = await renew(3, updated.expiresOn);
+    assert.equal(insufficient.status, 409);
+    assert.equal((await insufficient.json()).error, 'insufficient_days');
   });
 
   await test('HTTP：云端保留微信扫码与 APP 登录，停用其他扫码和本机采集', async () => {

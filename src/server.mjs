@@ -239,8 +239,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const quota = accountQuotaAccess(accountId);
     if (quota.valid) return quota;
     const message = quota.assigned
-      ? `这个游戏角色的额度已于 ${quota.expiresOn} 到期，当前操作已停止。`
-      : '这个游戏角色尚未分配额度，请联系管理员分配后再使用。';
+      ? `这个游戏角色的额度已于 ${quota.expiresOn} 到期，请在账号卡片上续期。`
+      : '这个游戏角色尚未分配额度，请先在账号卡片上分配额度。';
     throw Object.assign(new Error(message), { status: 403, code: 'account_quota_unavailable' });
   }
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { addDays, beijingDay, remainingDays } from './quota.mjs';
+import { beijingDay, grantDays, remainingDays } from './quota.mjs';
 
 export function quotaForAccount(accountQuotas, accountId, now = Date.now()) {
   const quota = Object.hasOwn(accountQuotas ?? {}, accountId) ? accountQuotas[accountId] : null;
@@ -68,17 +68,15 @@ export function validQuotaDays(days) {
 }
 
 export function assignAccountDays(user, accountId, days, by, now = Date.now()) {
-  const key = accountId;
   const accountQuotas = user.accountQuotas ?? {};
-  if (Object.hasOwn(accountQuotas, key)) {
-    throw Object.assign(new Error('该游戏角色的额度已经分配，不能修改或再次分配'), { status: 409, code: 'quota_locked' });
-  }
   if (!validQuotaDays(days)) {
     throw Object.assign(new Error('天数需为 1–3650 的整数'), { status: 400, code: 'bad_days' });
   }
   if (days > user.availableDays) {
     throw Object.assign(new Error('可分配天数不足'), { status: 409, code: 'insufficient_days' });
   }
-  const quota = { days, expiresOn: addDays(beijingDay(now), days - 1), allocatedAt: now, by };
-  return { accountQuotas: { ...accountQuotas, [key]: quota }, availableDays: user.availableDays - days };
+  const previous = quotaForAccount(accountQuotas, accountId, now);
+  const quota = { days: (previous.days ?? 0) + days, expiresOn: previous.expiresOn, allocatedAt: now, by };
+  grantDays(quota, days, now);
+  return { accountQuotas: { ...accountQuotas, [accountId]: quota }, availableDays: user.availableDays - days };
 }

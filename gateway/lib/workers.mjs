@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { accountQuotaSummary, assignAccountDays, syncAccountQuotas } from './account-quota.mjs';
+import { accountQuotaSummary, assignAccountDays, quotaForAccount, syncAccountQuotas } from './account-quota.mjs';
 
 const READY_TIMEOUT_MS = 30000;
 const READY_POLL_MS = 500;
@@ -32,10 +32,13 @@ export function createWorkerManager({ root, dataDir, store, portBase, logSinkUrl
     });
   }
 
-  function assignQuota(user, accountId, days, by) {
+  function assignQuota(user, accountId, days, by, expectedExpiresOn) {
     const account = syncQuotas(user).find(row => row.id === accountId);
     if (!account) {
       throw Object.assign(new Error('这个用户没有该游戏角色'), { status: 404, code: 'account_not_found' });
+    }
+    if (quotaForAccount(user.accountQuotas, account.id).expiresOn !== expectedExpiresOn) {
+      throw Object.assign(new Error('该角色的到期日与确认时不一致，请查看最新额度后再试。'), { status: 409, code: 'quota_changed' });
     }
     store.updateUser(user.id, assignAccountDays(user, account.id, days, by));
     return syncQuotas(user);

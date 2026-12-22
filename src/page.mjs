@@ -2829,13 +2829,14 @@ function renderAccountCard(card, account) {
     ? '未分配额度 · 可用余额 ' + (quota?.availableDays ?? 0) + ' 天'
     : quota.valid ? '剩余 ' + quota.remainingDays + ' 天 · 到期 ' + quota.expiresOn : '额度已到期 · ' + quota.expiresOn;
   quotaBadge.dataset.state = !quota?.assigned ? 'unassigned' : quota.valid ? 'active' : 'expired';
-  quotaBadge.title = '每个游戏角色独立计时，额度分配后不可调整';
+  quotaBadge.title = '每个游戏角色按北京时间独立计时';
   const quotaAction = card.querySelector('[data-account-action="quota"]');
-  quotaAction.hidden = Boolean(quota?.assigned || quota?.unlimited);
-  quotaAction.disabled = !quota || quota.assigned || quota.unlimited || quota.availableDays < 1;
+  quotaAction.hidden = !quota || Boolean(quota.unlimited);
+  quotaAction.disabled = quotaAction.hidden || quota.availableDays < 1;
+  quotaAction.textContent = quota?.assigned ? '续期' : '分配额度';
   quotaAction.title = quota?.availableDays > 0 ? '还有 ' + quota.availableDays + ' 天可分配' : '可分配余额不足，请联系管理员增加额度';
   quotaAction.onclick = async () => {
-    const daysText = prompt('请输入要分配给此游戏角色的天数，分配后无法调整。', '30');
+    const daysText = prompt('请输入要给「' + fields.title + '」增加的天数。当前可分配余额为 ' + quota.availableDays + ' 天。', String(Math.min(30, quota.availableDays)));
     if (daysText === null || !daysText.trim()) return;
     const days = Number(daysText);
     if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -2846,22 +2847,26 @@ function renderAccountCard(card, account) {
       alert('当前余额只有 ' + quota.availableDays + ' 天，请联系管理员增加可分配额度。');
       return;
     }
-    if (!confirm('确认给「' + fields.title + '」分配 ' + days + ' 天吗？额度分配后不能修改。')) return;
+    const timing = quota.valid ? '新天数将接在当前到期日之后。' : '新天数将从北京时间当天起算。';
+    if (!confirm('确认从余额扣除 ' + days + ' 天，分给「' + fields.title + '」吗？' + timing)) return;
     quotaAction.disabled = true;
     try {
       const response = await fetch('/platform/api/account-quota', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ accountId: account.id, days, confirm: true }),
+        body: JSON.stringify({ accountId: account.id, days, confirm: true, expectedExpiresOn: quota.expiresOn }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || '额度分配失败');
-      await loadAccounts(false);
-      window.parent.postMessage('cw-account-quota-updated', location.origin);
     } catch (error) {
       alert(error.message);
     } finally {
-      quotaAction.disabled = false;
+      window.parent.postMessage('cw-account-quota-updated', location.origin);
+      try {
+        await loadAccounts(false);
+      } catch {
+        alert('角色额度刷新失败，请刷新页面后查看最新结果。');
+      }
     }
   };
   card.querySelector('[data-account-field="role"]').parentNode.hidden = fields.title === fields.role;

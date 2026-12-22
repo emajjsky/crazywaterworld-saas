@@ -57,8 +57,8 @@ function accountCell(user) {
     const quotaControl = !quota?.assigned
       ? '<span class="tag off">待用户分配额度</span>'
       : quota.valid
-        ? `<span class="tag ok">剩 ${quota.remainingDays} 天 · 到期 ${esc(quota.expiresOn)} · 已锁定</span>`
-        : `<span class="tag bad">已到期 ${esc(quota.expiresOn)} · 已锁定</span>`;
+        ? `<span class="tag ok">剩 ${quota.remainingDays} 天 · 到期 ${esc(quota.expiresOn)}</span>`
+        : `<span class="tag bad">已到期 ${esc(quota.expiresOn)}</span>`;
     return `<div class="game-account-row"><span>${esc(name)} <span class="muted">s${esc(acc.worldId ?? '?')}</span></span><div class="row-actions">${auto}${quotaControl}</div></div>`;
   }).join('')}</div>`;
 }
