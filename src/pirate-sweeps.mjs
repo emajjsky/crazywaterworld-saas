@@ -30,15 +30,15 @@ function pendingHuntLevels(keyRecords, world, serverNow, ledger) {
 // 三种海盗共用次数。检查整个地图，而不只是当前扫荡配额指向的种类。
 // 舰队忙碌、汽油不足、连败或未启用自动挑战都不代表地图上没有更高目标。
 function sweepBlocker(configs, cap, pirates, records, hunts) {
- if (!cap || !configs.length) return '扫荡监测：赛季阶段或海盗配置尚未确认';
+ if (!cap || !configs.length) return { reason: '扫荡监测：赛季阶段或海盗配置尚未确认' };
  const cleared = new Map();
  for (const { type, maxKilledLevel } of records) {
   if (![1,2,3].includes(type)) continue;
-  if (!valid(maxKilledLevel) || cleared.has(type)) return '扫荡监测：个人首杀记录异常';
+  if (!valid(maxKilledLevel) || cleared.has(type)) return { reason: '扫荡监测：个人首杀记录异常' };
   cleared.set(type, maxKilledLevel);
  }
  for (const [type, level] of hunts) {
-  if (level > (cleared.get(type) ?? 0)) return `扫荡监测：等待 ${level} 级海盗的首杀战果`;
+  if (level > (cleared.get(type) ?? 0)) return { reason: `扫荡监测：等待 ${level} 级海盗的首杀战果`, pending: true };
  }
  const uidCounts=new Map();
  for(const target of pirates)if(valid(target?.uid)&&target.uid>0)uidCounts.set(target.uid,(uidCounts.get(target.uid)??0)+1);
@@ -47,9 +47,9 @@ function sweepBlocker(configs, cap, pirates, records, hunts) {
   if(target.level>cap||target.level!==(cleared.get(target.type)??0)+1)continue;
   const cfg=configs.find(r=>r.type===target.type&&r.level===target.level);
   if(!cfg||!(valid(target.uid)&&target.uid>0&&uidCounts.get(target.uid)===1&&valid(target.cityId)&&target.cityId>0&&valid(target.gridIdx)))continue;
-  return `扫荡监测：地图仍有可首杀的 ${target.level} 级${cfg.showName||'海盗'}，保留免费次数`;
+  return { reason: `扫荡监测：地图仍有可首杀的 ${target.level} 级${cfg.showName||'海盗'}，保留免费次数` };
  }
- return '';
+ return null;
 }
 
 export async function readPirateSweeps(client,config,player,settings,usage={}){
@@ -117,8 +117,8 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  if(state.allocations.length&&!fixed.length&&!remaining.length)return {...state,quotaComplete:true,reason:'今日所选海盗的扫荡次数已完成'};
  // 暂缺地图目标时保留该类固定次数，只有超出预留的次数才能用于其余目标。
  if (monitor) {
-  const reason = sweepBlocker(configs, cap, all.pirates, record.records, huntLevels);
-  if (reason) return { ...state, pending: true, reason };
+  const pause = sweepBlocker(configs, cap, all.pirates, record.records, huntLevels);
+  if (pause) return { ...state, ...pause };
  }
  const eligible=state.left>reserved ? [...fixed,...remaining] : fixed;
  const next=eligible.find(row=>row.target);

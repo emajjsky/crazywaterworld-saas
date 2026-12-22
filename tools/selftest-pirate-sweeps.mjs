@@ -193,7 +193,7 @@ await test('监测全部类型，即使首杀未开启、另一类有新目标�
  f.state.pirates=f.state.pirates.filter(p=>p.level<=5||p.type===3);
  const preview=await readPirateSweeps(f.client,f.config,f.player,f.settings,f.ledger);
  assert.match(preview.reason,/6 级海盗头目/);assert(!preview.target);
- await sweep(f);assert.deepEqual(targets(f),[]);
+ await sweep(f);assert.deepEqual(targets(f),[]);assert.equal(f.events.at(-1).status,undefined);
  f.state.records.find(r=>r.type===3).maxKilledLevel=6;
  await sweep(f);assert.deepEqual(targets(f),[105,105,105]);
 });

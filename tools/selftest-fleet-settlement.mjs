@@ -184,6 +184,53 @@ await test('旧情报派遣未获确认，等待十五分钟后释放已归队�
     assert.deepEqual(await checkFleetSettlement(client, { worldId: world }, ledger), []);
   }
 });
+await test('只用最新库存解除本服和旧服已结束情报的预留，同时保留新任务和防重键', async () => {
+  const file = path.join(dir, ++seq + '.json');
+  const old = createUsageLedger('sample', { file, now: () => Date.now() - 16 * 60_000 });
+  const otherWorld = '2002001002';
+  const makeRadar = (ledger, worldId, uid, buildingId) => {
+    const key = `radar-send:${worldId}:${uid}`;
+    add(ledger, key, { kind: 'radarSend', eventKey: uid, buildingId, active: true, materialCeilings: { 木材: 40 } }, false, { radarPetrol: 500 });
+    return key;
+  };
+  const oldWorld = makeRadar(old, otherWorld, '9001', '1远征船');
+  const timedOut = makeRadar(old, world, '9002', '2远征船');
+  old.resolveKey(oldWorld, false, { ...old.keyRecords()[oldWorld].details, active: false });
+  const ledger = createUsageLedger('sample', { file });
+  const recent = makeRadar(ledger, world, '9003', '3远征船');
+  let items;
+  const client = { request: async (name) => {
+    if (name === 'MyFleetsRequest') return { fleets: ['1远征船', '2远征船', '3远征船'].map(home) };
+    if (name === 'RadarInfoRequest') return { radarInfo: { events: [] } };
+    if (name === 'AllItemRequest') return { items };
+    assert.fail('不应发送 ' + name);
+  } };
+  const player = { worldId: world, playerId: '123' };
+  await checkFleetSettlement(client, player, ledger);
+  assert.equal(ledger.pendingCounters().radarPetrol, 1500);
+  assert.equal(fleetRecordReason(ledger.keyRecords(), '2远征船', world), '');
+  items = [{ itemId: '汽油', num: 1000 }, { itemId: '木材', num: 80 }];
+  await checkFleetSettlement(client, player, ledger);
+  assert.equal(ledger.pendingCounters().radarPetrol, 500);
+  assert.equal(ledger.confirmedCounters().radarPetrol ?? 0, 0);
+  for (const key of [oldWorld, timedOut]) {
+    const record = ledger.keyRecords()[key];
+    assert.equal(record.confirmed, false);
+    assert.equal(record.expired, true);
+    assert.deepEqual(record.details.materialCeilings, {});
+    assert.equal(ledger.hasKey(key), true);
+  }
+  assert.equal(ledger.keyRecords()[recent].details.active, true);
+  assert.equal(fleetRecordReason(ledger.keyRecords(), '3远征船', world), '联盟情报派遣结果待确认');
+});
+await test('归队舰队的原情报可领奖时，同轮确认派遣并解除占用', () => {
+  const ledger = make(), id = '2远征船', key = `radar-send:${world}:9001`;
+  add(ledger, key, { kind: 'radarSend', eventKey: '9001', buildingId: id, active: true }, false, { radarPetrol: 500 });
+  settle(ledger, [home(id)], { events: [{ uid: '9001', state: 4 }] });
+  assert.equal(ledger.keyRecords()[key].confirmed, true);
+  assert.equal(fleetRecordReason(ledger.keyRecords(), id, world), '');
+  assert.equal(ledger.pendingCounters().radarPetrol ?? 0, 0);
+});
 await test('过期的未知情报仍须完整事件和同队空闲证据；迟到快照和进行中的事件不解锁', () => {
   const id = '2远征船', key = 'radar-send:' + world + ':' + fk;
   const l = createUsageLedger('sample', {

@@ -9,6 +9,7 @@ import { forgetReleasedResourceField } from './resource-field-history.mjs';
 const fleetKey = /^(?:fleet-speed|fleet-speed-wait|radar-send|world-boss|world-boss-lineup|pirate-lineup|pirate-first|cityWar|treasureRepair|treasureFollow|treasureSpeed|treasure|silicon|silicon-repair|silicon-retreat|silicon-speed|resource-field):(\d+):/;
 const repairKinds = new Set(['cityRepair', 'treasureRepair']);
 const fleetReadTimeoutMs = 8000;
+const radarConfirmationMs = 15 * 60_000;
 const integer = Number.isSafeInteger;
 const dayOf = (seconds) => Math.floor((seconds + 28800) / 86400);
 const zeroId = (value) =>
@@ -335,7 +336,8 @@ export function settleFleetSnapshot(
         continue;
       const event = events.find((e) => radarKey(e) === d.eventKey);
       if (!r.confirmed && radarDispatchConfirmed({ fleets }, event, d.buildingId)) {
-        ledger.resolveKey(key, true);
+        const returned = home && event.state === 4;
+        ledger.resolveKey(key, true, returned ? { ...d, active: false, releaseReason: '情报可领奖' } : undefined);
         changes.push({ key, reason: '确认情报派遣' });
       } else if (r.confirmed && home && (!event || event.state === 4 || event.state === 1)) {
         // 同一事件退回待处理、原舰队已经返航，也是这一次派遣的终态。
@@ -347,7 +349,7 @@ export function settleFleetSnapshot(
         // 原生城战委任开启时，舰队仍可在主城待命。
         // 旧账本也保存了本机预留时间。给迟到的派遣回报留出与首杀相同的等待窗口。
         const reservedAt = ledger.reservationTime?.(key);
-        if (!integer(readStartedAt) || !integer(reservedAt) || reservedAt <= 0 || readStartedAt - reservedAt < 15 * 60_000) continue;
+        if (!integer(readStartedAt) || !integer(reservedAt) || reservedAt <= 0 || readStartedAt - reservedAt < radarConfirmationMs) continue;
         const reason = '情报派遣已等待15分钟，舰队在主城，原情报未在执行，汽油仍待核对';
         ledger.resolveKey(key, false, { ...d, active: false, releaseReason: reason });
         changes.push({ key, reason });
@@ -576,7 +578,8 @@ export async function checkFleetSettlement(client, player, ledger, { afterPush =
   const baseline = ledger.keyRecords(),
     outstanding = outstandingFleets(baseline, worldId);
   reconcilePirateFlights(client, baseline, worldId);
-  if (!outstanding.length) return [];
+  const closedRadar = owner && ledger.hasClosedRadarReservations?.();
+  if (!outstanding.length && !closedRadar) return [];
   const job = (async () => {
     const kinds = new Set(outstanding.map(([, record]) => record.details.kind));
     const scope = worldId + ':' + owner;
@@ -592,6 +595,11 @@ export async function checkFleetSettlement(client, player, ledger, { afterPush =
     };
     const readStartedAt = Date.now();
     const serverReadAt = readStartedAt + (client.serverClockOffsetMs || 0);
+    const timedOutRadar = owner && outstanding.some(([key, record]) => {
+      if (record.confirmed || record.details.kind !== 'radarSend') return false;
+      const reservedAt = ledger.reservationTime(key);
+      return integer(reservedAt) && reservedAt > 0 && readStartedAt - reservedAt >= radarConfirmationMs;
+    });
     const citySlots = outstanding.filter(([key, record]) => {
       if (!owner || record.confirmed || record.details.kind !== 'cityDispatch') return false;
       const sentAt = record.details.sentAt;
@@ -605,7 +613,7 @@ export async function checkFleetSettlement(client, player, ledger, { afterPush =
       kinds.has('pirateFirst') ? read('PirateKillRecord') : null,
       outstanding.some(([, r]) => r.details.kind === 'treasureDispatch' && !r.confirmed) ? read('TreasureLootList') : null,
       kinds.has('resourceFieldDispatch') ? read('MyResFields') : null,
-      citySlots.length ? read('AllItem') : null
+      citySlots.length || closedRadar || timedOutRadar ? read('AllItem') : null
     ]);
     if (!Array.isArray(own?.fleets) || !sameOwner() || client.connected === false) {
       emitDiagnostic(client, 'fleet-settlement', { worldId, readErrors, changes: [],
@@ -632,6 +640,10 @@ export async function checkFleetSettlement(client, player, ledger, { afterPush =
     const changes = settleFleetSnapshot(ledger, { ...snapshot, allowBossTimeout: false });
     const petrol = petrolFromInventory(bag);
     if (petrol !== null) {
+      if (closedRadar || timedOutRadar) {
+        for (const key of ledger.rebaseClosedRadarReservations?.(baseline) ?? [])
+          changes.push({ key, reason: '已按服务器最新库存解除旧情报的汽油和材料预留' });
+      }
       for (const [key, record] of citySlots) {
         const matches = own.fleets.filter(f => f.buildingId === record.details.buildingId);
         if (matches.length !== 1) continue;
@@ -691,6 +703,10 @@ export async function checkFleetSettlement(client, player, ledger, { afterPush =
           uniqueReports: scan.seenIds.size, consistent: scan.consistent, complete: scan.complete,
           finishedAt: scan.finishedAt } : null,
         records: outstanding.map(([key, before]) => ({ key, before, after: current[key] ?? null })),
+        radarEvents: Array.isArray(snapshot.events) ? outstanding.filter(([, r]) => r.details.kind === 'radarSend').map(([, r]) => {
+          const event = snapshot.events.find(event => radarKey(event) === r.details.eventKey);
+          return { eventKey: r.details.eventKey, state: event?.state ?? null, startTime: event?.startTime ?? null };
+        }) : null,
         fleets: own.fleets.map(f => ({ buildingId: f.buildingId, state: f.state, curGridIdx: f.curGridIdx,
           targetGridIdx: f.targetGridIdx, treasureLootUid: exactAutomationId(f.treasureLootUid),
           chipWarRewardTs: f.chipWar?.rewardTs })),

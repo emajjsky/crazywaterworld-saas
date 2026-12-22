@@ -34,6 +34,8 @@ import { atomicJson, readJson, withFileLock } from './json-store.mjs';
  * @property {() => Counters} pendingCounters
  * @property {(uniqueKey: string, confirmed: boolean, details?: Record<string, unknown>) => void} resolveKey
  * @property {(uniqueKey: string, expected: KeyRecord, options?: {releaseSlot?: boolean}) => boolean} retireUnknownKey
+ * @property {() => boolean} hasClosedRadarReservations
+ * @property {(baseline: Record<string, KeyRecord>) => string[]} rebaseClosedRadarReservations
  * @property {(uniqueKey: string, expected: KeyRecord, details: Record<string, unknown>) => boolean} expirePirateDispatch
  * @property {(uniqueKey: string, expected: KeyRecord, dailyLimit?: boolean) => boolean} failGuildAidGift
  * @property {(counters: Counters, limits?: Counters, minimums?: Counters, options?: {uniqueKey?: string | null, details?: Record<string, unknown> | null, paidGold?: PaidGoldBaseline, pirateRun?: PirateRunUpdate}) => LedgerTicket} reserve
@@ -108,6 +110,11 @@ function hasPendingPaidGold(entry) {
 /** @param {KeyRecord} record */
 function closedUnknownGuildAidGift(record) {
   return record.expired === true && record.details?.kind === 'guildAidGift' && !record.confirmed;
+}
+
+/** @param {KeyRecord | undefined} record */
+function closedUnknownRadarDispatch(record) {
+  return record?.expired === true && record.details?.kind === 'radarSend' && record.details.active === false && !record.confirmed;
 }
 
 /** @param {LedgerEntry} entry @param {string} id @param {string} day */
@@ -275,6 +282,29 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
         delete entry.pending[record.id];
         atomicJson(file, store);
         return true;
+      });
+    },
+    hasClosedRadarReservations() {
+      const entry = read();
+      return Object.entries(entry.pending).some(([id, { uniqueKey }]) =>
+        uniqueKey?.startsWith('radar-send:') && entry.keys[uniqueKey]?.id === id && closedUnknownRadarDispatch(entry.keys[uniqueKey]));
+    },
+    rebaseClosedRadarReservations(baseline) {
+      return withFileLock(file, () => {
+        const { store, entry } = forUpdate();
+        const released = [];
+        for (const [id, { uniqueKey }] of Object.entries(entry.pending)) {
+          if (!uniqueKey?.startsWith('radar-send:') || baseline[uniqueKey]?.id !== id) continue;
+          const record = entry.keys[uniqueKey];
+          if (record?.id !== id || !closedUnknownRadarDispatch(record)) continue;
+          delete entry.pending[id];
+          // 归队的历史请求保留防重键及未知结果。后续预算使用服务器最新库存。
+          record.details = { ...record.details, materialCeilings: {},
+            releaseReason: '情报已结束，已按最新库存解除汽油和材料预留' };
+          released.push(uniqueKey);
+        }
+        if (released.length) atomicJson(file, store);
+        return released;
       });
     },
     failGuildAidGift(uniqueKey, expected, dailyLimit = false) {
