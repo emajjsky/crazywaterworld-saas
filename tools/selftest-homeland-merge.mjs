@@ -505,7 +505,7 @@ try {
     f.client = replacement; f.options.enabled = () => f.enabled && f.client.connected;
     f.ledger = createUsageLedger(f.ledgerId, { now: () => Date.now() + 86400000 });
     f.options.ledger = f.ledger;
-    f.state.orders = []; await run(f); assert.equal(f.state.writes.length, 1); assert.equal((await read(f)).pending.length, 1);
+    f.state.orders = []; await run(f); assert.equal(f.state.writes.length, 2, '确认原料仍在棋盘后允许重新发送'); assert.equal((await read(f)).pending.length, 1);
     const source = f.state.cells[0].piece; delete f.state.cells[0].piece;
     f.state.cells[1].piece.pieceCfgId = '鱼2'; f.state.warehouse.push(source);
     assert.equal((await read(f)).pending.length, 1, '移到仓库不能冒充被合成消耗');

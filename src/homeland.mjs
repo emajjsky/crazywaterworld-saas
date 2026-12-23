@@ -265,6 +265,11 @@ function businessConfirmed(expected, state, config) {
 }
 const fullyConfirmed = (expected, state, config) => businessConfirmed(expected, state, config)
   && (!expected.coinCost || state.coins <= expected.coinsBefore - expected.coinCost);
+function mergeStillUnchanged(expected, state) {
+  if (expected?.kind !== 'mergeOrders') return false;
+  const boardUids = new Set(state.cells.filter(cell => cell.state === 2 && cell.piece).map(cell => cell.piece.uid));
+  return boardUids.has(expected.from?.uid) && boardUids.has(expected.to?.uid);
+}
 function recordsFor(options) {
   const scope = scopeOf(options.player);
   return Object.entries(options.ledger?.keyRecords() ?? {}).filter(([key, row]) => key.startsWith(scope)
@@ -274,9 +279,14 @@ const oldDailyClaim = (expected, state) => ['freeStamina', 'freeBox', 'paidStami
   && natural(expected.day) && state.day > expected.day && !expected.coinCost;
 function reconcile(options, state, config) {
   for (const [key, record] of recordsFor(options)) {
-    if (fullyConfirmed(record.details?.expected ?? {}, state, config)) options.ledger.resolveKey(key, true);
+    const expected = record.details?.expected ?? {};
+    if (fullyConfirmed(expected, state, config)) options.ledger.resolveKey(key, true);
+    // A disconnected merge can be retried safely when both original pieces
+    // are still present on the board. Keeping that record would block the
+    // same merge forever even though the server did not consume anything.
+    else if (mergeStillUnchanged(expected, state)) options.ledger.retireUnknownKey(key, record, { releaseSlot: true });
     // Each day has its own server-side purchase and claim counts.
-    else if (oldDailyClaim(record.details?.expected, state)) options.ledger.retireUnknownKey(key, record);
+    else if (oldDailyClaim(expected, state)) options.ledger.retireUnknownKey(key, record);
   }
 }
 function plan(config, state, options) {
