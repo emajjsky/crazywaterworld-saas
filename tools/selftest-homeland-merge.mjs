@@ -515,6 +515,15 @@ try {
     assert.equal((await send(f, free)).status, 'confirmed'); assert.equal(f.ledger.snapshot().uncertain, 0);
     const g = setup(['鱼1', '鱼1'], [order('鱼2')]); g.state.drop = 'after:DualCombineMoveRequest';
     assert.equal((await send(g, await mergeAction(g))).status, 'confirmed');
+    const moved = setup(['鱼1', '鱼1'], [order('鱼2')]); moved.state.drop = 'DualCombineMoveRequest';
+    assert.equal((await send(moved, await mergeAction(moved))).status, 'pending');
+    const merged = moved.state.cells.find(cell => cell.piece?.pieceCfgId === '鱼1' && cell.cellId === 1);
+    merged.piece = { uid: 9001, pieceCfgId: '鱼2' };
+    delete moved.state.cells.find(cell => cell.cellId === 0).piece;
+    const empty = moved.state.cells.find(cell => cell.state === 2 && !cell.piece && cell.cellId !== 1);
+    empty.piece = merged.piece; delete merged.piece;
+    await run(moved);
+    assert.equal((await read(moved)).pending.length, 0, '重连重建 UID 并移动结果后仍应确认合成');
   });
   await test('与独立棋盘状态枚举核对小棋盘合成可达性和空位需求', async () => {
     const reachable = (board, bag) => {

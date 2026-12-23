@@ -270,6 +270,14 @@ function mergeStillUnchanged(expected, state) {
   const boardUids = new Set(state.cells.filter(cell => cell.state === 2 && cell.piece).map(cell => cell.piece.uid));
   return boardUids.has(expected.from?.uid) && boardUids.has(expected.to?.uid);
 }
+function mergeResultPresent(expected, state) {
+  if (expected?.kind !== 'mergeOrders' || !expected.nextId) return false;
+  const current = [...state.board, ...state.warehouse];
+  const originals = new Set([expected.from?.uid, expected.to?.uid].filter(positive));
+  return originals.size === 2
+    && current.every(piece => !originals.has(piece.uid))
+    && current.some(piece => piece.id === expected.nextId);
+}
 function recordsFor(options) {
   const scope = scopeOf(options.player);
   return Object.entries(options.ledger?.keyRecords() ?? {}).filter(([key, row]) => key.startsWith(scope)
@@ -285,6 +293,10 @@ function reconcile(options, state, config) {
     // are still present on the board. Keeping that record would block the
     // same merge forever even though the server did not consume anything.
     else if (mergeStillUnchanged(expected, state)) options.ledger.retireUnknownKey(key, record, { releaseSlot: true });
+    // A reconnect can rebuild piece UIDs and a later organizer pass can move
+    // the result away from the original target cell. If both inputs are gone
+    // and the expected next-level piece exists, the merge has been applied.
+    else if (mergeResultPresent(expected, state)) options.ledger.resolveKey(key, true);
     // Each day has its own server-side purchase and claim counts.
     else if (oldDailyClaim(expected, state)) options.ledger.retireUnknownKey(key, record);
   }
