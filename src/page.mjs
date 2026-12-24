@@ -1414,6 +1414,7 @@ async function toggleAutoTask(input) {
           setTaskSwitch(toggle, input.getAttribute('aria-checked') === 'true');
           toggle.disabled = false;
         }
+        if (key === 'holidayMerge' && !$('tab-activities').classList.contains('hidden')) refreshActivities();
       }
       else refreshLoop();
     }

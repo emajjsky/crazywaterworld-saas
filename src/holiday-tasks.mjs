@@ -7,7 +7,7 @@ export const holidayTasks = {
   holidayWishGift: [10, '星愿与盛宴免费礼包'],
   holidayKoi: [20, '双旦礼遇 · 免费抽号'],
   holidaySocks: [0, '种袜得礼 · 优先种植'],
-  holidayMerge: [31, '圣诞派对 · 合并同级物品'],
+  holidayMerge: [31, '圣诞派对 · 自动合成与解锁'],
   holidayHarvest: [31, '圣诞派对 · 工坊采摘篮订单优先'],
   holidayHat: [31, '圣诞派对 · 圣诞帽换饼干'],
   holidayBasket: [31, '圣诞派对 · 使用采摘篮'],
@@ -15,6 +15,7 @@ export const holidayTasks = {
   holidayScore: [19, '圣诞星愿 · 积分奖励'],
 };
 export const holidayKeys = Object.keys(holidayTasks);
+export const holidayBoardKeys = ['holidayMerge', 'holidayHat', 'holidayBasket'];
 export const isHoliday = row => ['双旦活动', '2026双旦活动'].includes(row?.type);
 export const sockId = '活动26双旦_圣诞袜';
 export const basketId = '活动26双旦_采摘篮';

@@ -35,7 +35,8 @@ try {
     BuildingCfg: [{ buildingType: '农田' }],
     MergePartyAtlasCfg: [{ groupId: '饰品' }],
     MergePartyPieceCfg: [1,2,3,4,5,6].map(i => ({ pieceId: '饰品'+i, name: '物品'+i, groupId: '饰品', type: '普通', level: i, nextId: '饰品'+(i+1) }))
-      .concat({ pieceId: '手套5', name: '圣诞帽', groupId: '手套', type: '可交换', level: 5 },
+      .concat({ pieceId: '手套1', name: '手套', groupId: '手套', type: '普通', level: 1 },
+        { pieceId: '手套5', name: '圣诞帽', groupId: '手套', type: '可交换', level: 5 },
         { pieceId: '饼干1', groupId: '饼干', type: '普通', level: 1 },
         { pieceId: '礼盒1', groupId: '礼盒', name: '圣诞树', type: '生产器', level: 1 }),
     MergePartyRegionCfg: [{ regionId: 1, unlockPiece: '饰品5' }, { regionId: 2, unlockPiece: '饰品6' }],
@@ -63,6 +64,7 @@ try {
   const tickets = [], calls = [];
   let seeds = 2, reads = 0, enabled = true, loseExchangeReply = false;
   let baskets = 0, loseMoveReply = false, delayHarvestPieces = false;
+  let harvestDrop = '饰品1';
   const client = Object.assign(new EventEmitter().setMaxListeners(32), { protocol, festivals: [row], connected: true, async sendWatch(name, body, { beforeSend } = {}) { beforeSend?.(); await this.request(name, body, 'OkResponse'); return { sent: 1, name }; }, async request(name, body, response, timeout, beforeSend) {
     beforeSend?.();
     assert(protocol[name]?.encode && protocol[response]?.decode, `${name} / ${response}`);
@@ -114,12 +116,14 @@ try {
       }
       case 'MergePartyHarvestRequest': {
         assert.deepEqual(body, {});
+        assert.equal(response, 'MergePartyProduceResponse');
         assert(baskets > 0 && board.plot.length > 0);
         baskets--;
         const empty = board.cell.filter(cell => cell.state === 2 && !cell.piece);
         assert(empty.length >= board.plot.length);
-        if (!delayHarvestPieces) for (const slot of empty.slice(0, board.plot.length)) slot.piece = { pieceId: '饰品1' };
-        return {};
+        const changed = delayHarvestPieces ? [] : empty.slice(0, board.plot.length);
+        for (const slot of changed) slot.piece = { pieceId: harvestDrop };
+        return { changed, plot: board.plot, stash: board.stash };
       }
       case 'MergePartyClaimPieceRequest': board.collection.find(p => p.pieceId === body.pieceId).claimed = true; break;
       case 'MergePartyClaimGroupRequest': board.claimedGroup.push(body.groupId); break;
@@ -139,7 +143,8 @@ try {
     }
     return { reward: { asset: [{ id: 'RUBY', num: 10 }] } };
   }});
-  const view = async () => (await activityView(client, client.festivals, config, player, null, ledger)).status[activityId];
+  const view = async () => (await activityView(client, client.festivals, config, player, null, ledger,
+    { canMerge: settings.schedule.holidayMerge === true })).status[activityId];
   const first = await view();
   assert.equal(reads, 1);
   assert(first.lines.some(line => /累计完成 17 单/.test(line)));
@@ -362,6 +367,30 @@ try {
   assert.equal(board.collection[4].claimed, false);
   assert.deepEqual(calls.slice(beforeAtlas)[0], ['MergePartyClaimPieceRequest', { pieceId: '饰品6' }]);
   assert.equal(board.progressClaimed, 6, '单件奖励待确认时继续领取可以核实的清单进度');
+
+  baskets = 42;
+  board.plot = [0];
+  board.unlockedRegion = [];
+  board.cell = [fixtureCell(100, 1, '饰品1'), fixtureCell(101, 2, '饰品1'),
+    fixtureCell(102, 2, '饰品4'), fixtureCell(103, 2, '饰品4'), fixtureCell(104, 0, '饰品1')];
+  const clickBasket = () => runActivity(client, config, { activityId, taskKey: 'holidayBasket', player, ledger, getSettings: () => settings });
+  const beforeFullBoard = calls.length;
+  settings.schedule.holidayMerge = false;
+  assert.match((await view()).tasks.holidayBasket.text, /采摘篮 42 个.*当前有 0 个.*开启/);
+  await clickBasket();
+  assert.equal(calls.slice(beforeFullBoard).filter(([name]) => name.startsWith('MergeParty')).length, 0);
+  settings.schedule.holidayMerge = true;
+  const fullBoardPreview = (await view()).tasks.holidayBasket;
+  assert.equal(fullBoardPreview.ready, true);
+  assert.match(fullBoardPreview.text, /当前有 0 个.*先合成腾位.*解锁半锁格/);
+  harvestDrop = '手套1';
+  const fullBoardRun = await clickBasket();
+  assert(fullBoardRun.results.every(entry => entry.ok && entry.status === 'confirmed'));
+  assert.deepEqual(calls.slice(beforeFullBoard).filter(([name]) => name.startsWith('MergeParty')), [
+    ['MergePartyMoveRequest', { from: 101, to: 100 }], ['MergePartyHarvestRequest', {}],
+  ], '满盘时先合成解锁半锁格，再采摘；清雪合成和全锁格不抢占这一步');
+  assert.equal(baskets, 41, '一次手动操作只使用一个篮子，只有手套掉落也能确认成功');
+
   now = row.closeTime;
   assert(!activityEntries(client).some(a => a.id === activityId));
   await assert.rejects(runActivity(client, config, { activityId, taskKey: 'holidayKoi', player, ledger }), /活动已结束/);

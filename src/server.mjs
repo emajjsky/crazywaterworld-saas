@@ -4572,7 +4572,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const { account, session } = scoped_(parsed);
         json(await progressionJob(session, account, route, null, async (client, enabled) => {
           const config = loadConfigSafe();
-          const view = await activityView(client, client.festivals, config, session.player, session.id, usageFor(session));
+          const view = await activityView(client, client.festivals, config, session.player, session.id, usageFor(session),
+            { canMerge: session.loop.tasks.holidayMerge === true });
           for (const status of Object.values(view.status)) {
             for (const item of status.chip?.statistics?.inventory ?? []) item.thumbnail = itemIcon(item.id)?.thumb;
           }
@@ -4630,6 +4631,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (payload.spinCount !== undefined && !validSpinCount(payload.spinCount)) throw new Error('抽奖券张数必须是 1 到 ' + maxCompassSpinCount + ' 的整数');
         const result = await progressionJob(session, account, route + ':' + payload.activityId + ':' + payload.taskKey, '执行活动操作', async (client, enabled) => {
           const result = await runActivity(client, loadConfigSafe(), { ...payload, getSettings: () => settingsView(session).settings, ledger: usageFor(session), spinCount: payload.spinCount ?? session.preferences?.eventActions.compassDrawCount ?? session.loop.compassSpinCount, enabled, player: session.player, playerLevel: session.player?.level,
+            canMerge: () => session.loop.tasks.holidayMerge === true,
             channel: { clientInfo: account.login?.eworldClientInfo, language: account.login?.language },
             report: entry => emit(session, entry.ok || entry.skipped ? 'info' : 'error', entry.label || entry.error || '活动操作') });
           return result;

@@ -1,4 +1,4 @@
-import { holidayKeys } from './holiday-tasks.mjs';
+import { holidayKeys, holidayBoardKeys } from './holiday-tasks.mjs';
 import { runHoliday } from './holiday.mjs';
 import {checkFleetSettlement} from './fleet-settlement.mjs';
 import { summarizeUpgradeChecks } from './building-upgrade-log.mjs';
@@ -1282,12 +1282,15 @@ export async function runLoop(client, protocol, {
             if (!reported) report({label,skipped:true,reason:'已检查，当前没有可领取的新增奖励'});
           } catch(error) {report({label,ok:false,error:error.message});}
         }
+        const boardTask = holidayBoardKeys.find(enabled);
         for (const taskKey of holidayKeys) {
-          if (taskKey === 'holidayHarvest' || !enabled(taskKey)) continue;
+          const board = holidayBoardKeys.includes(taskKey);
+          if (taskKey === 'holidayHarvest' || (board ? taskKey !== boardTask : !enabled(taskKey))) continue;
           yield;
           try {
             await runHoliday(client, config, { taskKey, player, ledger: usageLedger, getSettings, scheduler: rewards,
-              enabled: () => active(taskKey), canMerge: () => active('holidayMerge'), report: serviceReport('tasks', '双旦活动') });
+              enabled: () => board ? holidayBoardKeys.some(active) : active(taskKey),
+              boardEnabled: board ? active : undefined, report: serviceReport('tasks', '双旦活动') });
           } catch (error) { phaseFailure('tasks', '双旦活动', error, taskKey); }
         }
         if(enabled('festivalSign')||serviceEnabled('festivalFreeGift'))try{await observed(['festivalSign','festivalFreeGift'],()=>claimLinkageFree(client,config,{player,enabled:serviceActive,ledger:usageLedger,report:extraReport}));}catch(error){phaseFailure('tasks','酆都免费奖励',error);}
