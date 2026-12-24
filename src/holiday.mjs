@@ -4,7 +4,7 @@ import { festivalTaskWindow, sockPlantingWindow } from './activity-availability.
 import { claimOnce } from './extra-free-rewards.mjs';
 import { syncFestivalDay } from './free-rewards.mjs';
 import { rowsForSeason, seasonOf } from './season-config.mjs';
-import { holidayTasks, holidayKeys, holidayBoardKeys, holidaySub, isHoliday, sockId, seedId, basketId } from './holiday-tasks.mjs';
+import { holidayTasks, holidayKeys, holidayBoardKeys, holidaySub, isHoliday, sockId, seedId, basketId, ticketId } from './holiday-tasks.mjs';
 import { factoryInsertions } from './factory-insert-store.mjs';
 import { makeTypeResolver, runWorld } from './world.mjs';
 import { farmInventory } from './farm-planting.mjs';
@@ -32,6 +32,95 @@ function matchesReward(reply, expected) {
   const actual = normalize(reply?.reward)?.asset;
   return Array.isArray(actual) && expected.length === actual.length
     && expected.every(([id, num]) => actual.some(item => item.id === id && item.num === num));
+}
+
+const cakeCost = sub => {
+  const cost = normalize(sub.cakeDetail?.cost);
+  return cost?.id === ticketId && positive(cost.num) ? cost.num : null;
+};
+
+function cakeTicketPlan(sub, stock) {
+  const cost = cakeCost(sub);
+  if (!cost) return waiting('圣诞礼券消耗尚未同步');
+  const tickets = stock.get(ticketId) ?? 0;
+  const text = `圣诞礼券 ${tickets} 张 · 每次许愿使用 ${cost} 张`;
+  return tickets < cost ? waiting(text) : { text, ready: true, cost, tickets };
+}
+
+function cakeRewardChoices(config, row, player, cake, history) {
+  const season = positive(row.season) ? row.season : seasonOf(player);
+  const lottery = table(config, 'YuanDanCakeLotteryCfg');
+  if (!lottery.length) return null;
+  const rewards = table(config, 'YuanDanSelectRewardLibCfg');
+  const selected = {};
+  for (const { id, choiceRewardId } of lottery.filter(prize => positive(prize.choiceRewardId))) {
+    const stock = rewards.filter(reward => reward.libId === choiceRewardId && positive(reward.rewardId)
+      && natural(reward.season) && reward.season <= season && natural(reward.selectCount)
+      && (reward.selectCount === 0 || (cake.selectUsed?.[reward.rewardId] ?? 0) < reward.selectCount));
+    const recent = history.find(record => record.rewardId === id && stock.some(reward => reward.rewardId === record.selectedRewardId));
+    const choice = recent?.selectedRewardId ?? stock[0]?.rewardId;
+    if (!choice) return null;
+    selected[choiceRewardId] = choice;
+  }
+  return selected;
+}
+
+async function runHolidayTickets(client, config, { row, sub, player, ledger, allowed, emit, scheduler, inventory }) {
+  const request = 'SpinCakeLotteryRequest', response = 'SpinCakeLotteryResponse';
+  const defer = seconds => scheduler?.defer('holidayTickets', Math.min(scheduler.nextDay(), scheduler.now() + seconds));
+  if (!ledger || !client.protocol?.[request] || !client.protocol?.[response]) return emit({ skipped: true, reason: '圣诞星愿暂不可运行' });
+  const cake = sub.cakeDetail;
+  const view = cakeTicketPlan(sub, await inventory());
+  if (!allowed()) return;
+  if (!view.ready) {
+    defer(60);
+    return emit({ skipped: true, reason: view.text });
+  }
+  const times = cake?.times ?? 0;
+  if (!natural(times)) return emit({ skipped: true, reason: '圣诞星愿进度尚未同步' });
+  const activityId = automationWireId(row.activityId);
+  const scope = `holiday-tickets:${exactAutomationId(row.activityId)}:${row.startTime}:`;
+  for (const [key, record] of Object.entries(ledger.keyRecords())) {
+    if (!key.startsWith(scope) || record.confirmed || record.expired) continue;
+    if (times > record.details?.times || view.tickets < record.details?.tickets) ledger.resolveKey(key, true);
+    else if (times === record.details?.times && agedReservation(ledger, key, 60)) {
+      ledger.retireUnknownKey(key, record, { releaseSlot: true });
+    } else {
+      defer(60);
+      return emit({ skipped: true, reason: '圣诞星愿进度正在同步，挂机会继续检查' });
+    }
+  }
+  let history = [];
+  if (times && client.protocol.CakeLotteryRecordsRequest && client.protocol.CakeLotteryRecordsResponse) {
+    try {
+      const result = await client.request('CakeLotteryRecordsRequest', { activityId }, 'CakeLotteryRecordsResponse');
+      history = [...(result.record ?? [])].sort((a, b) => b.time - a.time);
+    } catch { /* 历史不可用时沿用当前奖池的默认项。 */ }
+  }
+  const selectedReward = cakeRewardChoices(config, row, player, cake, history);
+  if (!selectedReward) {
+    defer(60);
+    return emit({ skipped: true, reason: '当前赛季的星愿奖池尚未同步' });
+  }
+  const num = scheduler && view.tickets >= view.cost * 10 ? 10 : 1;
+  const canSend = () => allowed() && sub.cakeDetail === cake && cakeCost(sub) === view.cost && (cake.times ?? 0) === times;
+  const reply = await claimOnce(client, { ledger, key: scope + times, request, response, enabled: canSend,
+    body: { activityId, selectedReward, num }, title: `圣诞星愿 · 许愿 ${num} 次`, details: { times, tickets: view.tickets },
+    beforeSend: () => {
+      if (!canSend()) throw Object.assign(Error('星愿状态已变化'), { notSent: true });
+    },
+    verify: result => positive(result.actualNum) && result.actualNum <= num && natural(result.score),
+    report: entry => emit(entry.status === 'unknown' && scheduler
+      ? { skipped: true, reason: '圣诞星愿进度正在同步，挂机会继续检查' } : entry),
+  });
+  if (reply) {
+    cake.times = natural(reply.times) && reply.times > times ? reply.times : times + reply.actualNum;
+    cake.cakeScore = reply.score;
+    if (natural(reply.layer)) cake.layer = reply.layer;
+    if (natural(reply.topTimes)) cake.topTimes = reply.topTimes;
+    scheduler?.clearTask('holidayScore');
+  }
+  defer(reply && view.tickets >= (reply.actualNum + 1) * view.cost ? 5 : 60);
 }
 
 // 不复用联动礼包的 packId 去重：两期特惠都使用 1000，但发放不同的物品。
@@ -206,29 +295,35 @@ const partyPlotCapacity = 4;
 const validPartyBoard = state => Array.isArray(state.unlockedRegion) && !!state.cell.length
   && state.cell.every(cell => natural(cell?.cellId) && [0, 1, 2].includes(cell.state))
   && new Set(state.cell.map(cell => cell.cellId)).size === state.cell.length;
-const partyPending = () => ({ ...waiting('前次棋盘操作待游戏确认'), status: 'pending' });
+const partyPending = () => ({ ...waiting('棋盘正在同步，挂机会继续检查'), status: 'pending' });
+const partyEmpty = (state, blocked) => state.cell.filter(cell => cell.state === 2 && !partyPiece(cell) && !blocked.has(cell.cellId))
+  .map(cell => cell.cellId).sort((a, b) => a - b);
 
-function confirmedPartyAction(state, evidence, baskets, reply) {
+function confirmedPartyAction(state, evidence, baskets) {
   if (!evidence || !validPartyBoard(state)) return false;
-  if (evidence.action === 'harvest') {
-    if (!natural(baskets) || baskets > evidence.basketsBefore - evidence.cost) return false;
-    const ids = evidence.dropIds ?? evidence.ornamentIds;
-    if (!Array.isArray(ids)) return false;
-    if (!evidence.emptyCells) return partyPieceCount(state, ids) >= evidence.piecesBefore + evidence.trees;
-    const received = state.cell.filter(cell => cell.state === 2 && evidence.emptyCells.includes(cell.cellId) && ids.includes(partyPiece(cell)));
-    const landed = reply?.changed?.some(cell => received.some(current => current.cellId === cell.cellId && partyPiece(current) === partyPiece(cell)));
-    const stashed = Math.max(0, partyStashCount(state, ids) - evidence.stashBefore);
-    return !!landed || received.length + stashed >= evidence.trees;
-  }
+  if (evidence.action === 'harvest') return natural(baskets) && baskets <= evidence.basketsBefore - evidence.cost;
+  if (evidence.action === 'stash') return Array.isArray(state.stash) && state.stash.length < evidence.stashBefore;
   const source = partyCell(state, evidence.from);
+  if (evidence.action === 'box') return !!source && (partyPiece(source) !== evidence.pieceId
+    || natural(source.piece?.left) && source.piece.left < evidence.left);
   if (!source || partyPiece(source) === evidence.pieceId) return false;
   if (evidence.action === 'plant') return plotSize(state) > evidence.treesBefore;
+  if (evidence.action === 'use') return true;
   if (evidence.to === undefined) return Array.isArray(evidence.cookieIds) && (evidence.cookieIds.includes(partyPiece(source))
     || partyPieceCount(state, evidence.cookieIds) > evidence.cookiesBefore);
   const target = partyCell(state, evidence.to);
-  return !!target && ((partyPiece(target) === evidence.nextId && (evidence.targetState !== 1 || target.state === 2))
-    || (!partyPiece(target) && evidence.regions.some(id => state.unlockedRegion.includes(id))));
+  return evidence.regions?.some(id => state.unlockedRegion.includes(id))
+    || partyPiece(target) === evidence.nextId && (evidence.targetState !== 1 || target?.state === 2)
+    || evidence.targetState === 1 && target?.state === 2 && !partyPiece(target);
 }
+
+function canReplanPartyAction(state, evidence, baskets) {
+  if (!evidence || !validPartyBoard(state)) return false;
+  if (evidence.action === 'harvest') return natural(baskets) && baskets >= evidence.basketsBefore;
+  return true;
+}
+
+const agedReservation = (ledger, key, seconds) => Date.now() - (ledger.reservationTime(key) ?? 0) >= seconds * 1000;
 
 function partyCost(sub) {
   const cost = normalize(sub.mergeParty?.cost);
@@ -253,26 +348,50 @@ function partyBasketPlan({ state, sub, baskets, cells, pieces, pending, blocked 
   if (!natural(baskets)) return waiting('采摘篮库存尚未同步');
   const text = `采摘篮 ${baskets} 个 · 花坛 ${trees} 棵圣诞树`;
   if (baskets < cost) return waiting(text);
-  const emptyCells = state.cell.filter(cell => cell.state === 2 && !partyPiece(cell) && !blocked.has(cell.cellId))
-    .map(cell => cell.cellId).sort((a, b) => a - b);
+  const emptyCells = partyEmpty(state, blocked);
   const empty = emptyCells.length;
   if (empty < trees) return { ...waiting(`${text} · 需要 ${trees} 个空格接收产物，当前有 ${empty} 个`), needsRoom: true };
-  const dropIds = [...pieces.values()].filter(piece => ['饰品', '手套'].includes(piece.groupId)).map(piece => piece.pieceId);
-  if (![...pieces.values()].some(piece => piece.groupId === '饰品')) return waiting('采摘产物配置尚未同步');
   return offer(`${text} · 使用 ${cost} 个采摘篮`, {
     request: 'MergePartyHarvestRequest', response: 'MergePartyProduceResponse', body: {},
-    evidence: { action: 'harvest', basketsBefore: baskets, cost, trees, dropIds, emptyCells, stashBefore: partyStashCount(state, dropIds) },
+    evidence: { action: 'harvest', basketsBefore: baskets, cost, trees, emptyCells },
   });
+}
+
+function partySupplyPlan(config, state, cells, pieces, blocked, pending) {
+  const emptyCells = partyEmpty(state, blocked);
+  const box = emptyCells.length && cells.find(cell => {
+    const piece = pieces.get(partyPiece(cell));
+    return piece?.groupId === '礼盒' && piece.type === '生产器' && piece.pieceId !== '礼盒1' && positive(cell.piece.left);
+  });
+  if (box) return { ...offer(`开启${pieces.get(partyPiece(box)).name} · 剩余 ${box.piece.left} 次`, {
+    request: 'MergePartyProduceRequest', response: 'MergePartyProduceResponse', body: { cellId: box.cellId },
+    evidence: { action: 'box', from: box.cellId, pieceId: partyPiece(box), left: box.piece.left },
+  }), priority: 5 };
+  const stash = state.stash ?? [];
+  if (stash.length && stash.length <= emptyCells.length && !pending.some(evidence => evidence.action === 'stash')) {
+    return { ...offer(`领取暂存的 ${stash.length} 个棋子`, {
+      request: 'MergePartyTakeStashRequest', response: null, body: {},
+      evidence: { action: 'stash', stashBefore: stash.length, emptyCells },
+    }), priority: 5 };
+  }
+  const rewards = table(config, 'MergePartyUsePieceCfg');
+  const reward = cells.find(cell => {
+    const id = partyPiece(cell), piece = pieces.get(id);
+    return piece?.type === '可使用' && !piece.nextId && rewards.some(row => row.pieceId === id);
+  });
+  if (reward) return { ...offer(`领取${assets(config, [rewards.find(row => row.pieceId === partyPiece(reward)).useReward])}`, {
+    request: 'MergePartyUsePieceRequest', response: null, body: { cellId: reward.cellId },
+    evidence: { action: 'use', from: reward.cellId, pieceId: partyPiece(reward) },
+  }), priority: 6 };
 }
 
 function partyBoardPlan(config, key, state, { sub, baskets, pending, forHat = false }) {
   if (!validPartyBoard(state)) return waiting('棋盘格或清雪进度尚未同步');
-  if (pending.some(evidence => !evidence || evidence.action === 'harvest'
-    && (key === 'holidayBasket' || key === 'holidayMerge' && !evidence.emptyCells))) return partyPending();
+  if (pending.some(evidence => !evidence || key === 'holidayBasket' && evidence.action === 'harvest')) return partyPending();
   const rows = table(config, 'MergePartyPieceCfg');
   const pieces = new Map(rows.map(piece => [piece.pieceId, piece]));
   if (!pieces.size || pieces.size !== rows.length) return waiting('棋子配置尚未同步');
-  const blocked = new Set(pending.flatMap(({ from, to, emptyCells }) => emptyCells ?? [from, to]));
+  const blocked = new Set(pending.flatMap(({ from, to, emptyCells }) => [from, to, ...(emptyCells ?? [])]));
   const cells = state.cell.filter(cell => cell.state === 2 && partyPiece(cell) && !blocked.has(cell.cellId)).sort((a, b) => a.cellId - b.cellId);
   if (key === 'holidayBasket') return partyBasketPlan({ state, sub, baskets, cells, pieces, pending, blocked });
   if (key === 'holidayHat') {
@@ -302,7 +421,8 @@ function partyBoardPlan(config, key, state, { sub, baskets, pending, forHat = fa
   }
   const regions = regionConfig.filter(region => !state.unlockedRegion.includes(region.regionId)).sort((a, b) => a.regionId - b.regionId);
   const nextTarget = pieces.get(regions[0]?.unlockPiece);
-  const lockedGoals = [...halfLocked.keys()].map(id => pieces.get(id)).filter(Boolean);
+  const lockedGoals = [...halfLocked.keys()].filter(id => !cells.some(cell => partyPiece(cell) === id))
+    .map(id => pieces.get(id)).filter(Boolean);
   const pairs = new Map();
   for (const cell of cells) {
     const id = partyPiece(cell);
@@ -313,12 +433,18 @@ function partyBoardPlan(config, key, state, { sub, baskets, pending, forHat = fa
   for (const [id, unlocked] of pairs) {
     const piece = pieces.get(id), next = pieces.get(piece?.nextId);
     const half = halfLocked.get(id);
-    if (!['普通', '可使用'].includes(piece?.type) || next?.groupId !== piece.groupId
+    if (!['普通', '可使用'].includes(piece?.type) || !next || next.groupId !== piece.groupId
       || !positive(piece.level) || next.level !== piece.level + 1 || (half === undefined && unlocked.length < 2)) continue;
     const clears = regions.filter(region => region.unlockPiece === next.pieceId).map(region => region.regionId);
     const advancesUnlock = lockedGoals.some(goal => goal.groupId === piece.groupId && next.level <= goal.level);
-    const advancesRegion = nextTarget?.groupId === piece.groupId && next.level <= nextTarget.level;
-    const [from, other] = unlocked;
+    const advancesRegion = regions.some(region => {
+      const goal = pieces.get(region.unlockPiece);
+      return goal.groupId === piece.groupId && next.level <= goal.level;
+    });
+    // 已经做出的当前清雪道具留一件，富余棋子仍可参与合成或解锁草格。
+    const available = id === nextTarget?.pieceId && half === undefined ? unlocked.slice(1) : unlocked;
+    if (half === undefined && available.length < 2) continue;
+    const [from, other] = available;
     const priority = half !== undefined ? 0 : clears.length ? 1 : advancesUnlock ? 2
       : advancesRegion ? 3 : forHat && piece.groupId === '手套' ? 4 : 5;
     choices.push({ from, to: half ?? other, targetState: half === undefined ? 2 : 1, piece, next, clears, priority });
@@ -326,6 +452,8 @@ function partyBoardPlan(config, key, state, { sub, baskets, pending, forHat = fa
   choices.sort((a, b) => a.priority - b.priority || (a.clears[0] ?? 0) - (b.clears[0] ?? 0)
     || a.next.level - b.next.level || a.from - b.from);
   const choice = choices[0];
+  const support = partySupplyPlan(config, state, cells, pieces, blocked, pending);
+  if (support && (!choice || choice.priority > support.priority)) return support;
   if (!choice) return pending.length ? partyPending()
     : waiting(nextTarget ? `当前清雪目标：${nextTarget.name} · 暂无可合并的同级物品` : '棋盘上暂无可合并的同级物品');
   const { from, to, targetState, piece, next, clears, priority } = choice;
@@ -355,6 +483,7 @@ function nextPartyBoardStep(decisions) {
   if (hat?.op) return { ...hat, taskKey: 'holidayHat' };
   if (basket?.op?.evidence.action === 'plant') return { ...basket, taskKey: 'holidayBasket' };
   if (merge?.op && merge.priority <= 4) return { ...merge, taskKey: 'holidayMerge' };
+  if (merge?.op && ['box', 'stash'].includes(merge.op.evidence.action)) return { ...merge, taskKey: 'holidayMerge' };
   if (basket?.op || basket?.needsRoom && merge?.op) return basketWithMerge(basket, merge);
   return merge?.op ? { ...merge, taskKey: 'holidayMerge' } : null;
 }
@@ -394,13 +523,15 @@ async function runPartyBoard(client, config, { key, row, sub, ledger, allowed, e
       for (const [recordKey, entry] of records) {
         const evidence = entry.details?.evidence;
         if (!confirmedPartyAction(state, evidence, baskets)) {
+          if (agedReservation(ledger, recordKey, 60) && canReplanPartyAction(state, evidence, baskets)
+            && ledger.retireUnknownKey(recordKey, entry, { releaseSlot: true })) continue;
           pending.push(evidence);
           continue;
         }
         ledger.resolveKey(recordKey, true);
         scheduler?.clearTask?.('holidayAtlas');
         const settledKey = evidence.action === 'harvest' || evidence.action === 'plant' ? 'holidayBasket'
-          : evidence.to === undefined ? 'holidayHat' : 'holidayMerge';
+          : evidence.to === undefined && !evidence.action ? 'holidayHat' : 'holidayMerge';
         emit({ ok: true, status: 'confirmed', reason: '已回读确认前次棋盘操作' }, settledKey);
       }
       const decisions = partyBoardDecisions(config, state, { sub, baskets, pending }, selected);
@@ -423,6 +554,7 @@ async function runPartyBoard(client, config, { key, row, sub, ledger, allowed, e
       if (ledger.keyRecords()[recordKey]?.confirmed) ledger.releaseCompletedKey(recordKey);
       const isHarvest = op.evidence.action === 'harvest';
       const operationEnabled = () => canSend() && selected(taskKey);
+      let outcome;
       const reply = await claimOnce(client, { ledger, key: recordKey, title: text, request: op.request, body: op.body,
         response: op.response, enabled: operationEnabled, details: { evidence: op.evidence },
         beforeSend: () => {
@@ -432,15 +564,27 @@ async function runPartyBoard(client, config, { key, row, sub, ledger, allowed, e
         },
         verify: async reply => {
           if (unique(openPartyBoards(client, clock(client))) !== sub) return false;
+          // 服务端的棋盘回执携带变化格和新区域。明确成功时直接使用，下一步再读取整盘。
+          if (isHarvest && reply?.changed?.some(cell => op.evidence.emptyCells.includes(cell.cellId) && partyPiece(cell))) return true;
+          if (op.response && !isHarvest && confirmedPartyAction({
+            ...state, unlockedRegion: reply.unlockedRegion ?? state.unlockedRegion,
+            plot: reply.plot ?? state.plot,
+            cell: state.cell.map(cell => reply.changed?.find(changed => changed.cellId === cell.cellId) ?? cell),
+          }, op.evidence)) return true;
           const current = await partyState(client);
           const remaining = isHarvest ? await partyBaskets(inventory) : undefined;
-          return confirmedPartyAction(current, op.evidence, remaining, reply);
+          return confirmedPartyAction(current, op.evidence, remaining);
         },
-        report: entry => emit({ ...entry,
-          ...(entry.status === 'unknown' ? { error: '棋盘结果待确认：' + entry.error } : {}),
-        }, taskKey),
+        report: entry => {
+          outcome = entry.status;
+          emit(outcome === 'unknown' && boardEnabled
+            ? { label: text, skipped: true, status: 'pending', reason: '棋盘正在同步，挂机会继续检查' } : entry, taskKey);
+        },
       });
-      if (!reply) return;
+      if (!reply) {
+        if (boardEnabled && outcome === 'unknown') continue;
+        return;
+      }
       completed++;
       scheduler?.clearTask?.('holidayAtlas');
       if (!boardEnabled && isHarvest) return;
@@ -460,15 +604,17 @@ async function plan(ctx) {
   const { client, key, sub, now } = ctx;
   if (!sub) return waiting('当前阶段未开放');
   if (key === 'holidayKoi') return koiPlan(ctx);
+  if (key === 'holidayTickets') return cakeTicketPlan(sub, await ctx.inventory());
   if (key === 'holidaySocks') return socksPlan({ ...ctx, stock: await ctx.inventory() });
   if (key === 'holidayHarvest') return waiting('开启工坊自动交单后，脚本会优先处理奖励采摘篮的订单');
   if (holidayTasks[key][0] === 31) {
     if (unique(openPartyBoards(client, now)) !== sub) return waiting('当前派对棋盘不唯一');
     const state = await ctx.board();
     if (!partyBoardAction(key)) return partyPlan({ ...ctx, state });
-    const evidence = ctx.pendingBoard.map(([, entry]) => entry.details?.evidence);
-    const baskets = key === 'holidayBasket' || evidence.some(item => item?.action === 'harvest') ? await partyBaskets(ctx.inventory) : undefined;
-    const pending = evidence.filter(item => !confirmedPartyAction(state, item, baskets));
+    const evidence = ctx.pendingBoard.map(([recordKey, entry]) => ({ recordKey, evidence: entry.details?.evidence }));
+    const baskets = key === 'holidayBasket' || evidence.some(item => item.evidence?.action === 'harvest') ? await partyBaskets(ctx.inventory) : undefined;
+    const pending = evidence.filter(item => !confirmedPartyAction(state, item.evidence, baskets)
+      && !(agedReservation(ctx.ledger, item.recordKey, 60) && canReplanPartyAction(state, item.evidence, baskets))).map(item => item.evidence);
     const context = { sub, baskets, pending };
     const decision = partyBoardPlan(ctx.config, key, state, context);
     return key === 'holidayBasket' ? basketWithMerge(decision, decision.needsRoom && ctx.canMerge
@@ -501,7 +647,7 @@ export async function holidayView(client, config, row, player, inventory, ledger
     try {
       const sub = subAt(row, key, now);
       const hasClaim = token => Object.hasOwn(records, claimKey(row, key, dayOf(now), token));
-      const { text, ready, op } = await plan({ client, config, row, player, key, now, sub, inventory: readStock, board, pendingBoard, hasClaim, canMerge });
+      const { text, ready, op } = await plan({ client, config, row, player, key, now, sub, inventory: readStock, board, pendingBoard, ledger, hasClaim, canMerge });
       const record = op?.token != null && records[claimKey(row, key, dayOf(now), op.token)];
       tasks[key] = record ? waiting(text + ' · ' + (record.confirmed ? '领取已确认，等待进度同步' : '领取结果待确认')) : { text, ready };
     } catch (error) { tasks[key] = waiting('进度读取失败：' + error.message); }
@@ -526,6 +672,7 @@ export async function runHoliday(client, config, { activityId, taskKey: key, pla
       && unique(eligible(client, key, time).filter(r => !activityId || eventId(r) === activityId)) === row && subAt(row, key, time) === sub;
   };
   const inventory = async () => farmInventory(normalize(await client.request('AllItemRequest', {}, 'AllItemResponse')));
+  if (key === 'holidayTickets') return runHolidayTickets(client, config, { row, sub, player, ledger, allowed, emit, scheduler, inventory });
   if (partyBoardAction(key)) return runPartyBoard(client, config, { key, row, sub, ledger, allowed, emit, scheduler, inventory, canMerge, boardEnabled });
   const farmAllowed = request => {
     const settings = getSettings();

@@ -12,6 +12,7 @@ export const holidayTasks = {
   holidayHat: [31, '圣诞派对 · 圣诞帽换饼干'],
   holidayBasket: [31, '圣诞派对 · 使用采摘篮'],
   holidayAtlas: [31, '圣诞派对 · 圣诞清单'],
+  holidayTickets: [19, '圣诞星愿 · 使用圣诞礼券'],
   holidayScore: [19, '圣诞星愿 · 积分奖励'],
 };
 export const holidayKeys = Object.keys(holidayTasks);
@@ -19,6 +20,7 @@ export const holidayBoardKeys = ['holidayMerge', 'holidayHat', 'holidayBasket'];
 export const isHoliday = row => ['双旦活动', '2026双旦活动'].includes(row?.type);
 export const sockId = '活动26双旦_圣诞袜';
 export const basketId = '活动26双旦_采摘篮';
+export const ticketId = '活动26双旦_抽奖券';
 export const seedId = '活动26双旦_圣诞种子';
 export function holidaySub(row, key, now, windowOf) {
   if (!isHoliday(row)) return null;
