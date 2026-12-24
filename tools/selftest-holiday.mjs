@@ -95,8 +95,9 @@ try {
         if (rejectTenSpins && body.num === 10) throw Object.assign(Error('BUSINESS_BLOCKING'), { request: name, prompt: { prompt: 5 } });
         const cake = sub[6].cakeDetail;
         giftTickets -= body.num;
-        cakeHistory.unshift({ time: now, rewardId: 21, selectedRewardId: body.selectedReward[1001] });
-        const result = { actualNum: body.num, score: cake.cakeScore + body.num * 10, times: (cake.times ?? 0) + body.num, layer: 1, topTimes: 1 };
+        assert.deepEqual(Object.keys(body.selectedReward), ['21']);
+        cakeHistory.unshift({ time: now, rewardId: 21, selectedRewardId: body.selectedReward[21] });
+        const result = { actualNum: body.num, score: cake.cakeScore + body.num * 10, times: (cake.times ?? 0) + body.num, layer: 1, topTimes: 1, rewardIds: [21] };
         if (loseTicketReply) {
           Object.assign(cake, { times: result.times, cakeScore: result.score });
           throw Error('模拟许愿后断线');
@@ -474,7 +475,8 @@ try {
   sub[6].cakeDetail.claimedId = 0;
   sub[6].cakeDetail.cakeScore = 0;
   await runTicketsLoop();
-  assert.deepEqual(spinCalls().map(({ num, selectedReward }) => [num, selectedReward]), [[10, { 1001: 100101 }]]);
+  assert.deepEqual(spinCalls().map(({ num, selectedReward }) => [num, selectedReward]), [[10, { 21: 100101 }]]);
+  assert.equal(sub[6].cakeDetail.selectUsed[100101], 1, '按已确认回执中的大奖格编号累计选择次数');
   assert.equal(sub[6].cakeDetail.claimedId, 1, '使用礼券后同轮可以领取积分奖励');
   assert.equal(giftTickets, 2);
   cakeHistory.unshift({ time: now + 1, rewardId: 21, selectedRewardId: 100102 });
@@ -482,7 +484,7 @@ try {
   loseTicketReply = true;
   await runTicketsLoop();
   assert.equal(giftTickets, 1);
-  assert.deepEqual(spinCalls().at(-1).selectedReward, { 1001: 100102 }, '优先沿用最近的有效大奖选项');
+  assert.deepEqual(spinCalls().at(-1).selectedReward, { 21: 100102 }, '优先沿用最近的有效大奖选项');
   now += 61;
   loseTicketReply = false;
   await runTicketsLoop();
@@ -493,9 +495,15 @@ try {
   await run('holidayTickets', { ledger: ticketLedger });
   assert.equal(spinCalls().length, 3, '仅使用圣诞礼券');
 
+  sub[6].cakeDetail.cost = { id: ticketId, num: 1 };
+  giftTickets = 50;
+  now += 61;
+  await runTicketsLoop();
+  assert.equal(spinCalls().at(-1).num, 50, '库存足够时使用原客户端支持的五十连');
+  assert.equal(giftTickets, 0);
+
   giftTickets = 10;
   rejectTenSpins = true;
-  sub[6].cakeDetail.cost = { id: ticketId, num: 1 };
   now += 61;
   const startSpin = spinTimes.length;
   const firstRoundAt = now, roundTimes = [];
