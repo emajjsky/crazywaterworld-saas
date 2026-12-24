@@ -15,6 +15,7 @@ const { isActivityTaskAvailable } = await import('../src/activity-availability.m
 const { loadProtocol } = await import('../src/proto.mjs');
 const { exactAutomationId } = await import('../src/automation-policy.mjs');
 const { loadConfig } = await import('../src/config.mjs');
+const { digest } = await import('../src/activity-actions.mjs');
 const original = Date.now;
 const start = Date.parse('2026-12-21T00:00:00+08:00') / 1000;
 let now = start + 60;
@@ -38,7 +39,7 @@ try {
         { pieceId: '饼干1', groupId: '饼干', type: '普通', level: 1 },
         { pieceId: '礼盒1', groupId: '礼盒', name: '圣诞树', type: '生产器', level: 1 }),
     MergePartyRegionCfg: [{ regionId: 1, unlockPiece: '饰品5' }, { regionId: 2, unlockPiece: '饰品6' }],
-    MergePartyProgressCfg: [{ count: 2, reward: ['测试', 1] }],
+    MergePartyProgressCfg: [2, 4, 6].map(count => ({ count, reward: ['测试', 1] })),
   };
   const config = pack ? loadConfig() : { tables: Object.fromEntries(Object.entries(tables).map(([k,data]) => [k,{ data }])) };
   const settings = defaultSettings();
@@ -82,9 +83,10 @@ try {
       case 'MergePartyMoveRequest': {
         if (loseMoveReply) throw Error('模拟合并回执丢失');
         const from = board.cell.find(cell => cell.cellId === body.from), to = board.cell.find(cell => cell.cellId === body.to);
-        assert(from !== to && from.state === 2 && to.state === 2 && from.piece.pieceId === to.piece.pieceId);
+        assert(from !== to && from.state === 2 && [1, 2].includes(to.state) && from.piece.pieceId === to.piece.pieceId);
         const piece = config.tables.MergePartyPieceCfg.data.find(row => row.pieceId === from.piece.pieceId);
         delete from.piece;
+        to.state = 2;
         to.piece = { pieceId: piece.nextId };
         const region = config.tables.MergePartyRegionCfg.data.find(row => row.unlockPiece === piece.nextId);
         if (region) {
@@ -120,7 +122,14 @@ try {
         return {};
       }
       case 'MergePartyClaimPieceRequest': board.collection.find(p => p.pieceId === body.pieceId).claimed = true; break;
-      case 'MergePartyClaimProgressRequest': board.progressClaimed = body.tier; break;
+      case 'MergePartyClaimGroupRequest': board.claimedGroup.push(body.groupId); break;
+      case 'MergePartyClaimProgressRequest': {
+        const tier = config.tables.MergePartyProgressCfg.data.find(row => row.count > board.progressClaimed);
+        assert.equal(body.tier, tier.count, '累计奖励请求使用解锁数量');
+        assert(board.collection.length >= body.tier);
+        board.progressClaimed = body.tier;
+        break;
+      }
       case 'FarmPlantRequest': assert.deepEqual(body.args, [{ buildingId: '2农田', productId: sockId }]); seeds--; water.building[1].farm = { productId: sockId, plantTime: now, ripeTime: now+5400 }; return {};
       case 'FarmHarvestRequest': assert.deepEqual(body.buildingId, ['2农田']); delete water.building[1].farm; return { reward: [] };
       case 'ClaimDailyCombGiftRequest': assert.equal(body.instanceId, 1); assert.equal(exactAutomationId(body.activityId), String(row.activityId)); assert.equal(body.giftId, 1000); sub[2].dailyCombGift.boughtGiftId.push(body.giftId); break;
@@ -144,9 +153,10 @@ try {
     else assert(result.results.every(r => r.skipped), JSON.stringify(result));
   }
   assert.equal(sub[0].dailyActive.claimedRewardId, 2);
-  assert.equal(board.progressClaimed, 1);
+  assert.equal(board.progressClaimed, 2);
   assert.equal(calls.length, 14);
-  assert.deepEqual(calls.find(([name]) => name === 'MergePartyMoveRequest')[1], { from: 2, to: 3 });
+  assert.deepEqual(calls.find(([name]) => name === 'MergePartyMoveRequest')[1], { from: 2, to: 1 });
+  assert.equal(board.cell[0].state, 2, '用已解锁棋子合成半锁格上的同级棋子后，目标格解锁');
   const after = await view();
   assert.match(after.tasks.holidayKoi.text, /123/);
   const noOpBaseline = calls.length;
@@ -321,6 +331,37 @@ try {
   assert.deepEqual(basketWrites().slice(4), [['MergePartyProduceRequest', { cellId: 0 }], ['MergePartyHarvestRequest', {}]],
     '一次手动执行能完成种树和一批采摘');
   assert.equal(baskets, 1);
+
+  now += 61;
+  loseMoveReply = false;
+  baskets = 2;
+  board.plot = [1];
+  board.cell = [fixtureCell(10, 1, '饰品1'), fixtureCell(11, 0, '饰品1'), { cellId: 12, state: 2 }];
+  board.collection = [1, 2, 3, 4].map(level => ({ pieceId: '饰品' + level, claimed: true }));
+  board.progressClaimed = 2;
+  const prefix = `holiday:${row.activityId}:${row.startTime}:holidayAtlas:event:`;
+  ledger.reserve({}, {}, {}, { uniqueKey: prefix + digest('tier:1'), details: { request: 'MergePartyClaimProgressRequest' } });
+  sub[0].dailyActive.activeScore = 250;
+  const beforeChain = calls.length;
+  for (const key of ['holidayMerge', 'holidayBasket', 'holidayAtlas', 'holidayActive']) settings.schedule[key] = true;
+  await runLoop(client, protocol, { config, player, usageLedger: ledger, allowMutate: true, rounds: 1,
+    getSettings: () => settings, isEnabled: key => ['holidayMerge', 'holidayBasket', 'holidayAtlas', 'holidayActive'].includes(key) });
+  assert.deepEqual(calls.slice(beforeChain).map(([name]) => name), ['ClaimActivityDailyActiveRewardRequest',
+    'MergePartyHarvestRequest', 'MergePartyMoveRequest', 'MergePartyHarvestRequest', 'MergePartyClaimProgressRequest']);
+  assert.deepEqual(calls.slice(beforeChain).find(([name]) => name === 'MergePartyMoveRequest')[1], { from: 12, to: 10 });
+  assert.equal(board.cell[1].state, 0, '全锁格未参与合成');
+  assert.equal(baskets, 0, '在同一轮先采摘、再解锁腾位，再继续使用剩余采摘篮');
+  assert.equal(board.progressClaimed, 4, '旧序号的待确认记录不会阻塞正确累计档位');
+  assert.equal(sub[0].dailyActive.claimedRewardId, 3, '挂机自动领取已达标的双旦活跃度奖励');
+
+  board.collection = [1, 2, 3, 4, 5, 6].map(level => ({ pieceId: '饰品' + level, claimed: level < 5 }));
+  board.claimedGroup = [];
+  ledger.reserve({}, {}, {}, { uniqueKey: prefix + digest('piece:饰品5'), details: { request: 'MergePartyClaimPieceRequest' } });
+  const beforeAtlas = calls.length;
+  await run('holidayAtlas');
+  assert.equal(board.collection[4].claimed, false);
+  assert.deepEqual(calls.slice(beforeAtlas)[0], ['MergePartyClaimPieceRequest', { pieceId: '饰品6' }]);
+  assert.equal(board.progressClaimed, 6, '单件奖励待确认时继续领取可以核实的清单进度');
   now = row.closeTime;
   assert(!activityEntries(client).some(a => a.id === activityId));
   await assert.rejects(runActivity(client, config, { activityId, taskKey: 'holidayKoi', player, ledger }), /活动已结束/);

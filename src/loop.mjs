@@ -1287,7 +1287,7 @@ export async function runLoop(client, protocol, {
           yield;
           try {
             await runHoliday(client, config, { taskKey, player, ledger: usageLedger, getSettings, scheduler: rewards,
-              enabled: () => active(taskKey), report: serviceReport('tasks', '双旦活动') });
+              enabled: () => active(taskKey), canMerge: () => active('holidayMerge'), report: serviceReport('tasks', '双旦活动') });
           } catch (error) { phaseFailure('tasks', '双旦活动', error, taskKey); }
         }
         if(enabled('festivalSign')||serviceEnabled('festivalFreeGift'))try{await observed(['festivalSign','festivalFreeGift'],()=>claimLinkageFree(client,config,{player,enabled:serviceActive,ledger:usageLedger,report:extraReport}));}catch(error){phaseFailure('tasks','酆都免费奖励',error);}
