@@ -7,7 +7,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'holiday-test-'));
 process.env.CW_DATA_DIR = dir;
 process.env.CW_RESOURCE_AUTO_UPDATE = '0';
 const { activityEntries, activityView, runActivity } = await import('../src/activities.mjs');
-const { holidayKeys, seedId, sockId } = await import('../src/holiday-tasks.mjs');
+const { basketId, holidayKeys, seedId, sockId } = await import('../src/holiday-tasks.mjs');
 const { runHoliday } = await import('../src/holiday.mjs');
 const { runLoop } = await import('../src/loop.mjs');
 const { defaultSettings, validateSettings, createUsageLedger } = await import('../src/automation-settings.mjs');
@@ -35,7 +35,8 @@ try {
     MergePartyAtlasCfg: [{ groupId: '饰品' }],
     MergePartyPieceCfg: [1,2,3,4,5,6].map(i => ({ pieceId: '饰品'+i, name: '物品'+i, groupId: '饰品', type: '普通', level: i, nextId: '饰品'+(i+1) }))
       .concat({ pieceId: '手套5', name: '圣诞帽', groupId: '手套', type: '可交换', level: 5 },
-        { pieceId: '饼干1', groupId: '饼干', type: '普通', level: 1 }),
+        { pieceId: '饼干1', groupId: '饼干', type: '普通', level: 1 },
+        { pieceId: '礼盒1', groupId: '礼盒', name: '圣诞树', type: '生产器', level: 1 }),
     MergePartyRegionCfg: [{ regionId: 1, unlockPiece: '饰品5' }, { regionId: 2, unlockPiece: '饰品6' }],
     MergePartyProgressCfg: [{ count: 2, reward: ['测试', 1] }],
   };
@@ -51,21 +52,23 @@ try {
   sub[1].dailyAccumulateCharge = { todayPaidMoney: 30, claimedDailyCumulativeId: [] };
   sub[2].dailyCombGift = { boughtGiftId: [] };
   sub[3].dailySelectGift = { boughtTimes: {} };
+  sub[5].mergeParty = { cost: { id: basketId, num: 1 } };
   sub[6].cakeDetail = { cakeScore: 31 };
   const row = { type: '双旦活动', activityId: 20261201, startTime: start, openTime: start, closeTime: start + 14*86400, endTime: start+16*86400, season: 3, subActivity: sub };
   const activityId = 'festival:20261201';
-  const board = { collection: [{ pieceId: '饰品1', claimed: false }, { pieceId: '饰品2', claimed: false }], claimedGroup: [], progressClaimed: 0, unlockedRegion: [],
+  const board = { collection: [{ pieceId: '饰品1', claimed: false }, { pieceId: '饰品2', claimed: false }], claimedGroup: [], progressClaimed: 0, unlockedRegion: [], plot: [], stash: [],
     cell: [1,2,3].map(cellId => ({ cellId, state: cellId === 1 ? 1 : 2, piece: { pieceId: '饰品1' } })) };
   const water = { building: [{ buildingId: '1农田', level: 1, farm: { productId: '玉米' } }, { buildingId: '2农田', level: 1 }] };
   const tickets = [], calls = [];
   let seeds = 2, reads = 0, enabled = true, loseExchangeReply = false;
+  let baskets = 0, loseMoveReply = false, delayHarvestPieces = false;
   const client = Object.assign(new EventEmitter().setMaxListeners(32), { protocol, festivals: [row], connected: true, async sendWatch(name, body, { beforeSend } = {}) { beforeSend?.(); await this.request(name, body, 'OkResponse'); return { sent: 1, name }; }, async request(name, body, response, timeout, beforeSend) {
     beforeSend?.();
     assert(protocol[name]?.encode && protocol[response]?.decode, `${name} / ${response}`);
     protocol[name].encode(body).finish();
     if (name === 'OpenRankInfoRequest') return {};
     if (name === 'WeekInfoRequest') return { activityTime: [] };
-    if (name === 'AllItemRequest') return { items: [{ itemId: seedId, num: seeds }] };
+    if (name === 'AllItemRequest') return { items: [{ itemId: seedId, num: seeds }, { itemId: basketId, num: baskets }] };
     if (name === 'DualCombineInfoRequest') { calls.push([name, body]); return { finishOrderCount: 17, orders: [] }; }
     if (name === 'OnWaterRequest') return water;
     if (name === 'MergePartyInfoRequest') { reads++; return { state: structuredClone(board) }; }
@@ -77,6 +80,7 @@ try {
       case 'ClaimCakeLotteryRewardRequest': sub[6].cakeDetail.claimedId = 1; return { claimedId: 1 };
       case 'DrawKoiTicketRequest': tickets.push({ number: 123, source: 1 }); return { activityId: row.activityId, ticket: tickets[0] };
       case 'MergePartyMoveRequest': {
+        if (loseMoveReply) throw Error('模拟合并回执丢失');
         const from = board.cell.find(cell => cell.cellId === body.from), to = board.cell.find(cell => cell.cellId === body.to);
         assert(from !== to && from.state === 2 && to.state === 2 && from.piece.pieceId === to.piece.pieceId);
         const piece = config.tables.MergePartyPieceCfg.data.find(row => row.pieceId === from.piece.pieceId);
@@ -97,6 +101,24 @@ try {
         slot.piece = { pieceId: '饼干1' };
         return {};
       }
+      case 'MergePartyProduceRequest': {
+        const slot = board.cell.find(cell => cell.cellId === body.cellId);
+        assert.equal(slot.state, 2);
+        assert.equal(slot.piece.pieceId, '礼盒1');
+        assert(board.plot.length < 4);
+        delete slot.piece;
+        board.plot.push(1);
+        return { changed: [slot], plot: board.plot };
+      }
+      case 'MergePartyHarvestRequest': {
+        assert.deepEqual(body, {});
+        assert(baskets > 0 && board.plot.length > 0);
+        baskets--;
+        const empty = board.cell.filter(cell => cell.state === 2 && !cell.piece);
+        assert(empty.length >= board.plot.length);
+        if (!delayHarvestPieces) for (const slot of empty.slice(0, board.plot.length)) slot.piece = { pieceId: '饰品1' };
+        return {};
+      }
       case 'MergePartyClaimPieceRequest': board.collection.find(p => p.pieceId === body.pieceId).claimed = true; break;
       case 'MergePartyClaimProgressRequest': board.progressClaimed = body.tier; break;
       case 'FarmPlantRequest': assert.deepEqual(body.args, [{ buildingId: '2农田', productId: sockId }]); seeds--; water.building[1].farm = { productId: sockId, plantTime: now, ripeTime: now+5400 }; return {};
@@ -115,7 +137,7 @@ try {
   assert.deepEqual(calls.map(c => c[0]), ['DualCombineInfoRequest']);
   for (const key of holidayKeys) {
     assert(isActivityTaskAvailable(key, client), key);
-    const manual = ['holidayHarvest','holidayHat'];
+    const manual = ['holidayHarvest','holidayHat','holidayBasket'];
     assert.equal(first.tasks[key].ready, !manual.includes(key), key + ': '+first.tasks[key].text);
     const result = await runActivity(client, config, { activityId, taskKey: key, player, ledger, getSettings: () => settings });
     if (!manual.includes(key)) assert(result.results.every(r => r.ok), JSON.stringify(result));
@@ -216,13 +238,13 @@ try {
   loseExchangeReply = true;
   await run('holidayHat');
   await run('holidayHat');
-  await run('holidayMerge');
+  assert.match((await view()).tasks.holidayHat.text, /前次棋盘操作待游戏确认/);
   assert.deepEqual(partyWrites().slice(partyBaseline), [['MergePartyExchangeRequest', { cellId: 60 }]]);
-  assert.match((await view()).tasks.holidayMerge.text, /前次棋盘操作待游戏确认/);
   const hatSlot = board.cell.find(cell => cell.cellId === 60);
   delete hatSlot.piece;
-  await run('holidayMerge');
-  assert.equal(partyWrites().length, partyBaseline + 1, '只有帽子消失时继续等待饼干到账');
+  const reported = [];
+  await run('holidayHat', { report: entry => reported.push(entry) });
+  assert(reported.every(entry => !entry.ok), '只有帽子消失时继续等待饼干到账');
   board.stash = [{ pieceId: '饼干1' }];
   await run('holidayMerge');
   assert.deepEqual(partyWrites().at(-1), ['MergePartyMoveRequest', { from: 40, to: 41 }]);
@@ -237,12 +259,74 @@ try {
     getSettings: () => settings, isEnabled: key => ['holidayMerge', 'holidayHat'].includes(key) });
   assert.deepEqual(partyWrites().slice(beforeBoardLoop), [['MergePartyMoveRequest', { from: 50, to: 51 }], ['MergePartyExchangeRequest', { cellId: 60 }]],
     '挂机先合并清雪，再将新获得的圣诞帽交给小肥强');
+
+  board.cell = [fixtureCell(1, 2, '饰品1'), fixtureCell(2, 2, '饰品1'), fixtureCell(3, 2, '手套5')];
+  const beforeUnknownMove = partyWrites().length;
+  loseMoveReply = true;
+  await run('holidayMerge');
+  assert.equal((await view()).tasks.holidayHat.ready, true);
+  await run('holidayHat');
+  await run('holidayMerge');
+  assert.deepEqual(partyWrites().slice(beforeUnknownMove), [
+    ['MergePartyMoveRequest', { from: 1, to: 2 }], ['MergePartyExchangeRequest', { cellId: 3 }],
+  ], '合并待确认时仍可交付其他格上的帽子，原合并不会重发');
+  delete board.cell[0].piece;
+  board.cell[1].piece = { pieceId: '饰品2' };
+  await run('holidayMerge');
+
+  const basketWrites = () => calls.filter(([name]) => ['MergePartyProduceRequest', 'MergePartyHarvestRequest'].includes(name));
+  board.cell = [fixtureCell(1, 1, '礼盒1'), fixtureCell(2, 2, '礼盒1'), fixtureCell(3, 2, '礼盒1'),
+    { cellId: 4, state: 2 }, { cellId: 5, state: 2 }];
+  baskets = 1;
+  Object.assign(settings.schedule, { holidayMerge: false, holidayHat: false, holidayHarvest: true, holidayBasket: true });
+  await runLoop(client, protocol, { config, player, usageLedger: ledger, allowMutate: true, rounds: 1,
+    getSettings: () => settings, isEnabled: key => key === 'holidayHarvest' });
+  assert.equal(basketWrites().length, 0, '工坊采摘篮订单开关不会自动消耗背包里的采摘篮');
+  assert.equal((await view()).tasks.holidayBasket.ready, true);
+  await runLoop(client, protocol, { config, player, usageLedger: ledger, allowMutate: true, rounds: 1,
+    getSettings: () => settings, isEnabled: key => key === 'holidayBasket' });
+  assert.deepEqual(basketWrites(), [['MergePartyProduceRequest', { cellId: 2 }],
+    ['MergePartyProduceRequest', { cellId: 3 }], ['MergePartyHarvestRequest', {}]], '先将两棵树种进花坛，再使用一个篮子批量采摘');
+  assert.equal(board.plot.length, 2, '采摘后花坛里的树保留下来');
+  assert.equal((await view()).tasks.holidayBasket.ready, false);
+  assert.equal(baskets, 0);
+
+  baskets = 2;
+  board.cell[3].piece = { pieceId: '饰品1' };
+  assert.match((await view()).tasks.holidayBasket.text, /当前有 1 个/);
+  await run('holidayBasket');
+  assert.equal(basketWrites().length, 3, '棋盘空位不足时不消耗采摘篮');
+  delete board.cell[3].piece;
+  board.cell[0].state = 2;
+  board.cell[0].piece = { pieceId: '手套5' };
+  delayHarvestPieces = true;
+  await run('holidayBasket');
+  await run('holidayHat');
+  assert.equal(board.cell[0].piece.pieceId, '饼干1', '采摘待确认时，其他格上的圣诞帽仍可兑换');
+  await run('holidayBasket');
+  assert.equal(basketWrites().length, 4, '扣减篮子和收到饼干不能确认采摘成功');
+  board.cell[3].piece = { pieceId: '饰品1' };
+  board.cell[4].piece = { pieceId: '饰品1' };
+  const settled = [];
+  await run('holidayBasket', { report: entry => settled.push(entry) });
+  assert(settled.some(entry => entry.ok && entry.status === 'confirmed'), '饰品同步后确认前次采摘');
+  assert.equal(baskets, 1);
+
+  delayHarvestPieces = false;
+  baskets = 2;
+  board.cell = [fixtureCell(0, 2, '礼盒1'), { cellId: 1, state: 2 }, { cellId: 2, state: 2 },
+    { cellId: 3, state: 2 }, { cellId: 4, state: 2 }, { cellId: 5, state: 2 }];
+  const manualBasket = await runActivity(client, config, { activityId, taskKey: 'holidayBasket', player, ledger, getSettings: () => settings });
+  assert(manualBasket.results.every(entry => entry.ok));
+  assert.deepEqual(basketWrites().slice(4), [['MergePartyProduceRequest', { cellId: 0 }], ['MergePartyHarvestRequest', {}]],
+    '一次手动执行能完成种树和一批采摘');
+  assert.equal(baskets, 1);
   now = row.closeTime;
   assert(!activityEntries(client).some(a => a.id === activityId));
   await assert.rejects(runActivity(client, config, { activityId, taskKey: 'holidayKoi', player, ledger }), /活动已结束/);
   row.type = '未来节日'; now = start + 60;
   for (const key of holidayKeys) assert(!isActivityTaskAvailable(key,client));
-  console.log('双旦专项通过：免费领奖、种袜、清雪合并、圣诞帽兑换、挂机接线、棋盘回读与未知结果防重');
+  console.log('双旦专项通过：免费领奖、种袜、清雪合并、圣诞帽兑换、种树采摘、挂机接线、棋盘回读与未知结果防重');
 } finally {
   Date.now = original;
   fs.rmSync(dir, { recursive: true, force: true });

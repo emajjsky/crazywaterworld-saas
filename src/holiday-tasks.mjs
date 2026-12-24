@@ -10,6 +10,7 @@ export const holidayTasks = {
   holidayMerge: [31, '圣诞派对 · 合并同级物品'],
   holidayHarvest: [31, '圣诞派对 · 工坊采摘篮订单优先'],
   holidayHat: [31, '圣诞派对 · 圣诞帽换饼干'],
+  holidayBasket: [31, '圣诞派对 · 使用采摘篮'],
   holidayAtlas: [31, '圣诞派对 · 圣诞清单'],
   holidayScore: [19, '圣诞星愿 · 积分奖励'],
 };
