@@ -360,6 +360,19 @@ try {
     assert.equal(refreshed.status['weekly:4:1:' + (now - 60)].ready, false);
   });
 
+  await test('活动进度只读取已下发且开放的冲榜玩法', async () => {
+    const fixture = activityReadFixture();
+    fixture.game.openRankActivity = { activityTime: [
+      { type: 1, ...window(now - 120, now - 60) },
+      { type: 2, ...window(now + 60, now + 120) },
+      { type: 3, ...window() },
+    ] };
+    const view = await fixture.read();
+    assert.equal(fixture.count('OpenRankInfoRequest'), 1);
+    assert.equal(fixture.count('OpenRankInfoRequest', 3), 1);
+    assert.equal(view.status.openrank.lines.length, 1);
+  });
+
   await test('复用读取失败局限于相关活动，失败也不在同轮重试且下次刷新可恢复', async () => {
     for (const failure of ['WeekOrderInfoRequest', 'AllItemRequest', 'OpenRankInfoRequest:3']) {
       const fixture = activityReadFixture();

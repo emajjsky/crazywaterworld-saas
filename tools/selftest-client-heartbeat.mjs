@@ -144,6 +144,23 @@ try {
     f.client.stop();
   });
 
+  await test('页面关闭后丢弃排队的读操作，同账号的下一次读取仍可完成', async () => {
+    const f = await login();
+    const { promise: hold, resolve } = Promise.withResolvers();
+    const first = f.client.interleaveRead(() => hold);
+    let wanted = true;
+    const closed = f.client.interleaveRead(() => assert.fail('已关闭的页面不能发出游戏请求'), { wanted: () => wanted });
+    const next = f.client.interleaveRead(() => '完成');
+    await Promise.resolve();
+    wanted = false;
+    resolve();
+    await first;
+    assert.equal(await closed, undefined);
+    assert.equal(await next, '完成');
+    assert.equal(f.client.readGate, null);
+    f.client.stop();
+  });
+
   await test('心跳发送异常变为可恢复网络断线，定时器不会向外抛错', async () => {
     const f = await login(); pong(f);
     f.socket.sendError = true;

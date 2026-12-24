@@ -68,8 +68,8 @@ try {
   let seeds = 2, reads = 0, enabled = true, loseExchangeReply = false;
   let baskets = 0, loseMoveReply = false, delayHarvestPieces = false;
   let harvestDrop = '饰品1';
-  let giftTickets = 0, mapOpensSupplies = false, loseTicketReply = false;
-  const cakeHistory = [];
+  let giftTickets = 0, mapOpensSupplies = false, loseTicketReply = false, rejectTenSpins = false;
+  const cakeHistory = [], spinTimes = [];
   const client = Object.assign(new EventEmitter().setMaxListeners(32), { protocol, festivals: [row], connected: true, async sendWatch(name, body, { beforeSend } = {}) { beforeSend?.(); await this.request(name, body, 'OkResponse'); return { sent: 1, name }; }, async request(name, body, response, timeout, beforeSend) {
     beforeSend?.();
     assert(protocol[name]?.encode && protocol[response]?.decode, `${name} / ${response}`);
@@ -91,6 +91,8 @@ try {
         assert.equal(response, 'SpinCakeLotteryResponse');
         assert.equal(exactAutomationId(body.activityId), String(row.activityId));
         assert(body.num > 0 && body.num <= giftTickets);
+        spinTimes.push(now);
+        if (rejectTenSpins && body.num === 10) throw Object.assign(Error('BUSINESS_BLOCKING'), { request: name, prompt: { prompt: 5 } });
         const cake = sub[6].cakeDetail;
         giftTickets -= body.num;
         cakeHistory.unshift({ time: now, rewardId: 21, selectedRewardId: body.selectedReward[1001] });
@@ -490,6 +492,20 @@ try {
   sub[6].cakeDetail.cost = { id: 'RUBY', num: 1 };
   await run('holidayTickets', { ledger: ticketLedger });
   assert.equal(spinCalls().length, 3, '仅使用圣诞礼券');
+
+  giftTickets = 10;
+  rejectTenSpins = true;
+  sub[6].cakeDetail.cost = { id: ticketId, num: 1 };
+  now += 61;
+  const startSpin = spinTimes.length;
+  const firstRoundAt = now, roundTimes = [];
+  await runLoop(client, protocol, { config, player, usageLedger: ticketLedger, allowMutate: true, rounds: 2,
+    everyMs: 60_000, sleep: async ms => { now += ms / 1000; }, onRound: () => roundTimes.push(now),
+    getSettings: () => settings, isEnabled: key => key === 'holidayTickets' });
+  assert.deepEqual(spinCalls().slice(startSpin).map(({ num }) => num), [10, ...Array(10).fill(1)]);
+  assert.deepEqual(spinTimes.slice(startSpin), Array.from({ length: 11 }, (_, index) => firstRoundAt + 5 * index));
+  assert.deepEqual(roundTimes, [firstRoundAt, firstRoundAt + 60], '礼券续跑不需要启动新一轮挂机');
+  assert.equal(giftTickets, 0);
 
   now = row.closeTime;
   assert(!activityEntries(client).some(a => a.id === activityId));

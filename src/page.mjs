@@ -268,7 +268,7 @@ async function call(path, options) {
       const error = new Error(data.error || res.statusText);
       if (data.code) error.code = data.code;
       if (data.fields) error.fields = data.fields;
-      if (data.log) appendLog(data.log);
+      if (data.log) { appendLog(data.log); flushLogBatch(); }
       error.logged = true;
       if (!data.log) reportError(new Error(data.error || ('控制台返回 HTTP ' + res.status)), path, account);
       throw error;
@@ -412,6 +412,7 @@ let logReturnFocus;
 function openJournal() {
   if ($('journal-dialog').open) return;
   closeHelpTip(false); logReturnFocus = document.activeElement;
+  flushLogBatch();
   updateLogSummary();
   document.body.classList.add('has-log-dialog'); $('journal-dialog').showModal();
   const selectedAccount = $('log-account-tabs').querySelector('[aria-pressed=true]');
@@ -469,11 +470,15 @@ featureBar.onkeydown = event => {
 };
 const logClearWatermarks = new Map();
 const logAccountNames = new Map();
+let logNamedAccounts;
 let logClearing = false;
 function logAccountLabel(id) {
   if (!id) return '系统';
-  for (const [key, name] of createLogAccountLabels(accounts)) logAccountNames.set(key, name);
-  return logAccountNames.get(id) || '已移除账号';
+  if (logNamedAccounts?.accounts !== accounts || logNamedAccounts.count !== accounts.length) {
+    logNamedAccounts = { accounts, count: accounts.length, labels: createLogAccountLabels(accounts) };
+    for (const [key, name] of logNamedAccounts.labels) logAccountNames.set(key, name);
+  }
+  return logNamedAccounts.labels.get(id) || logAccountNames.get(id) || '已移除账号';
 }
 function paintLogAccount(badge, id) {
   const label = logAccountLabel(id);
@@ -513,7 +518,7 @@ function clearedLog(entry) {
     return watermark && (entry.id ? entry.id <= watermark.before : entry.t <= watermark.at);
   });
 }
-let guildRefreshTimer;
+let guildRefreshTimer, activityRefreshTimer;
 const featureOrder = new Intl.Collator('zh-CN', { numeric: true });
 function updateFeatureTabs(features, counts) {
   const existing = new Map([...featureBar.children].map(tab => [tab.dataset.logFeature, tab]));
@@ -565,8 +570,9 @@ function updateLogSummary() {
       accountCounts.set('all', accountCounts.get('all') + 1);
       if (row.dataset.account) accountCounts.set(row.dataset.account, (accountCounts.get(row.dataset.account) || 0) + 1);
     }
-    row.hidden = !accountMatches || !levelMatches || !groupMatches || !featureMatches;
-    if (!row.hidden) count++;
+    const hidden = !accountMatches || !levelMatches || !groupMatches || !featureMatches;
+    if (row.hidden !== hidden) row.hidden = hidden;
+    if (!hidden) count++;
   }
   for (const button of $('log-account-tabs').children) {
     const selected = button.dataset.logAccount === logAccount;
@@ -628,9 +634,43 @@ function createLogRow(entry) {
   row.appendChild(body);
   return row;
 }
+const logRowsById = new Map();
+let pendingLogs = [], logBatchTimer;
 function appendLog(entry) {
+  pendingLogs.push(entry);
+  logBatchTimer ??= setTimeout(flushLogBatch, 16);
+}
+function forgetLogRow(row) {
+  seen.delete(row.logEntry.id);
+  if (row.dataset.rowId) logRowsById.delete(row.dataset.rowId);
+  row.remove();
+}
+function flushLogBatch() {
+  clearTimeout(logBatchTimer);
+  logBatchTimer = undefined;
+  if (!pendingLogs.length) return;
+  const batch = pendingLogs;
+  pendingLogs = [];
+  const visible = $('journal-dialog').open && !document.hidden;
+  const atTop = visible && logEl.scrollTop < 30;
+  const top = visible && !atTop ? logEl.getBoundingClientRect().top : null;
+  const anchor = top === null ? null : Array.prototype.find.call(logEl.children,
+    row => !row.hidden && row.getBoundingClientRect().bottom > top);
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  let refreshGathering = false;
+  for (const entry of batch) if (applyLogEntry(entry)) refreshGathering = true;
+  if ($('journal-dialog').open) updateLogSummary();
+  else $('log-top-count').textContent = logEl.childElementCount;
+  if (refreshGathering) renderResourceLogs();
+  if (atTop) logEl.scrollTop = 0;
+  else if (anchor) {
+    const visibleAnchor = anchor.isConnected ? anchor : logRowsById.get(anchor.dataset.rowId);
+    if (visibleAnchor && !visibleAnchor.hidden) logEl.scrollTop += visibleAnchor.getBoundingClientRect().top - anchorTop;
+  }
+}
+function applyLogEntry(entry) {
   if (clearedLog(entry) || entry.id && seen.has(entry.id)) return;
-  const previous = entry.rowId && [...logEl.children].find(row => row.dataset.rowId === String(entry.rowId));
+  const previous = entry.rowId && logRowsById.get(String(entry.rowId));
   if (previous && previous.logEntry.id >= entry.id) return;
   if (entry.reuseDetail) {
     if (!previous) {
@@ -642,17 +682,15 @@ function appendLog(entry) {
   }
   if (entry.id) seen.add(entry.id);
   if (entry.account && entry.accountName) logAccountNames.set(entry.account, entry.accountName);
-  const atTop = logEl.scrollTop < 30;
-  const anchor = [...logEl.children].find(row => !row.hidden && row.getBoundingClientRect().bottom > logEl.getBoundingClientRect().top);
-  const anchorTop = anchor?.getBoundingClientRect().top;
   const reuse = previous && previous.logEntry.level === entry.level && previous.logEntry.category === entry.category
     && previous.logEntry.feature?.key === entry.feature?.key;
   const row = reuse ? previous : createLogRow(entry);
   const wasOpen = previous && previous.querySelector('details')?.open;
   if (previous) {
-    seen.delete(previous.logEntry.id);
-    if (!reuse) previous.remove();
+    if (reuse) seen.delete(previous.logEntry.id);
+    else forgetLogRow(previous);
   }
+  if (row.dataset.rowId) logRowsById.set(row.dataset.rowId, row);
   row.logEntry = entry;
   row.querySelector('time').textContent = logTime.format(entry.t);
   const repeats = entry.extra?.waitKey && entry.count > 1 ? '（累计 '+entry.count+' 次，时间为最后检查）' : '';
@@ -669,20 +707,12 @@ function appendLog(entry) {
     const detailText = details.querySelector('.log-detail-text');
     if (detailText.textContent !== entry.detail) detailText.textContent = entry.detail;
   } else details?.remove();
-  const next = [...logEl.children].find(item => item !== row && (entry.t > item.logEntry.t ||
+  const next = Array.prototype.find.call(logEl.children, item => item !== row && (entry.t > item.logEntry.t ||
     entry.t === item.logEntry.t && (entry.id || Infinity) > (item.logEntry.id || 0)));
   if (!row.isConnected || row.nextElementSibling !== (next || null)) logEl.insertBefore(row, next || null);
-  while (logEl.childElementCount > 400) {
-    seen.delete(logEl.lastChild.logEntry.id);
-    logEl.lastChild.remove();
-  }
-  updateLogSummary();
-  if (entry.account === current && entry.category === 'gather') renderResourceLogs();
-  if (atTop) logEl.scrollTop = 0;
-  else if (anchor) {
-    const visibleAnchor = anchor === previous ? row : anchor;
-    if (visibleAnchor.isConnected) logEl.scrollTop += visibleAnchor.getBoundingClientRect().top - anchorTop;
-  }
+  const evicted = logEl.childElementCount > 400 ? logEl.lastChild : null;
+  if (evicted) forgetLogRow(evicted);
+  return [entry, evicted?.logEntry].some(log => log?.category === 'gather' && log.account === current);
 }
 function clearLogBefore(data) {
   const key = data.scope === 'all' ? 'all' : data.account;
@@ -691,8 +721,7 @@ function clearLogBefore(data) {
   logClearWatermarks.set(key, { before: Math.max(previous?.before || 0, data.before || 0), at: Math.max(previous?.at || 0, data.at || 0) });
   for (const row of [...logEl.children]) {
     if (clearedLog(row.logEntry)) {
-      seen.delete(row.logEntry.id);
-      row.remove();
+      forgetLogRow(row);
     }
   }
   updateLogSummary();
@@ -717,6 +746,7 @@ function reportError(error, context, account = current) {
   const reason = raw === 'Failed to fetch' ? '无法连接本地控制台，请检查控制台是否仍在运行' : raw;
   appendLog({ t: Date.now(), account, level: 'error', message: (action ? action + '失败：' : '') + reason,
     detail: api ? context + ' · ' + raw : undefined });
+  flushLogBatch();
   if (error instanceof Error) error.logged = true;
 }
 window.addEventListener('unhandledrejection', (event) => { reportError(event.reason); event.preventDefault(); });
@@ -753,9 +783,13 @@ function subscribe() {
     if (account === current) void refreshSavedLineups();
   });
   stream.addEventListener('activities-changed', event => {
-    if (JSON.parse(event.data).account === current && snapshot.connected && !$('tab-activities').classList.contains('hidden')) {
-      void refreshActivities();
-    }
+    const { account } = JSON.parse(event.data);
+    if (account !== current || !snapshot.connected || $('tab-activities').classList.contains('hidden')) return;
+    if (activityRefreshTimer) return;
+    activityRefreshTimer = setTimeout(() => {
+      activityRefreshTimer = null;
+      if (account === current && snapshot.connected && !$('tab-activities').classList.contains('hidden')) void refreshActivities();
+    }, 250);
   });
   stream.addEventListener('guild-aid-changed', event => {
     const account = JSON.parse(event.data).account;
@@ -770,9 +804,10 @@ function subscribe() {
   stream.onmessage = (event) => {
     const entry = JSON.parse(event.data);
     appendLog(entry);
-    if ((entry.extra?.pauseChanged || entry.extra?.loginBlocked) && entry.account === current) void loadAccounts(false);
-    if (entry.extra?.worldUpdated && entry.account === current && Date.now() - entry.t < 10_000) refreshWorldUpdate(entry.extra.worldUpdateId);
-    if (entry.extra?.lineupChanged && entry.account === current && Date.now() - entry.t < 10_000) void refreshSavedLineups();
+    if (entry.account !== current || Date.now() - entry.t >= 10_000) return;
+    if (entry.extra?.pauseChanged || entry.extra?.loginBlocked) void refreshAccountStatuses();
+    if (entry.extra?.worldUpdated) refreshWorldUpdate(entry.extra.worldUpdateId);
+    if (entry.extra?.lineupChanged) void refreshSavedLineups();
   };
 }
 

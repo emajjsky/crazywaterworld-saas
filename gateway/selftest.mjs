@@ -424,6 +424,10 @@ await test('HTTP：用户从余额分配和续期，重复确认只扣一次余�
     assert.equal(proxied.accounts.length, 1);
     assert.equal(proxied.accounts[0].platformQuota.days, 3);
     assert.equal(proxied.accounts[0].platformQuota.valid, true);
+    const settings = await fetch(`${userBase}/api/settings?account=acc1`, { headers: { ...userJar.header(), 'accept-encoding': 'gzip' } });
+    assert.equal(settings.status, 200);
+    assert.equal(settings.headers.get('content-encoding'), 'gzip');
+    assert.ok((await settings.json()).settings.loop);
     const currentExpiry = proxied.accounts[0].platformQuota.expiresOn;
     const renew = (days, expectedExpiresOn) => jsonRequest(userBase, '/platform/api/account-quota', 'POST', {
       accountId: 'acc1', days, expectedExpiresOn, confirm: true,

@@ -239,9 +239,10 @@ export class GameClient extends EventEmitter {
   // 页面只读请求插在队列任务的两次请求之间：先拦住新的普通请求，等在途请求都有结果再发送。
   // PromptResponse 没有请求编号，必须保持同一时刻只有一方在途，拒绝才不会记到别的请求头上。
   // 只能用于不改变游戏状态的读取。
-  interleaveRead(work, { whileCurrent } = {}) {
+  interleaveRead(work, { whileCurrent, wanted } = {}) {
     const run = async () => {
-      if (whileCurrent && !whileCurrent()) return;
+      const obsolete = () => (whileCurrent && !whileCurrent()) || wanted?.() === false;
+      if (obsolete()) return;
       let open;
       this.readGate = new Promise((resolve) => { open = resolve; });
       const deadline = Date.now() + READ_GATE_LIMIT_MS;
@@ -251,10 +252,10 @@ export class GameClient extends EventEmitter {
       const limit = whileCurrent ? null : setTimeout(release, READ_GATE_LIMIT_MS);
       try {
         while (this.connected && Date.now() < deadline && (this.pending.length || this.watchers.length)) {
-          if (whileCurrent && !whileCurrent()) return;
+          if (obsolete()) return;
           await sleep(5);
         }
-        if (whileCurrent && (!whileCurrent() || !this.connected || this.pending.length || this.watchers.length)) return;
+        if (obsolete() || whileCurrent && (!this.connected || this.pending.length || this.watchers.length)) return;
         return await readScope.run(this, work);
       } finally {
         release();

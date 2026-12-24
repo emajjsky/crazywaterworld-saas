@@ -833,12 +833,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   function readJob(session, work, options) {
     if (closing || session.connectionDrain) return Promise.reject(new Error('账号正在结束当前挑战并恢复阵容，请稍后操作'));
     const client = session.client, generation = session.generation;
+    const wanted = options?.wanted;
+    const start = () => wanted?.() === false ? undefined : work();
     if (!session.queueTail || !client?.connected || !client.interleaveRead
-      || session.connecting || session.syncingProduction || session.productionSyncRequired) return enqueue(session, work, undefined, options);
+      || session.connecting || session.syncingProduction || session.productionSyncRequired) return enqueue(session, start, undefined, options);
     return client.interleaveRead(() => {
       if (closing || session.connectionDrain || session.paused || generation !== session.generation) throw new Error('账号已暂停，已取消排队操作');
-      return work();
-    });
+      return start();
+    }, { wanted });
   }
 
   function progressionJob(session, account, key, label, action, { read = false, shouldStart, checkSettings = !read } = {}) {
@@ -4106,11 +4108,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const options = () => ({ player, enabled, getSettings: () => session.preferences, ledger: usageFor(session), protocol: protocolFor(client) });
         res.setHeader('cache-control', 'no-store');
         if (!payload) {
-          json(await readJob(session, async () => {
+          const wanted = () => !res.destroyed;
+          const view = await readJob(session, async () => {
             current();
-            const view = await readHomeland(client, loadConfigSafe(), options());
-            current(); return view;
-          }, { recoverFormation: false }));
+            return readHomeland(client, loadConfigSafe(), { ...options(), enabled: () => wanted() && enabled() });
+          }, { recoverFormation: false, wanted });
+          if (wanted()) json(view);
         } else {
           json(await enqueue(session, async () => {
             current();
@@ -5652,6 +5655,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
       json({ error: 'not found' }, 404);
     } catch (error) {
+      if (req.method === 'GET' && res.destroyed) return;
       const entry = emit(scoped, 'error', (operationLabels[parsed.pathname] ?? '控制台操作') + '失败：' + error.message, { diagnostic: route });
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 400;
       json({ error: error.message, code: error.code, ...(error.fields ? { fields: error.fields } : {}), log: entry }, status);

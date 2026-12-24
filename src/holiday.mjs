@@ -24,6 +24,8 @@ const waiting = text => ({ text, ready: false });
 const offer = (text, op) => ({ text, ready: true, op });
 const unconfirmed = '当前进度或配置尚未同步';
 const prizeNames = ['', '双旦豪礼', '一等奖', '二等奖', '三等奖', '参与奖'];
+const BUSINESS_BLOCKING = 5;
+const singleSpinScope = new WeakMap();
 const ticketNumber = num => Number.isSafeInteger(num) && num > 0 && num < 100000 ? String(num) : null;
 const assets = (config, items) => (items ?? []).map(([id, count]) =>
   `${config?.materialName?.(id) || id.replace('活动26双旦_', '')} ×${count}`).join('、');
@@ -102,7 +104,8 @@ async function runHolidayTickets(client, config, { row, sub, player, ledger, all
     defer(60);
     return emit({ skipped: true, reason: '当前赛季的星愿奖池尚未同步' });
   }
-  const num = scheduler && view.tickets >= view.cost * 10 ? 10 : 1;
+  const num = scheduler && singleSpinScope.get(client) !== scope && view.tickets >= view.cost * 10 ? 10 : 1;
+  let retrySingle = false;
   const canSend = () => allowed() && sub.cakeDetail === cake && cakeCost(sub) === view.cost && (cake.times ?? 0) === times;
   const reply = await claimOnce(client, { ledger, key: scope + times, request, response, enabled: canSend,
     body: { activityId, selectedReward, num }, title: `圣诞星愿 · 许愿 ${num} 次`, details: { times, tickets: view.tickets },
@@ -110,8 +113,17 @@ async function runHolidayTickets(client, config, { row, sub, player, ledger, all
       if (!canSend()) throw Object.assign(Error('星愿状态已变化'), { notSent: true });
     },
     verify: result => positive(result.actualNum) && result.actualNum <= num && natural(result.score),
-    report: entry => emit(entry.status === 'unknown' && scheduler
-      ? { skipped: true, reason: '圣诞星愿进度正在同步，挂机会继续检查' } : entry),
+    onRejected(error) {
+      if (num === 10 && error.request === request && error.prompt?.prompt === BUSINESS_BLOCKING) {
+        singleSpinScope.set(client, scope);
+        retrySingle = true;
+      }
+    },
+    report(entry) {
+      if (retrySingle) return emit({ skipped: true, reason: '服务器拒绝本次十连，挂机将重新核对库存和进度后尝试单次许愿' });
+      emit(entry.status === 'unknown' && scheduler
+        ? { skipped: true, reason: '圣诞星愿进度正在同步，挂机会继续检查' } : entry);
+    },
   });
   if (reply) {
     cake.times = natural(reply.times) && reply.times > times ? reply.times : times + reply.actualNum;
@@ -120,7 +132,8 @@ async function runHolidayTickets(client, config, { row, sub, player, ledger, all
     if (natural(reply.topTimes)) cake.topTimes = reply.topTimes;
     scheduler?.clearTask('holidayScore');
   }
-  defer(reply && view.tickets >= (reply.actualNum + 1) * view.cost ? 5 : 60);
+  defer(retrySingle || reply && view.tickets >= (reply.actualNum + 1) * view.cost ? 5 : 60);
+  return Boolean(reply);
 }
 
 // 不复用联动礼包的 packId 去重：两期特惠都使用 1000，但发放不同的物品。

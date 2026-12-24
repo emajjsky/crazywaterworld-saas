@@ -509,6 +509,8 @@ export async function runLoop(client, protocol, {
     const allowDaily = (id, action) => !(getSettings() && action.request === 'ClickGoldRequest' && !action.body.free) && enabled(dailyTaskKey(id, action));
     const allowWorld = (kind, step) => step?.farmSeedSupply ? enabled('farm') : enabled(worldTaskKey(kind));
     const active = key => !!isEnabled && selected(key) && runtimeActive();
+    const holidayTicketsNext = () => rewards && selected('holidayTickets')
+      ? (rewards.scheduledAt('holidayTickets') ?? 0) * 1000 - (client.serverClockOffsetMs || 0) : Infinity;
     const aliases = { festivalActiveRewards:['festivalActive'], battleReportRewards:['campaignReports'],
       weekSupplyFree:['weekChipFree','weekUniqueFree'],
       merchantRewards:['tradeTasks'], festivalFreeGift:['festivalGifts'],
@@ -741,6 +743,19 @@ export async function runLoop(client, protocol, {
       else observeStep(key, entry);
       if (entry.skipped) serviceWait.set(key, entry.reason); else serviceWait.delete(key);
     };
+    async function checkHolidayTickets() {
+      if (holidayTicketsNext() > Date.now()) return;
+      rewards.defer('holidayTickets', rewards.now() + 60);
+      const report = serviceReport('tasks', '双旦活动');
+      try {
+        const spent = await runHoliday(client, config, { taskKey: 'holidayTickets', player, ledger: usageLedger, getSettings,
+          scheduler: rewards, enabled: () => active('holidayTickets'), report });
+        if (spent && enabled('holidayScore')) {
+          await runHoliday(client, config, { taskKey: 'holidayScore', player, ledger: usageLedger, getSettings,
+            scheduler: rewards, enabled: () => active('holidayScore'), report });
+        }
+      } catch (error) { phaseFailure('tasks', '双旦活动', error, 'holidayTickets'); }
+    }
     let pirateChecked = false;
     const challengeOptions = { player, getSettings, state: challengeRun, ledger: usageLedger, executeBattle,
       enabled: () => !stop.aborted && runtimeActive() && client.connected !== false, isStageBusy, isTrialBusy, isPirateBusy,
@@ -1285,7 +1300,7 @@ export async function runLoop(client, protocol, {
         const boardTask = holidayBoardKeys.find(enabled);
         for (const taskKey of holidayKeys) {
           const board = holidayBoardKeys.includes(taskKey);
-          if (taskKey === 'holidayHarvest' || (board ? taskKey !== boardTask : !enabled(taskKey))) continue;
+          if (taskKey === 'holidayHarvest' || taskKey === 'holidayTickets' || (board ? taskKey !== boardTask : !enabled(taskKey))) continue;
           yield;
           try {
             await runHoliday(client, config, { taskKey, player, ledger: usageLedger, getSettings, scheduler: rewards,
@@ -1650,13 +1665,14 @@ export async function runLoop(client, protocol, {
       if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext()),
+      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(), holidayTicketsNext()),
       runPending: async () => {
         await checkGuildShip();
         await checkMeritDue();
         if (mainScanNext() <= Date.now()) await checkDispatch();
         await checkWorldOnline();
         await checkOnline();
+        await checkHolidayTickets();
         await checkHomeland();
       },
       afterStep: () => checkFactoryDue({ checkpoint: true }),
@@ -1688,7 +1704,7 @@ export async function runLoop(client, protocol, {
           );
           const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
-            antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
+            antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck(), holidayTicketsNext());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
           if (!scheduler.active() || Date.now() >= waitStartedAt + getEveryMs()) break;
           if (worldActivityAt <= Date.now()) { extendedAt = 0; break; }
@@ -1702,6 +1718,7 @@ export async function runLoop(client, protocol, {
           await scheduler.runDue('onlineRewards', onlineNext, checkOnline);
           await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
           await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
+          await scheduler.runDue('holidayTickets', holidayTicketsNext, checkHolidayTickets);
           await scheduler.runDue('homeland', homelandNext, checkHomeland);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();
           if (factorySchedule.due() || checkUpgrade) {

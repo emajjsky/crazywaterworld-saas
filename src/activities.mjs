@@ -378,11 +378,15 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
     });
   }
   await safely('openrank', async () => {
+    const time = serverNow(client);
+    const schedule = client.openRankActivity?.activityTime;
+    const known = Array.isArray(schedule);
+    const windows = known ? schedule.filter(row => row.startTime <= time && time < row.endTime) : [];
+    const candidates = known ? openRanks.filter(rank => windows.some(row => row.type === rank.type)) : openRanks;
     const ranks = [];
-    for (const rank of openRanks) ranks.push(await openRankState(client, config, player, rank));
+    for (const rank of candidates) ranks.push(await openRankState(client, config, player, rank));
     const open = ranks.filter(rank => rank.open);
     if (!open.length) return;
-    const windows = (client.openRankActivity?.activityTime ?? []).filter(row => row.startTime <= serverNow(client) && serverNow(client) < row.endTime);
     activities.push({ id: 'openrank', kind: 'limited', name: '开服冲榜', taskKeys: ['openRankRewards'],
       startTime: windows.length ? Math.min(...windows.map(row => row.startTime)) : null, endTime: Math.max(...open.map(rank => rank.endTime)) });
     put('openrank', open.map(rank => rank.name + ' ' + rank.progress + ' 分' + (rank.me?.rank ? ' · 第 ' + rank.me.rank + ' 名' : '') + ' · 已领 ' + rank.got + '/' + rank.total + ' 档' + (rank.ready.length ? '（可领 ' + rank.ready.length + ' 档）' : '')), open.some(rank => rank.ready.length > 0));

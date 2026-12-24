@@ -51,6 +51,9 @@ const CAPTURE_IDLE_STATE = {
 export function createGatewayProxy({ manager }) {
   const proxy = httpProxy.createProxyServer({ changeOrigin: true, ws: false, selfHandleResponse: true });
 
+  proxy.on('proxyReq', (proxyReq, _req, res) => {
+    res.once('close', () => { if (!res.writableFinished) proxyReq.destroy(); });
+  });
   proxy.on('proxyRes', (proxyRes, req, res) => {
     const type = String(proxyRes.headers['content-type'] || '');
     if (req.__gwStripExport && type.includes('application/json')) {
@@ -89,6 +92,7 @@ export function createGatewayProxy({ manager }) {
   });
 
   proxy.on('error', (err, req, res) => {
+    if (res.destroyed) return;
     if (res.headersSent) {
       res.end();
       return;
@@ -192,7 +196,9 @@ export function createGatewayProxy({ manager }) {
     }
     const entry = workerFor(req, res, user);
     if (!entry) return;
-    proxy.web(req, res, { target: `http://127.0.0.1:${entry.port}`, headers: { 'accept-encoding': 'identity' } });
+    // 页面脚本需要重写，普通 API 保留浏览器的压缩协商。
+    const headers = pathname.startsWith('/api/') ? undefined : { 'accept-encoding': 'identity' };
+    proxy.web(req, res, { target: `http://127.0.0.1:${entry.port}`, headers });
   }
 
   return { handle };

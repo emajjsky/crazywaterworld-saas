@@ -268,6 +268,7 @@ try {
     const now = Date.now();
     for (let index = 0; index < 450; index++) appendLog({ id: 10000 + index, t: now + index, account: index % 2 ? 'logs-a' : 'logs-b', category: 'production', level: 'info', message: '缓存容量检查' + index });
   });
+  await page.locator('#log .log-message').filter({ hasText: '缓存容量检查449' }).waitFor();
   assert.equal(await page.locator('#log .row').count(), 400);
   assert.equal(await page.locator('#log-top-count').textContent(), '400');
   await page.locator('#log-account-tabs [data-log-account="logs-a"]').click();
@@ -278,11 +279,12 @@ try {
     const row = [...logEl.children].find(item => !item.hidden && item.getBoundingClientRect().bottom > logEl.getBoundingClientRect().top);
     const before = row.getBoundingClientRect().top;
     appendLog({ id: 10500, t: Date.now() + 1000, account: 'logs-a', category: 'production', level: 'info', message: '浏览历史期间的新记录' });
+    flushLogBatch();
     return Math.abs(row.getBoundingClientRect().top - before);
   });
   assert(scrolled <= 1, '新日志不应打断正在查看的历史位置');
   await page.locator('#log-account-tabs [data-log-account="all"]').click();
-  await page.evaluate(() => { seen.clear(); clear(logEl); updateLogSummary(); });
+  await page.evaluate(() => { for (const row of [...logEl.children]) forgetLogRow(row); updateLogSummary(); });
   app.emit(a, 'info', '工厂完成木板生产', { category: 'production' });
   app.emit(b, 'warn', '城战舰队等待维修', { category: 'alliance' });
   app.emit(null, 'info', '系统资源检查完成');
