@@ -533,7 +533,7 @@ export async function runLoop(client, protocol, {
             summary.world.results.push(entry);
             if (entry.status === 'confirmed') summary.world.planned++;
             stepLog('world')({ ...entry, title: entry.message });
-            const state = entry.status === 'pending' ? 'pending' : entry.status === 'confirmed' ? 'ok' : 'waiting';
+            const state = entry.status === 'confirmed' ? 'ok' : 'waiting';
             rewards?.observe(entry.taskKey ?? 'homeland.enabled', entry.message, state);
             if (entry.taskKey && entry.taskKey !== 'homeland.enabled') rewards?.observe('homeland.enabled', entry.message, state);
           } });

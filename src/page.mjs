@@ -2469,13 +2469,42 @@ function renderResourceLogs() {
 
 let worldVersion = 0, worldRead = null, displayedWorldAccount;
 $('resource-page-refresh').onclick = () => refreshManualWorld(true);
-$('farm-page-refresh').onclick = () => refreshManualWorld(true);
+$('farm-page-refresh').onclick = () => refreshFarmPage(true);
+let farmRead, farmSnapshot;
+function refreshFarmPage(force = false) {
+  if ($('tab-farm').classList.contains('hidden')) return;
+  const account = current;
+  const available = account && snapshot.connected && !snapshot.paused && !disconnected.has(account);
+  if (!available || farmRead?.account !== account) farmRead?.controller.abort();
+  if (!available || farmSnapshot?.account !== account) farmSnapshot = null;
+  if (!available) { renderFarmPage(null); return; }
+  if (farmRead?.account === account && !farmRead.controller.signal.aborted) return farmRead.job;
+  renderFarmPage(farmSnapshot?.data);
+  const revision = snapshot.productionRevision ?? 0;
+  if (!force && farmSnapshot?.revision === revision && Date.now() - farmSnapshot.at < 3000) return;
+  const controller = new AbortController();
+  const flight = farmRead = { account, controller, job: null };
+  const update = () => !controller.signal.aborted && current === account && !$('tab-farm').classList.contains('hidden');
+  flight.job = call('/api/world?view=farm', { signal: controller.signal }).then(data => {
+    if (!update()) return;
+    farmSnapshot = { account, revision, data, at: Date.now() };
+    renderFarmPage(data);
+  }, () => {
+    if (update()) $('farm-page-status').textContent = '农田数据读取失败，请重试';
+  }).finally(() => { if (farmRead === flight) farmRead = null; });
+  return flight.job;
+}
 let displayedWorldProductionRevision = null, nextWorldRefresh = 0;
 const recentWorldUpdates = new Map();
 function refreshChangedManualWorld() {
+  if (!$('tab-farm').classList.contains('hidden')) {
+    if (!document.hidden && !$('modal').open && (!snapshot.connected || farmSnapshot?.account !== current
+      || farmSnapshot?.revision !== (snapshot.productionRevision ?? 0))) return refreshFarmPage();
+    return;
+  }
   if (document.hidden || $('modal').open || worldRead || !current || !snapshot.connected || snapshot.paused || disconnected.has(current)
     || $('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')
-      && $('tab-resource').classList.contains('hidden') && $('tab-farm').classList.contains('hidden')
+      && $('tab-resource').classList.contains('hidden')
     || Date.now() < nextWorldRefresh) return;
   if (displayedWorldAccount !== current || !lastWorldData
     || displayedWorldProductionRevision !== (snapshot.productionRevision ?? 0)) return refreshManualWorld(true);
@@ -2501,8 +2530,16 @@ async function loadManualProductionPlan() {
 }
 
 function refreshManualWorld(force = false) {
+  if (!$('tab-farm').classList.contains('hidden')) {
+    if (worldRead) {
+      worldRead.controller.abort();
+      worldRead = null;
+      worldVersion++;
+    }
+    return refreshFarmPage(force);
+  }
   if ($('tab-manual').classList.contains('hidden') && $('tab-inventory').classList.contains('hidden')
-    && $('tab-resource').classList.contains('hidden') && $('tab-farm').classList.contains('hidden')) {
+    && $('tab-resource').classList.contains('hidden')) {
     if (force) { worldVersion++; worldRead = null; }
     return;
   }
@@ -2530,7 +2567,8 @@ function refreshManualWorld(force = false) {
   }
   const version = ++worldVersion;
   nextWorldRefresh = Date.now() + 3000;
-  const read = worldRead = { account, again: false };
+  const controller = new AbortController();
+  const read = worldRead = { account, again: false, controller };
   const isCurrent = () => version === worldVersion && current === account;
   $('world-view').textContent = '';
   read.job = (async () => {
@@ -2538,7 +2576,7 @@ function refreshManualWorld(force = false) {
       read.again = false;
       const requestedRevision = snapshot.productionRevision ?? 0;
       try {
-        const data = await call('/api/world?view=buildings');
+        const data = await call('/api/world?view=buildings', { signal: controller.signal });
         if (!isCurrent()) break;
         if (read.again) continue;
         for (const [key, state] of pendingProductionSpeeds) {
@@ -3436,6 +3474,7 @@ function activateConsolePage(button, resource = selectedResource) {
     for (const section of document.querySelectorAll('main > section')) {
       section.classList.toggle('hidden', section.id !== 'tab-' + target);
     }
+    if (target !== 'farm') farmRead?.controller.abort();
     refreshProgression();
     if (button.dataset.tab === 'overview') {refreshOverview();refreshLoop();}
     if (isResource && resource === 'inventory') {

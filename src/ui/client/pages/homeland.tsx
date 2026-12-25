@@ -66,7 +66,7 @@ function Homeland({ account }: { account: string }) {
       try {
         const previous = pending.get(account);
         if (previous) {
-          const message = await previous.catch(() => "前次操作结果待核对");
+          const message = await previous.catch(() => "脚本将自动核对前次操作");
           if (!controller.signal.aborted) setNotice(message);
         }
         controller.signal.throwIfAborted();
@@ -134,7 +134,7 @@ function Homeland({ account }: { account: string }) {
     } catch (error) {
       if (alive.current)
         setNotice(
-          error instanceof Error ? error.message : "操作结果待确认，请刷新核对",
+          error instanceof Error ? error.message : "脚本将自动核对操作结果",
         );
     } finally {
       pending.delete(account);
@@ -187,8 +187,8 @@ function Homeland({ account }: { account: string }) {
         <>
           {data.pending.length > 0 && (
             <p role="alert">
-              前次操作待确认：{data.pending.join("、")}
-              。刷新后会重新核对，确认前暂停后续家园操作。
+              脚本正在自动核对{data.pending.join("、")}
+              。其他家园操作可继续执行。
             </p>
           )}
           <Card className="gap-0 py-0 max-md:py-0">

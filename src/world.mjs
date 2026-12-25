@@ -340,7 +340,7 @@ function rememberResidentOrders(session, orders) {
 
 // 只读探测：一次拉齐海面状态、库存、资源田、舰队。
 export async function surveyWorld(client, protocol, { config = null, player = null, includeWeekOrder = true, includeCargo = false,
-  ordersOnly = false, buildingsView = false, includeProductionTiming = true, includeInventoryCaps = false, timeout = 8000 } = {}) {
+  ordersOnly = false, buildingsView = false, farmView = false, includeProductionTiming = true, includeInventoryCaps = false, timeout = 8000 } = {}) {
   const get = async (name) => {
     const responseName = `${name.slice(0, -7)}Response`;
     if (!protocol[name] || !protocol[responseName]) return null;
@@ -356,13 +356,31 @@ export async function surveyWorld(client, protocol, { config = null, player = nu
     }
   };
 
-  const orderSession = trackResidentOrders(client);
+  const orderSession = farmView ? null : trackResidentOrders(client);
   let farmState;
   // A later round may only harvest, with no new spending to invoke the guard.
   // Capture old attempts before the ordered world/inventory reads below.
-  try { if (player) farmState = captureFarmMaterialState(player); } catch { /* Incomplete preview identity cannot settle writes. */ }
+  try { if (player && !farmView) farmState = captureFarmMaterialState(player); } catch { /* Incomplete preview identity cannot settle writes. */ }
   const water = await get('OnWaterRequest');
   if (!water) throw new Error('拿不到 OnWaterResponse，无法探测海面');
+  if (farmView) {
+    if (!Array.isArray(water.building)) throw Error('农田地块尚未同步');
+    const bag = await get('AllItemRequest');
+    let stock;
+    try { stock = farmInventory(bag); } catch { /* 仍可展示地块，库存显示为未同步。 */ }
+    const resolveType = makeTypeResolver(config);
+    const levels = new Map(water.building.map(row => [row.buildingId, row.level ?? 0]));
+    const buildings = water.building.filter(row => resolveType(row.buildingId) === '农田')
+      .map(row => ({ ...row, level: row.level ?? 0, type: '农田' }));
+    for (const row of rowsOf(config, 'BuildingUnlockCfg')) {
+      if (row.buildingType === '农田' && !levels.has(row.buildingId) && row.playerLevel <= (player?.level ?? 1)
+        && (row.condition ?? []).every(([id, level]) => (levels.get(id) ?? 0) >= level)) {
+        buildings.push({ buildingId: row.buildingId, level: 0, type: '农田' });
+      }
+    }
+    return { buildings, serverNow: Math.floor((Date.now() + (client.serverClockOffsetMs || 0)) / 1000),
+      stockKnown: !!stock, have: id => stock?.get(id) ?? 0 };
+  }
   const orderKeys = rememberResidentOrders(orderSession, water.workerOrder ?? []);
   const readCaps = includeInventoryCaps && !ordersOnly;
   const [itemList, resourceList, resFields, fleets, capacityEffects] = await Promise.all([

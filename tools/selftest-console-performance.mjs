@@ -11,7 +11,7 @@ import zlib from 'node:zlib';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-performance-'));
 process.env.CW_DATA_DIR = dir;
 process.env.CW_CONFIG_PACK = path.join(dir, 'config.json');
-fs.writeFileSync(process.env.CW_CONFIG_PACK, '[]');
+fs.writeFileSync(process.env.CW_CONFIG_PACK, JSON.stringify([[0, 'BuildingCfg', { data: [{ buildingType: '农田', name: '农田' }] }]]));
 
 const { GameClient } = await import('../src/client.mjs');
 const { createLoopScheduler } = await import('../src/loop-scheduler.mjs');
@@ -322,6 +322,33 @@ await test('页面读取在队列空闲时照常走账号队列', async () => {
   await response.text();
   assert.equal(interleaved, 0);
   delete session.client.interleaveRead;
+});
+
+await test('农田页在排产同步期间仍可读取，只请求海面和仓库', async () => {
+  const session = app.sessions.get('a'), client = session.client;
+  const calls = [];
+  let finishRound;
+  session.queueTail = new Promise(resolve => { finishRound = resolve; });
+  session.productionSyncRequired = true;
+  client.request = async name => {
+    calls.push(name);
+    if (name === 'OnWaterRequest') return { building: [{ buildingId: '1农田', level: 3 }] };
+    if (name === 'AllItemRequest') return { items: [] };
+    assert.fail('农田页发送了不相关的游戏请求：' + name);
+  };
+  try {
+    const response = await fetch(url('/api/world?account=a&view=farm'), { signal: AbortSignal.timeout(2000) });
+    const data = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(data));
+    assert.deepEqual(calls, ['OnWaterRequest', 'AllItemRequest']);
+    assert.equal(data.farms.find(row => row.plot === '1农田')?.level, 3);
+    assert.equal(data.farmStockKnown, true);
+  } finally {
+    finishRound();
+    session.queueTail = null;
+    session.productionSyncRequired = false;
+    delete client.request;
+  }
 });
 
 await app.close();

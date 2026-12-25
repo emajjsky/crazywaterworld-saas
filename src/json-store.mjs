@@ -34,14 +34,14 @@ export function readJson(file, fallback) {
   }
 }
 
-/** @param {string} file @param {unknown} value */
-export function atomicJson(file, value) {
+/** @param {string} file @param {unknown} value @param {number} [spaces] */
+export function atomicJson(file, value, spaces = 2) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   let descriptor;
   try {
     descriptor = fs.openSync(temporary, 'wx', 0o600);
-    fs.writeFileSync(descriptor, JSON.stringify(value, null, 2), 'utf8');
+    fs.writeFileSync(descriptor, JSON.stringify(value, null, spaces), 'utf8');
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;

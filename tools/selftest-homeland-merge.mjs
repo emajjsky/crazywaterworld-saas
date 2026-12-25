@@ -157,7 +157,7 @@ try {
     f.state.cards = [{ type: 1, endTime: -1 }];
     let reads = 0;
     f.state.beforeRead = name => {
-      if (name === 'DualCombineInfoRequest' && ++reads === 3) f.state.cells.push(cell(8, '鱼1', 1));
+      if (name === 'DualCombineInfoRequest' && ++reads === 2) f.state.cells.push(cell(8, '鱼1', 1));
     };
     assert((await run(f)).some(row => /状态已变化/.test(row.message)));
     assert(!f.state.calls.includes('MonthCardRequest'));
@@ -453,6 +453,10 @@ try {
     f.state.drop = null;
     await run(f);
     assert.equal(f.state.writes.length, 1);
+    f.client.serverClockOffsetMs += 11000;
+    await run(f);
+    assert.equal(f.state.writes.filter(row => row.name === 'DualCombineProduceRequest').length, 2);
+    assert.deepEqual((await read(f)).pending, []);
     const g = setup(['体力箱1', null], []);
     g.state.cells[0].piece.produceLeft = 1;
     g.state.drop = 'after:DualCombineProduceRequest';
@@ -462,6 +466,27 @@ try {
     assert.equal((await send(g, (await read(g)).actions.find(row => row.kind === 'openBox'))).status, 'confirmed');
     assert.equal(g.state.stamina, 11, '开箱期间的自然体力恢复不会阻塞业务确认');
     assert.equal(g.ledger.snapshot().uncertain, 0);
+  });
+  await test('旧开箱记录在原格已有新棋子时自动解除阻塞，原记录仍为未知', async () => {
+    const f = setup(['体力箱1', null], []);
+    f.state.cells[0].piece.produceLeft = 1;
+    f.state.drop = 'DualCombineProduceRequest';
+    assert.equal((await send(f, (await read(f)).actions.find(row => row.kind === 'openBox'))).status, 'pending');
+    const [key, previous] = Object.entries(f.ledger.keyRecords())[0];
+    delete previous.details.expected.producerId;
+    delete previous.details.expected.beforeWarehouseUids;
+    f.ledger.updateKeyDetails(key, previous.details);
+    f.state.cells[0].piece = { uid: 202, pieceCfgId: '鱼1' };
+    f.state.drop = null;
+    f.settings.homeland.freeStamina = true;
+    await run(f);
+    assert.equal(f.state.writes.filter(row => row.name === 'DualCombineBuyStaminaRequest').length, 1);
+    f.client.serverClockOffsetMs += 11000;
+    await run(f);
+    assert.deepEqual((await read(f)).pending, []);
+    assert.equal(f.ledger.keyRecords()[key].confirmed, false);
+    assert.equal(f.ledger.keyRecords()[key].expired, true);
+    assert.equal(f.state.writes.filter(row => row.name === 'DualCombineProduceRequest').length, 1);
   });
   await test('超过单批预算的材料在短间隔后继续整理，并更新已开启任务的检查状态', async () => {
     const f = setup(Array(32).fill('金币1'), []);
@@ -505,7 +530,11 @@ try {
     f.client = replacement; f.options.enabled = () => f.enabled && f.client.connected;
     f.ledger = createUsageLedger(f.ledgerId, { now: () => Date.now() + 86400000 });
     f.options.ledger = f.ledger;
-    f.state.orders = []; await run(f); assert.equal(f.state.writes.length, 2, '确认原料仍在棋盘后允许重新发送'); assert.equal((await read(f)).pending.length, 1);
+    f.state.orders = [];
+    await run(f); assert.equal(f.state.writes.length, 1, '首次回读期间保留防重记录');
+    f.client.serverClockOffsetMs += 11000;
+    await run(f); assert.equal(f.state.writes.length, 2, '两次回读确认原料仍在原位后允许重新发送');
+    assert.equal((await read(f)).pending.length, 1);
     const source = f.state.cells[0].piece; delete f.state.cells[0].piece;
     f.state.cells[1].piece.pieceCfgId = '鱼2'; f.state.warehouse.push(source);
     assert.equal((await read(f)).pending.length, 1, '移到仓库不能冒充被合成消耗');

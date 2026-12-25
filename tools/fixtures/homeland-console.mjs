@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const boxOutputs = { '体力箱1': '体力瓶1', '存钱罐1': '金币1', '宝箱1': '鱼1' };
+
 // Independent server model. Every reply and request passes through the shipped codecs.
 export const homelandTables = {
   ModuleOpenCfg: [{ moduleId: '家园', playerLevel: 20 }],
@@ -25,9 +27,10 @@ export const homelandTables = {
   DualCombineProduceCfg: [{ produceid: '钩1', cost: 1, libId: '测试钩' },
     { produceid: '塑料5', group: '水', cost: 1, libId: '塑料5' },
     { produceid: '玻璃5', group: '水', cost: 1, count: 12, libId: '玻璃5' },
-    ...['体力箱1', '存钱罐1', '宝箱1'].map(produceid => ({ produceid, cost: 0, count: 5, cd: 0 }))],
+    ...Object.keys(boxOutputs).map(produceid => ({ produceid, cost: 0, count: 5, cd: 0, libId: produceid }))],
   DualCombineProduceLibCfg: [{ libId: '测试钩', pieceId: '鱼2', weight: 100 },
-    { libId: '塑料5', pieceId: '玻璃1', weight: 100 }, { libId: '玻璃5', pieceId: '水1', weight: 100 }],
+    { libId: '塑料5', pieceId: '玻璃1', weight: 100 }, { libId: '玻璃5', pieceId: '水1', weight: 100 },
+    ...Object.entries(boxOutputs).map(([libId, pieceId]) => ({ libId, pieceId, weight: 100 }))],
   DualCombineStaminaBuyCfg: [1, 2, 3].map(buyCount => ({ buyCount, price: ['RUBY', buyCount * 100] })),
   DualCombineShopItemCfg: [{ shelfId: 1, isRefresh: '否' }],
   HomelandFurnitureCfg: [{ id: 30001, furnitureId: '木地板', type: '地面', name: '木地板' },
@@ -68,14 +71,15 @@ export function createHomelandClient(protocol, id = 1, shared) {
     assert(protocol[name], name);
     return protocol[name].decode(protocol[name].encode(value).finish());
   };
+  const nextUid = () => (state.nextUid = Math.max(state.nextUid ?? 100,
+    ...state.cells.map(cell => cell.piece?.uid ?? 0), ...state.warehouse.map(piece => piece.uid)) + 1);
   function apply(name, body) {
     if (name === 'DualCombineProduceRequest') {
       const producer = state.cells.find(row => row.cellId === body.cellId);
       const output = state.cells.find(row => row.state === 2 && !row.piece);
       assert(producer?.state === 2 && producer.piece && output);
-      const outputs = { '体力箱1': '体力瓶1', '存钱罐1': '金币1', '宝箱1': '鱼1' };
       const producerId = producer.piece.pieceCfgId;
-      const reward = outputs[producerId];
+      const reward = boxOutputs[producerId];
       const product = { '钩1': '鱼2', '塑料5': '玻璃1', '玻璃5': '水1' }[producerId];
       if (reward || producerId === '玻璃5') {
         assert(producer.piece.produceLeft > 0);
@@ -84,7 +88,7 @@ export function createHomelandClient(protocol, id = 1, shared) {
         if (!producer.piece.produceLeft) delete producer.piece;
       }
       if (!reward) { assert(product && state.stamina >= 1); state.stamina--; }
-      output.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: reward ?? product };
+      output.piece = { uid: nextUid(), pieceCfgId: reward ?? product };
       return { cellId: body.cellId, newPiece: output, produceCell: producer };
     }
     if (name === 'DualCombineUsePieceRequest') {
@@ -145,7 +149,7 @@ export function createHomelandClient(protocol, id = 1, shared) {
       assert(state.chests > 0);
       const cell = state.cells.find(row => row.state === 2 && !row.piece); assert(cell);
       state.chests--;
-      cell.piece = { uid: (state.nextUid = (state.nextUid ?? 100) + 1), pieceCfgId: '鱼1' };
+      cell.piece = { uid: nextUid(), pieceCfgId: '鱼1' };
       return {};
     }
     if (name === 'DualCombinePutToWarehouseRequest') {

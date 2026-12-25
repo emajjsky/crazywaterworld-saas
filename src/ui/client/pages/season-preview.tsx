@@ -306,25 +306,26 @@ function Preview({ account }: { account: string }) {
         "guild",
         "mail",
       ]);
-      for (const key of keys) {
-        if (signal.aborted) return;
-        try {
-          const value = parseSeasonPreview(
-            await request(paths[key], { signal }),
-            key,
-          );
-          if (!signal.aborted)
-            setSnapshot((prev) => ({ ...prev, [value.kind]: value }));
-        } catch (e) {
-          if (!signal.aborted) {
-            setSnapshot((prev) => ({ ...prev, [key]: undefined }));
-            setErrors((prev) => ({
-              ...prev,
-              [key]: e instanceof Error ? e.message : "读取失败",
-            }));
+      await Promise.all(
+        Array.from(keys, async (key) => {
+          try {
+            const value = parseSeasonPreview(
+              await request(paths[key], { signal }),
+              key,
+            );
+            if (!signal.aborted)
+              setSnapshot((prev) => ({ ...prev, [value.kind]: value }));
+          } catch (e) {
+            if (!signal.aborted) {
+              setSnapshot((prev) => ({ ...prev, [key]: undefined }));
+              setErrors((prev) => ({
+                ...prev,
+                [key]: e instanceof Error ? e.message : "读取失败",
+              }));
+            }
           }
-        }
-      }
+        }),
+      );
       if (!signal.aborted) setLoading(false);
     }
     void read();

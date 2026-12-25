@@ -835,12 +835,18 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const client = session.client, generation = session.generation;
     const wanted = options?.wanted;
     const start = () => wanted?.() === false ? undefined : work();
-    if (!session.queueTail || !client?.connected || !client.interleaveRead
-      || session.connecting || session.syncingProduction || session.productionSyncRequired) return enqueue(session, start, undefined, options);
-    return client.interleaveRead(() => {
+    const liveRead = options?.liveRead === true;
+    if (!client?.connected || !client.interleaveRead || session.connecting
+      || !liveRead && (!session.queueTail || session.syncingProduction || session.productionSyncRequired)) return enqueue(session, start, undefined, options);
+    const whileCurrent = liveRead ? () => session.client === client && client.connected && generation === session.generation : undefined;
+    const job = client.interleaveRead(() => {
       if (closing || session.connectionDrain || session.paused || generation !== session.generation) throw new Error('账号已暂停，已取消排队操作');
       return start();
-    }, { wanted });
+    }, { wanted, whileCurrent });
+    return liveRead ? job.then(value => {
+      if (value === undefined && wanted?.() !== false) throw Error('游戏连接正在处理请求，请稍后刷新');
+      return value;
+    }) : job;
   }
 
   function progressionJob(session, account, key, label, action, { read = false, shouldStart, checkSettings = !read } = {}) {
@@ -2273,6 +2279,40 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     };
   }
 
+  function farmPageView(survey, config) {
+    return {
+      farms: survey.buildings.filter(b => b.type === '农田').map(b => {
+        const productId = b.farm?.productId || null;
+        const productName = productId ? displayMaterial(config, productId) : null;
+        const ripeTime = Number.isFinite(b.farm?.ripeTime) && b.farm.ripeTime > 0 ? b.farm.ripeTime : null;
+        const finishTime = !b.level && Number.isFinite(b.buildFinishTime) && b.buildFinishTime > 0 ? b.buildFinishTime : null;
+        let state = 'unknown', status = '未同步';
+        if (!b.level) {
+          state = finishTime ? 'building' : 'unbuilt';
+          status = finishTime ? (finishTime > survey.serverNow ? '建造中' : '待竣工') : '未建成';
+        } else if ((b.type === '农田' && !b.farm) || (b.farm && !productId)) {
+          state = 'idle'; status = '空闲';
+        } else if (productId) {
+          if (ripeTime) state = ripeTime <= survey.serverNow ? 'ready' : 'growing';
+          status = productName + ' · ' + ({ ready: '已成熟', growing: '生长中', unknown: '成熟时间未同步' })[state];
+        }
+        return { plot: b.buildingId, displayName: displayBuilding(config, b), level: b.level, productId, productName, ripeTime, finishTime, state, status };
+      }),
+      farmStockKnown: survey.stockKnown,
+      farmStock: (config?.tables?.FarmlandPlantCfg?.data ?? []).map(crop => {
+        const seedId = crop.material?.[0] ?? null;
+        return {
+          cropId: crop.id,
+          cropName: displayMaterial(config, crop.id),
+          cropAmount: survey.stockKnown ? survey.have(crop.id) : null,
+          seedId,
+          seedName: seedId ? displayMaterial(config, seedId) : null,
+          seedAmount: survey.stockKnown && seedId ? survey.have(seedId) : null,
+        };
+      }),
+    };
+  }
+
   async function world(session, account, allowAccelerators = false, buildingsView = false) {
     const instance = await ensureConnected(session, account);
     const config = loadConfigSafe();
@@ -2312,35 +2352,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       },
       accelerators: survey.stockKnown ? survey.have(SPEED_UP_ITEM) : null,
       population: `${survey.population}/${survey.maxPopulation}`,
-      farms: survey.buildings.filter(b => b.type === '农田').map(b => {
-        const productId = b.farm?.productId || null;
-        const productName = productId ? displayMaterial(config, productId) : null;
-        const ripeTime = Number.isFinite(b.farm?.ripeTime) && b.farm.ripeTime > 0 ? b.farm.ripeTime : null;
-        const finishTime = !b.level && Number.isFinite(b.buildFinishTime) && b.buildFinishTime > 0 ? b.buildFinishTime : null;
-        let state = 'unknown', status = '未同步';
-        if (!b.level) {
-          state = finishTime ? 'building' : 'unbuilt';
-          status = finishTime ? (finishTime > survey.serverNow ? '建造中' : '待竣工') : '未建成';
-        } else if ((b.type === '农田' && !b.farm) || (b.farm && !productId)) {
-          state = 'idle'; status = '空闲';
-        } else if (productId) {
-          if (ripeTime) state = ripeTime <= survey.serverNow ? 'ready' : 'growing';
-          status = productName + ' · ' + ({ ready: '已成熟', growing: '生长中', unknown: '成熟时间未同步' })[state];
-        }
-        return { plot: b.buildingId, displayName: displayBuilding(config, b), level: b.level, productId, productName, ripeTime, finishTime, state, status };
-      }),
-      farmStockKnown: survey.stockKnown,
-      farmStock: (config?.tables?.FarmlandPlantCfg?.data ?? []).map(crop => {
-        const seedId = crop.material?.[0] ?? null;
-        return {
-          cropId: crop.id,
-          cropName: displayMaterial(config, crop.id),
-          cropAmount: survey.stockKnown ? survey.have(crop.id) : null,
-          seedId,
-          seedName: seedId ? displayMaterial(config, seedId) : null,
-          seedAmount: survey.stockKnown && seedId ? survey.have(seedId) : null,
-        };
-      }),
+      ...farmPageView(survey, config),
       factories: survey.factories.map(b => {
         const queueKnown = Array.isArray(b.factory.factoryQ);
         const queue = queueKnown ? b.factory.factoryQ : [];
@@ -4050,25 +4062,27 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const verifyConnection = () => {
           if (!current()) throw Error('账号连接已变化，请刷新赛季预览');
         };
-        if (parsed.pathname === '/api/season/mail') {
-          // A long mailbox scan yields the read slot between pages.
-          const reader = { request: (...args) => readJob(session, async () => {
+        const readOptions = { recoverFormation: false, liveRead: true, wanted: () => !res.destroyed };
+        const reader = { request: (...args) => {
+          verifyConnection();
+          if (!readOptions.wanted()) throw Error('赛季预览页面已关闭');
+          return readJob(session, async () => {
             verifyConnection();
             return client.request(...args);
-          }, { recoverFormation: false }) };
+          }, readOptions);
+        } };
+        if (parsed.pathname === '/api/season/mail') {
+          // A long mailbox scan yields the read slot between pages.
           const mail = await readSeasonMail(client, player, loadConfigSafe({ allowStale: true }), reader);
           verifyConnection();
           json(mail);
           return;
         }
-        json(await readJob(session, async () => {
-          verifyConnection();
-          const result = route.endsWith('/rank')
-            ? await readSeasonRanking(client, player, parsed.searchParams.get('kind'))
-            : await readSeasonGuildRank(client, player);
-          verifyConnection();
-          return result;
-        }, { recoverFormation: false }));
+        const result = route.endsWith('/rank')
+          ? await readSeasonRanking(reader, player, parsed.searchParams.get('kind'))
+          : await readSeasonGuildRank(reader, player);
+        verifyConnection();
+        json(result);
         return;
       }
       if(route==='GET /api/activity-ranks'||route==='GET /api/activity-ranks/view'){
@@ -4112,7 +4126,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           const view = await readJob(session, async () => {
             current();
             return readHomeland(client, loadConfigSafe(), { ...options(), enabled: () => wanted() && enabled() });
-          }, { recoverFormation: false, wanted });
+          }, { recoverFormation: false, liveRead: true, wanted });
           if (wanted()) json(view);
         } else {
           json(await enqueue(session, async () => {
@@ -5037,6 +5051,22 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
       if (route === 'GET /api/world') {
         const { account, session } = scoped_(parsed);
+        if (parsed.searchParams.get('view') === 'farm') {
+          const { client, player, generation } = session;
+          const current = () => client?.connected && player && session.client === client && session.player === player
+            && generation === session.generation && !session.paused && !session.loginBlocked;
+          if (!current()) throw Error('请先连接当前账号，再读取农田');
+          const wanted = () => !res.destroyed;
+          const result = await readJob(session, async () => {
+            const config = loadConfigSafe();
+            if (!current()) throw Error('账号连接已变化，请刷新农田');
+            const survey = await surveyWorld(client, protocolFor(client), { config, player, farmView: true });
+            if (!current()) throw Error('账号连接已变化，请刷新农田');
+            return { serverNow: survey.serverNow, ...farmPageView(survey, config) };
+          }, { recoverFormation: false, liveRead: true, wanted });
+          if (wanted()) json(result);
+          return;
+        }
         const allowAccelerators = parsed.searchParams.get('speedUp') === 'true';
         const buildingsView = parsed.searchParams.get('view') === 'buildings';
         const reads = session.worldRead ??= new Map();

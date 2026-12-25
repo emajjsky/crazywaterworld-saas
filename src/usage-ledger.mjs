@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { atomicJson, readJson, withFileLock } from './json-store.mjs';
+import { atomicJson as writeJson, readJson, withFileLock } from './json-store.mjs';
 
 /** @typedef {Record<string, number>} Counters */
 /** @typedef {{id: string, day: string}} LedgerTicket */
@@ -16,7 +16,7 @@ import { atomicJson, readJson, withFileLock } from './json-store.mjs';
 /** @typedef {{revision: number, owned: Record<string,string>, lost: Record<string,string>, settled?: Record<string,string>}} FieldHistory */
 /** @typedef {Record<string, {revision:string, specialtyId:number, shortageId:number, reporter:string|null}>} MerchantEdits */
 /** @typedef {{day: string, counters: Counters, pending: Record<string, Reservation>, confirmed: Counters, keys: Record<string, KeyRecord>, dailyCompletions?: Record<string,true>, pirateRuns?: Record<string,PirateRun>, fieldHistory?: Record<string,FieldHistory>, merchantIntel?: Record<string,{expiresAt:number, ports:MerchantEdits}>}} LedgerEntry */
-/** @typedef {{version: number, accounts: Record<string, LedgerEntry>}} LedgerStore */
+/** @typedef {{version: number, accounts: Record<string, LedgerEntry>, homelandEvidenceCompacted?: boolean}} LedgerStore */
 /**
  * @typedef {object} UsageLedger
  * @property {(pirateWorld?: string) => {day: string, counters: Counters, uncertain: number, pendingPaidGold?: true, pirateRun?: PirateRun}} snapshot
@@ -26,6 +26,7 @@ import { atomicJson, readJson, withFileLock } from './json-store.mjs';
  * @property {(key: string) => void} markDailyCompletion
  * @property {(uniqueKey: string) => boolean} hasKey
  * @property {() => Record<string, KeyRecord>} keyRecords
+ * @property {(prefix: string) => [string, KeyRecord][]} pendingKeyRecords
  * @property {(scope: string) => MerchantEdits} merchantEdits
  * @property {(scope: string, previous: MerchantEdits, ports: MerchantEdits, expiresAt: number, time: number) => boolean} saveMerchantEdits
  * @property {(scope: string) => FieldHistory} resourceFieldHistory
@@ -50,6 +51,9 @@ import { atomicJson, readJson, withFileLock } from './json-store.mjs';
 
 export const dataDirectory = () => process.env.CW_DATA_DIR ? path.resolve(process.env.CW_DATA_DIR) : path.resolve(import.meta.dirname, '../data');
 export const usageFile = () => path.join(dataDirectory(), 'automation-usage.json');
+
+/** @param {string} file @param {LedgerStore} store */
+const atomicJson = (file, store) => writeJson(file, store, 0);
 
 /** @param {string} file @returns {LedgerStore} */
 function readStore(file) {
@@ -117,13 +121,25 @@ function closedUnknownRadarDispatch(record) {
   return record?.expired === true && record.details?.kind === 'radarSend' && record.details.active === false && !record.confirmed;
 }
 
+/** @param {string} key @param {KeyRecord} record */
+function compactConfirmedHomeland(key, record) {
+  if (record.confirmed && key.startsWith('homeland:') && record.details?.expected) {
+    const { expected, ...history } = record.details;
+    record.details = history;
+  }
+}
+
 /** @param {LedgerEntry} entry @param {string} id @param {string} day */
 function confirmReservation(entry, id, day) {
   const pending = entry.pending[id];
   if ((pending.day ?? day) === entry.day) for (const [name, amount] of Object.entries(pending.counters)) {
     entry.confirmed[name] = Number(entry.confirmed[name] ?? 0) + amount;
   }
-  if (pending.uniqueKey && entry.keys[pending.uniqueKey]?.id === id) entry.keys[pending.uniqueKey].confirmed = true;
+  if (pending.uniqueKey && entry.keys[pending.uniqueKey]?.id === id) {
+    const record = entry.keys[pending.uniqueKey];
+    record.confirmed = true;
+    compactConfirmedHomeland(pending.uniqueKey, record);
+  }
   delete entry.pending[id];
 }
 
@@ -159,6 +175,14 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
     const store = readStore(file);
     const entry = accountEntry(store);
     Object.defineProperty(store.accounts, key, { value: entry, enumerable: true, writable: true, configurable: true });
+    if (!store.homelandEvidenceCompacted) {
+      for (const account of Object.values(store.accounts)) {
+        for (const [uniqueKey, record] of Object.entries(account?.keys ?? {})) {
+          if (record && !Object.hasOwn(account.pending ?? {}, record.id)) compactConfirmedHomeland(uniqueKey, record);
+        }
+      }
+      store.homelandEvidenceCompacted = true;
+    }
     return { store, entry };
   };
   return {
@@ -192,6 +216,11 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
     },
     hasKey(uniqueKey) { return Object.hasOwn(read().keys, uniqueKey); },
     keyRecords() { return copy(read().keys); },
+    pendingKeyRecords(prefix) {
+      const keys = read().keys;
+      return Object.keys(keys).filter(key => key.startsWith(prefix) && !keys[key].confirmed && !keys[key].expired)
+        .map(key => [key, copy(keys[key])]);
+    },
     merchantEdits(scope) {
       return copy(read().merchantIntel?.[scope]?.ports ?? {});
     },
@@ -251,6 +280,7 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
             delete entry.pending[record.id];
           }
           record.confirmed = true;
+          compactConfirmedHomeland(uniqueKey, record);
         } else record.expired = true;
         atomicJson(file, store);
       });

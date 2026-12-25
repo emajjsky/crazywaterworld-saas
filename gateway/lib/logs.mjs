@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { beijingDay, addDays } from './quota.mjs';
 
 const RETENTION_DAYS = 7;
@@ -53,22 +55,43 @@ export function createLogStore(platformDir) {
     }
   }
 
-  function query({ uid, account, level, category, keyword, from, to, limit = 200 } = {}) {
+  async function query({ uid, account, level, category, keyword, from, to, limit = 200, wanted } = {}) {
     const today = beijingDay();
     const start = from && from >= addDays(today, -(RETENTION_DAYS - 1)) ? from : addDays(today, -(RETENTION_DAYS - 1));
     const end = to && to <= today ? to : today;
     const results = [];
+    const newestFirst = (a, b) => b.t - a.t;
+    limit = Math.max(1, Math.min(Math.trunc(limit) || 200, 1000));
     for (let day = start; day <= end; day = addDays(day, 1)) {
-      for (const record of readDay(day)) {
-        if (uid && record.uid !== uid) continue;
-        if (account && record.account !== account) continue;
-        if (level && record.level !== level) continue;
-        if (category && record.category !== category) continue;
-        if (keyword && !record.message.includes(keyword)) continue;
-        results.push(record);
+      if (wanted?.() === false) return [];
+      const input = fs.createReadStream(fileFor(day), { encoding: 'utf8' });
+      const lines = createInterface({ input, crlfDelay: Infinity });
+      try {
+        let scanned = 0;
+        for await (const line of lines) {
+          if (++scanned % 2048 === 0) {
+            if (wanted?.() === false) return [];
+            await yieldToRequests();
+          }
+          let record;
+          try { record = JSON.parse(line); } catch { continue; }
+          if (!record || uid && record.uid !== uid || account && record.account !== account
+            || level && record.level !== level || category && record.category !== category
+            || keyword && !String(record.message ?? '').includes(keyword)) continue;
+          results.push(record);
+          if (results.length >= limit * 2) {
+            results.sort(newestFirst);
+            results.length = limit;
+          }
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      } finally {
+        lines.close();
+        input.destroy();
       }
     }
-    results.sort((a, b) => b.t - a.t);
+    results.sort(newestFirst);
     return results.slice(0, limit);
   }
 

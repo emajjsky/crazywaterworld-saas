@@ -34,6 +34,9 @@ function cardReason(kind, pref) {
   return '';
 }
 const homeKinds = new Set(['upgrade', 'unlockFloors', 'clean', 'tech', 'buyFurniture', 'autoDecorate']);
+const boardKinds = new Set(['submitOrders', 'takeChest', 'produceMaterials', 'openBox', 'useReward', 'takeWarehouse', 'mergeOrders', 'warehouseBuffer']);
+const boxKinds = new Set(['freeBox', 'paidStaminaBox', 'takeChest']);
+const recoveryInterval = 10;
 const canUseBottleForSpace = pref => pref.workshopEnabled && pref.useStaminaBottles && pref.useBottlesForSpace
   && pref.autoMerge && pref.autoOrganize && pref.produceMaterials && !cardReason('mergeOrders', pref);
 function automaticAction(action, pref) {
@@ -187,7 +190,7 @@ function confirmedProduction(expected, state, config) {
   const added = state.board.filter(piece => !before.has(piece.uid) && !beforeWarehouse.has(piece.uid));
   const receipt = expected.receipt;
   if (receipt) {
-    return added.find(piece => piece.uid === receipt.uid && piece.id === receipt.id) ?? null;
+    return receipt;
   }
   if (added.length !== 1) return null;
   const outputs = quote ? producerOutputs(config, quote) : [];
@@ -201,13 +204,14 @@ function confirmedProduction(expected, state, config) {
 }
 
 function businessConfirmed(expected, state, config) {
+  if (expected.acknowledged === true && ['paidStamina', 'openBox', 'warehouseBuffer'].includes(expected.kind)) return true;
   switch (expected.kind) {
     case 'upgrade': return state.level >= expected.target;
     case 'tech': return state.techLevel >= expected.target;
     case 'clean': return state.task.includes(expected.target);
     case 'unlockFloors': return state.floor >= expected.target;
     case 'freeStamina': return state.freeStaminaTime > 0 && dayOf(state.freeStaminaTime) === expected.day;
-    case 'paidStamina': return expected.acknowledged === true || state.day === expected.day && state.boughtStamina >= expected.bought + 1;
+    case 'paidStamina': return state.day === expected.day && state.boughtStamina >= expected.bought + 1;
     case 'paidStaminaBox': return state.day === expected.day && state.products.some(row => row.id === expected.target
       && row.asset?.id === expected.assetId && row.buyTimes >= expected.bought + 1);
     case 'buyFurniture': {
@@ -229,19 +233,18 @@ function businessConfirmed(expected, state, config) {
     case 'takeChest': return state.chestCount === expected.chestCountBefore - 1
       && digest(state.cells) !== expected.cellsBefore;
     case 'takeWarehouse': return !state.warehouse.some(row => row.uid === expected.target) && state.board.some(row => row.uid === expected.target);
-    case 'warehouseBuffer': {
-      const source = state.cells.find(cell => cell.cellId === expected.cellId);
-      return source?.state === 2 && !source.piece
-        && !state.cells.some(cell => cell.piece?.uid === expected.pieceUid)
-        && state.warehouse.some(piece => piece.uid === expected.pieceUid && piece.id === expected.pieceId);
-    }
+    case 'warehouseBuffer': return !state.cells.some(cell => cell.piece?.uid === expected.pieceUid)
+      && state.warehouse.some(piece => piece.uid === expected.pieceUid && piece.id === expected.pieceId);
     case 'mergeOrders': {
       const from = state.cells.find(cell => cell.cellId === expected.from.cellId), to = state.cells.find(cell => cell.cellId === expected.to.cellId);
-      if (!from || from.state !== 2 || from.piece || !to || to.state !== 2 || to.piece?.id !== expected.nextId) return false;
       const current = [...state.cells.flatMap(cell => cell.piece ? [cell.piece] : []), ...state.warehouse];
       // Servers may preserve either input UID. It may survive only as the
       // upgraded piece in the destination, never as an unconsumed ingredient.
-      return [expected.from.uid, expected.to.uid].every(uid => current.every(piece => piece.uid !== uid || piece === to.piece));
+      const inputs = [expected.from.uid, expected.to.uid];
+      if (from?.state === 2 && !from.piece && to?.state === 2 && to.piece?.id === expected.nextId
+        && inputs.every(uid => current.every(piece => piece.uid !== uid || piece === to.piece))) return true;
+      return Array.isArray(expected.beforeResultUids) && current.every(piece => !inputs.includes(piece.uid))
+        && current.filter(piece => piece.id === expected.nextId && !expected.beforeResultUids.includes(piece.uid)).length === 1;
     }
     case 'submitOrders': {
       if (state.orders.some(order => orderIdentity(order) === expected.target)) return false;
@@ -253,71 +256,131 @@ function businessConfirmed(expected, state, config) {
       && (expected.group === '体力' ? state.stamina > expected.staminaBefore : state.coins > expected.coinsBefore);
     case 'produceMaterials': return !!confirmedProduction(expected, state, config);
     case 'openBox': {
-      const produced = state.cells.some(cell => cell.state === 2 && cell.piece
-        && !expected.beforeUids.includes(cell.piece.uid));
       const source = state.cells.find(cell => cell.cellId === expected.producerCellId);
-      const consumed = source?.state === 2 && (!source.piece || (source.piece.uid === expected.pieceUid
-        && source.piece.produceLeft < expected.produceLeft));
-      return consumed && produced && state.stamina >= expected.staminaBefore;
+      const box = source?.piece?.uid === expected.pieceUid ? source.piece : null;
+      const stillPresent = state.cells.some(cell => cell.piece?.uid === expected.pieceUid)
+        || state.warehouse.some(piece => piece.uid === expected.pieceUid);
+      const outputs = expected.producerId ? producerOutputs(config,
+        table(config, 'DualCombineProduceCfg').find(row => row.produceid === expected.producerId) ?? {}) : [];
+      // With a missing response, credit only a matching output from the same box.
+      const produced = state.board.some(piece => outputs.includes(piece.id)
+        && !expected.beforeUids.includes(piece.uid) && !expected.beforeWarehouseUids?.includes(piece.uid));
+      return produced && (!stillPresent || box && box.produceLeft < expected.produceLeft);
     }
     default: return false;
   }
 }
 const fullyConfirmed = (expected, state, config) => businessConfirmed(expected, state, config)
   && (!expected.coinCost || state.coins <= expected.coinsBefore - expected.coinCost);
-function mergeStillUnchanged(expected, state) {
-  if (expected?.kind !== 'mergeOrders') return false;
-  const boardUids = new Set(state.cells.filter(cell => cell.state === 2 && cell.piece).map(cell => cell.piece.uid));
-  return boardUids.has(expected.from?.uid) && boardUids.has(expected.to?.uid);
-}
-function mergeResultPresent(expected, state) {
-  if (expected?.kind !== 'mergeOrders' || !expected.nextId) return false;
-  const current = [...state.board, ...state.warehouse];
-  const originals = new Set([expected.from?.uid, expected.to?.uid].filter(positive));
-  return originals.size === 2
-    && current.every(piece => !originals.has(piece.uid))
-    && current.some(piece => piece.id === expected.nextId);
-}
 function recordsFor(options) {
   const scope = scopeOf(options.player);
-  return Object.entries(options.ledger?.keyRecords() ?? {}).filter(([key, row]) => key.startsWith(scope)
-    && key !== options.heldKey && !row.confirmed && !row.expired);
+  const records = options.ledger?.pendingKeyRecords?.(scope) ?? Object.entries(options.ledger?.keyRecords() ?? {})
+    .filter(([key, row]) => key.startsWith(scope) && !row.confirmed && !row.expired);
+  return options.heldKey ? records.filter(([key]) => key !== options.heldKey) : records;
 }
 const oldDailyClaim = (expected, state) => ['freeStamina', 'freeBox', 'paidStamina', 'paidStaminaBox'].includes(expected?.kind)
   && natural(expected.day) && state.day > expected.day && !expected.coinCost;
-function reconcile(options, state, config) {
-  for (const [key, record] of recordsFor(options)) {
-    const expected = record.details?.expected ?? {};
-    if (fullyConfirmed(expected, state, config)) options.ledger.resolveKey(key, true);
-    // A disconnected merge can be retried safely when both original pieces
-    // are still present on the board. Keeping that record would block the
-    // same merge forever even though the server did not consume anything.
-    else if (mergeStillUnchanged(expected, state)) options.ledger.retireUnknownKey(key, record, { releaseSlot: true });
-    // A reconnect can rebuild piece UIDs and a later organizer pass can move
-    // the result away from the original target cell. If both inputs are gone
-    // and the expected next-level piece exists, the merge has been applied.
-    else if (mergeResultPresent(expected, state)) options.ledger.resolveKey(key, true);
-    // Each day has its own server-side purchase and claim counts.
-    else if (oldDailyClaim(expected, state)) options.ledger.retireUnknownKey(key, record);
+const reconciliation = new WeakMap();
+function recoveryState(expected, state) {
+  const pieceAt = id => state.cells.find(cell => cell.cellId === id)?.piece;
+  switch (expected.kind) {
+    case 'upgrade': return { retry: state.level === expected.target - 1, evidence: state.level };
+    case 'unlockFloors': return { retry: state.floor === expected.target - 1, evidence: state.floor };
+    case 'freeStamina': return { retry: state.day === expected.day && (!state.freeStaminaTime || dayOf(state.freeStaminaTime) < state.day),
+      evidence: state.freeStaminaTime };
+    case 'freeBox': {
+      const item = state.products.find(row => row.id === expected.target);
+      return { retry: state.day === expected.day && !!item && item.buyTimes === expected.bought && toNumber(item.price?.num) === 0,
+        evidence: item?.buyTimes };
+    }
+    case 'warehouseBuffer': {
+      const piece = pieceAt(expected.cellId);
+      return { retry: piece?.uid === expected.pieceUid && piece.id === expected.pieceId, evidence: piece };
+    }
+    case 'openBox': {
+      const piece = pieceAt(expected.producerCellId);
+      return { retry: piece?.uid === expected.pieceUid && piece.produceLeft === expected.produceLeft, evidence: piece };
+    }
+    case 'mergeOrders': {
+      const from = pieceAt(expected.from?.cellId), to = pieceAt(expected.to?.cellId);
+      return { retry: from?.uid === expected.from?.uid && to?.uid === expected.to?.uid && !!from && !!to
+        && from.id === expected.from.id && to.id === from.id, evidence: [from, to] };
+    }
+    case 'takeWarehouse': {
+      const piece = state.warehouse.find(row => row.uid === expected.target);
+      return { retry: !!piece, evidence: piece };
+    }
+    case 'submitOrders': {
+      const order = state.orders.find(row => orderIdentity(row) === expected.target);
+      const current = new Set(state.board.map(piece => piece.uid));
+      const intact = expected.ingredients?.every(({ uids }) => uids.every(uid => current.has(uid)));
+      return { retry: !!order && !!intact, evidence: [!!order, !!intact] };
+    }
+    case 'takeChest': return { retry: expected.chestCountBefore === state.chestCount && expected.cellsBefore === digest(state.cells), evidence: state.chestCount };
+    case 'useReward': return { retry: state.board.some(piece => piece.uid === expected.pieceUid), evidence: expected.pieceUid };
+    case 'produceMaterials': {
+      const producer = pieceAt(expected.producerCellId);
+      const uids = state.cells.flatMap(cell => cell.piece ? [cell.piece.uid] : []);
+      const intact = expected.beforeUids?.length === uids.length && uids.every(uid => expected.beforeUids.includes(uid));
+      const retry = intact && !!producer && producer.uid === expected.producerUid && producer.produceLeft === expected.producerLeft
+        && state.stamina >= expected.staminaBefore;
+      return { retry, evidence: [producer, intact] };
+    }
+    default: return { retry: false, evidence: expected.target };
   }
+}
+function reconcile(client, options, state, config) {
+  const records = recordsFor(options), previous = reconciliation.get(client) ?? new Map(), observations = new Map();
+  for (const [key, record] of records) {
+    const expected = record.details?.expected ?? {};
+    if (fullyConfirmed(expected, state, config)) {
+      options.ledger.resolveKey(key, true);
+    } else if (oldDailyClaim(expected, state)) {
+      options.ledger.retireUnknownKey(key, record);
+    } else {
+      const { retry, evidence } = recoveryState(expected, state);
+      const fingerprint = digest([retry, evidence]);
+      const observed = previous.get(record.id);
+      const stable = observed?.fingerprint === fingerprint && state.now - observed.at >= recoveryInterval;
+      if (stable || observed && state.now - observed.firstAt >= 60) {
+        // 未核实的历史记录保留为未知。仅当原棋子、箱子或订单仍满足原条件时，释放原防重键以便重新规划。
+        options.ledger.retireUnknownKey(key, record, { releaseSlot: stable && retry && !expected.coinCost && !expected.rubyCost });
+      } else {
+        observations.set(record.id, observed?.fingerprint === fingerprint ? observed
+          : { fingerprint, at: state.now, firstAt: observed?.firstAt ?? state.now });
+      }
+    }
+  }
+  reconciliation.set(client, observations);
+}
+
+function overlaps(previous, next) {
+  return previous.kind === next.kind && previous.target === next.target
+    || boardKinds.has(previous.kind) && boardKinds.has(next.kind)
+    || boxKinds.has(previous.kind) && boxKinds.has(next.kind)
+    || previous.coinCost > 0 && next.coinCost > 0
+    || previous.rubyCost > 0 && next.rubyCost > 0
+    || previous.kind === 'buyFurniture' && next.kind === 'autoDecorate';
 }
 function plan(config, state, options) {
   const pref = settingsOf(options), actions = [], scope = scopeOf(options.player);
   const pending = recordsFor(options).filter(([, row]) => !fullyConfirmed(row.details?.expected ?? {}, state, config) && !oldDailyClaim(row.details?.expected, state));
   const used = options.ledger?.snapshot().counters.homelandCoins ?? 0;
-  // 家具不会改变棋盘。保留购买记录与预算占用，同时允许工坊独立推进。
-  const furnitureOnly = pending.length > 0 && pending.every(([, row]) => row.details?.expected?.kind === 'buyFurniture');
   const add = (kind, target, body, detail, coinCost = 0, reason = '', evidence = {}) => {
     reason ||= cardReason(kind, pref);
     if (kind === 'takeWarehouse') evidence = { ...evidence, transferState: digest([state.cells, state.warehouse]) };
+    if (kind === 'mergeOrders') evidence = { ...evidence,
+      beforeResultUids: [...state.cells.flatMap(cell => cell.piece ? [cell.piece] : []), ...state.warehouse]
+        .filter(piece => piece.id === evidence.nextId).map(piece => piece.uid) };
     const expected = { kind, target, ...evidence, ...(coinCost ? { coinCost, coinsBefore: state.coins } : {}) };
     const token = digest([scope, expected, body, coinCost]);
     const identity = [kind, target, evidence.day ?? null, kind === 'submitOrders' ? evidence.ingredients : null];
     if (kind === 'takeWarehouse') identity.push([evidence.order, evidence.transferState]);
     if (['paidStaminaBox', 'buyFurniture'].includes(kind) || (kind === 'freeBox' && evidence.bought > 0)) identity.push(evidence.bought);
     const key = scope + digest(identity);
-    if (pending.length && (!furnitureOnly || homeKinds.has(kind))) reason = `${pending[0][1].details?.label || '前次家园操作'}待确认，请刷新后核对`;
-    else if (key !== options.heldKey && options.ledger?.hasKey(key)) reason ||= '该状态已处理，等待游戏同步';
+    const related = pending.find(([, row]) => overlaps(row.details?.expected ?? {}, expected));
+    if (related) reason ||= `${related[1].details?.label || '前次家园操作'}待确认，脚本将自动核对`;
+    else if (key !== options.heldKey && options.ledger?.hasKey(key)) reason ||= '该目标已有操作记录，等待游戏状态变化';
     if (coinCost) {
       if (state.coins - coinCost < pref.keepCoins) reason ||= '家园币不足或低于保留量';
       if (used + coinCost > pref.dailyCoinLimit) reason ||= '今日家园币预算不足';
@@ -625,6 +688,7 @@ function plan(config, state, options) {
       producerReason(cell, quote) || boardSpaceReason || (state.emptyCells <= waterSpaceNeeded && waterTarget ? '棋盘空位优先用于水系合成'
         : state.emptyCells ? '' : '棋盘没有空位，先整理棋盘后开箱'),
       { staminaBefore: state.stamina, beforeUids, producerCellId: cell.cellId,
+        beforeWarehouseUids: state.warehouse.map(piece => piece.uid), producerId: cell.piece.id,
         pieceUid: cell.piece.uid, produceLeft: cell.piece.produceLeft });
   }
   const production = {
@@ -926,7 +990,11 @@ export async function readHomeland(client, config, options) {
 }
 
 // All callers use the account write queue. A durable key is acquired before any mutation.
-export async function executeHomeland(client, config, options) {
+export function executeHomeland(client, config, options) {
+  return executePlannedHomeland(client, config, options);
+}
+
+async function executePlannedHomeland(client, config, options, selected) {
   const { id, token, ledger } = options;
   if (!ledger || !options.guard) throw Error('家园消费保护尚未就绪');
   check(options);
@@ -935,10 +1003,12 @@ export async function executeHomeland(client, config, options) {
   const epoch = client.connectionEpoch, scope = scopeOf(options.player);
   const active = () => (!options.enabled || options.enabled()) && client.connected !== false
     && epoch === client.connectionEpoch && scopeOf(options.player) === scope;
-  const state = await snapshot(client, config, { ...options, enabled: active });
-  reconcile(options, state, config);
-  const view = plan(config, state, { ...options, clientProtocol: client.protocol });
-  const action = view.actions.find(row => row.id === id);
+  let action = selected;
+  if (!action) {
+    const state = await snapshot(client, config, { ...options, enabled: active });
+    reconcile(client, options, state, config);
+    action = plan(config, state, { ...options, clientProtocol: client.protocol }).actions.find(row => row.id === id);
+  }
   if (!action || action.token !== token || action.reason) return { status: 'rejected', message: action?.reason || '家园状态已变化，请刷新后重试' };
   const permitted = () => active()
     && (options.automatic ? homelandEnabled(options.getSettings()) && automaticAction(action, settingsOf(options))
@@ -981,13 +1051,19 @@ export async function executeHomeland(client, config, options) {
       if (response) {
         const reply = await client.request(request, action.body, response, 15000, beforeSend);
         const expected = action.expected, piece = reply?.newPiece?.piece;
-        if (action.kind === 'paidStamina' && reply?.buyStaminaTimes === expected.bought + 1) {
-          expected.acknowledged = true;
-          ledger.updateKeyDetails(action.key, reservation.details);
-        }
         const uid = toNumber(piece?.uid), pieceId = piece?.pieceCfgId;
-        if (action.kind === 'produceMaterials' && reply?.produceCell?.cellId === expected.producerCellId
-          && positive(uid) && typeof pieceId === 'string' && pieceId && !expected.beforeUids.includes(uid)) {
+        const produced = reply?.produceCell?.cellId === expected.producerCellId && positive(uid)
+          && typeof pieceId === 'string' && pieceId && !expected.beforeUids?.includes(uid) && !expected.beforeWarehouseUids?.includes(uid);
+        const source = reply?.produceCell?.piece;
+        if (action.kind === 'paidStamina' && reply?.buyStaminaTimes === expected.bought + 1
+          || action.kind === 'warehouseBuffer' && toNumber(reply?.pieceUid) === expected.pieceUid
+            && (!reply.cell || reply.cell.cellId === expected.cellId && !reply.cell.piece)
+          || action.kind === 'openBox' && produced && (!source || toNumber(source.uid) === expected.pieceUid
+            && toNumber(source.produceLeft) < expected.produceLeft)) {
+          expected.acknowledged = true;
+          if (action.kind === 'paidStamina') ledger.updateKeyDetails(action.key, reservation.details);
+        }
+        if (action.kind === 'produceMaterials' && produced) {
           const quote = table(config, 'DualCombineProduceCfg').find(row => row.produceid === expected.producerId);
           const outputs = quote ? producerOutputs(config, quote) : [];
           if (!outputs.length || outputs.includes(pieceId)) {
@@ -1002,8 +1078,9 @@ export async function executeHomeland(client, config, options) {
       if (writeRejected) throw error;
       // Missing acknowledgements are resolved only by business evidence below.
     }
-    const after = await snapshot(client, config, { ...options, enabled: active });
-    if (!fullyConfirmed(action.expected, after, config)) throw Error('等待游戏回读确认进度与库存');
+    const after = action.expected.acknowledged && ['openBox', 'warehouseBuffer'].includes(action.kind) ? null
+      : await snapshot(client, config, { ...options, enabled: active });
+    if (after && !fullyConfirmed(action.expected, after, config)) throw Error('等待游戏回读确认进度与库存');
     ledger.confirm(hold);
     let message = action.detail + '，已确认';
     if (action.kind === 'produceMaterials') {
@@ -1022,7 +1099,7 @@ export async function executeHomeland(client, config, options) {
     if ((notSent || writeRejected) && hold && hold !== ticket) ledger.cancel(hold);
     await options.guard.cancel(step, ticket, { notSent, error: writeRejected ? error : { message: error.message } });
     return { status: notSent ? 'cancelled' : writeRejected ? 'rejected' : 'pending',
-      message: action.detail + '：' + (notSent || writeRejected ? error.message : '结果待确认，暂停相关操作。' + error.message) };
+      message: action.detail + '：' + (notSent || writeRejected ? error.message : '脚本将自动核对结果。' + error.message) };
   }
 }
 
@@ -1036,7 +1113,7 @@ export async function runHomeland(client, config, options) {
   if (previous?.signature === signature && previous.next > now) return [];
   // 持续挂机用小批次让出账号队列，其他入口仍保留单次二十步的上限。
   const batchSize = options.continuous ? 4 : 20;
-  let completed = 0;
+  let completed = 0, needsRecovery = false;
   const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message,
     taskKey: entry.taskKey ?? 'homeland.enabled' }); };
   try {
@@ -1044,8 +1121,9 @@ export async function runHomeland(client, config, options) {
       const reason = available(client, config, options.player);
       if (reason) { report({ skipped: true, message: reason }); break; }
       const state = await snapshot(client, config, options);
-      reconcile(options, state, config);
+      reconcile(client, options, state, config);
       const view = plan(config, state, { ...options, clientProtocol: client.protocol });
+      needsRecovery = view.pending.length > 0;
       const current = settingsOf(options);
       if (i === 0) {
         for (const [key, kind] of [['autoMerge', 'mergeOrders'], ['submitOrders', 'submitOrders']]) {
@@ -1106,16 +1184,18 @@ export async function runHomeland(client, config, options) {
         waiting.push(...view.orders.map(row => row.synthesis?.reason));
         observeConfigured();
         report({ skipped: true, status: view.pending.length ? 'pending' : 'waiting', message: view.pending.length
-          ? `${view.pending.join('、')}待确认` : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
+          ? `脚本将自动核对：${view.pending.join('、')}` : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
         break;
       }
-      const outcome = await executeHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,
-        guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) });
+      const outcome = await executePlannedHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,
+        guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) }, action);
       report({ ...outcome, taskKey: 'homeland.' + (action.expected.forOrganize ? 'autoOrganize' : action.kind) });
+      if (outcome.status === 'pending') { needsRecovery = true; continue; }
       if (outcome.status !== 'confirmed') break;
       completed++;
       if (completed === batchSize) observeConfigured();
     }
-  } finally { schedules.set(client, { signature, next: clock(client) + (completed === batchSize ? Math.min(5, pref.checkEverySeconds) : pref.checkEverySeconds) }); }
+  } finally { schedules.set(client, { signature, next: clock(client) + Math.min(pref.checkEverySeconds,
+    needsRecovery ? recoveryInterval : completed === batchSize ? 5 : Infinity) }); }
   return result;
 }

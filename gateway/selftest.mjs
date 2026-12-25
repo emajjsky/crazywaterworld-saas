@@ -149,15 +149,15 @@ await test('登录来源：仅信任本机反向代理转发的客户端 IP', ()
   assert.equal(clientAddress({ socket: { remoteAddress: '198.51.100.9' }, headers: { 'x-forwarded-for': '203.0.113.8' } }), '198.51.100.9');
 });
 
-await test('日志：按日写入、过滤查询、7 天清理、级联删除用户日志', () => {
+await test('日志：按日写入、过滤查询、7 天清理、级联删除用户日志', async () => {
   const dir = path.join(temporary, 'logs');
   const logs = createLogStore(dir);
   const today = beijingDay();
   logs.append('u1', [{ t: Date.now(), level: 'info', category: '任务', message: '完成日常', account: 'acc1', accountName: '账号一' }]);
   logs.append('u2', [{ t: Date.now(), level: 'error', category: '登录', message: '凭证失效' }]);
-  assert.equal(logs.query({ uid: 'u1' }).length, 1);
-  assert.equal(logs.query({ level: 'error' })[0].uid, 'u2');
-  assert.equal(logs.query({ keyword: '日常' })[0].message, '完成日常');
+  assert.equal((await logs.query({ uid: 'u1' })).length, 1);
+  assert.equal((await logs.query({ level: 'error' }))[0].uid, 'u2');
+  assert.equal((await logs.query({ keyword: '日常' }))[0].message, '完成日常');
   const oldDay = addDays(today, -8);
   fs.writeFileSync(path.join(dir, 'logs', `${oldDay}.jsonl`), `${JSON.stringify({ uid: 'u1', t: 1, message: '旧' })}\n`);
   const keepDay = addDays(today, -6);
@@ -166,8 +166,10 @@ await test('日志：按日写入、过滤查询、7 天清理、级联删除用
   assert.ok(!fs.existsSync(path.join(dir, 'logs', `${oldDay}.jsonl`)));
   assert.ok(fs.existsSync(path.join(dir, 'logs', `${keepDay}.jsonl`)));
   logs.removeUser('u1');
-  assert.equal(logs.query({ uid: 'u1' }).length, 0);
-  assert.equal(logs.query({ uid: 'u2' }).length, 1);
+  assert.equal((await logs.query({ uid: 'u1' })).length, 0);
+  assert.equal((await logs.query({ uid: 'u2' })).length, 1);
+  logs.append('u3', [90, 3, 72, 111, 9].map(t => ({ t, message: String(t) })));
+  assert.deepEqual((await logs.query({ uid: 'u3', limit: 2 })).map(row => row.t), [111, 90]);
 });
 
 await test('传输：导出剥离身份字段，导入只套用配置到已有账号', () => {

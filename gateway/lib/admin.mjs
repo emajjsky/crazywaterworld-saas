@@ -279,7 +279,7 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
 
     if (req.method === 'GET' && pathname === '/api/admin/logs') {
       const url = new URL(req.url, 'http://localhost');
-      const records = logs.query({
+      const records = await logs.query({
         uid: url.searchParams.get('uid') || undefined,
         account: url.searchParams.get('account') || undefined,
         level: url.searchParams.get('level') || undefined,
@@ -288,8 +288,10 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
         from: url.searchParams.get('from') || undefined,
         to: url.searchParams.get('to') || undefined,
         limit: Math.min(Number(url.searchParams.get('limit')) || 200, 1000),
+        wanted: () => !res.destroyed,
       });
-      return sendJson(res, 200, { records });
+      if (!res.destroyed) return sendJson(res, 200, { records });
+      return;
     }
 
     return sendJson(res, 404, { error: 'not_found' });

@@ -116,8 +116,10 @@ try {
     await run(f); assert.equal(f.state.writes.length, 1); assert.equal((await read(f)).pending.length, 1);
     const piece = f.state.cells[0].piece; delete f.state.cells[0].piece;
     assert.equal((await read(f)).pending.length, 1);
+    f.state.cells[0].piece = { uid: 999, pieceCfgId: '鱼1' };
     f.state.warehouse.push({ ...piece, pieceCfgId: '鱼3' }); assert.equal((await read(f)).pending.length, 1);
     f.state.warehouse[f.state.warehouse.length - 1] = piece; assert.equal((await read(f)).pending.length, 0);
+    delete f.state.cells[0].piece;
     f.state.drop = null; f.client.serverClockOffsetMs += 301000; await finish(f);
     assert.equal(f.ledger.snapshot().uncertain, 0);
     const g = setup(); g.state.drop = 'after:DualCombinePutToWarehouseRequest';
