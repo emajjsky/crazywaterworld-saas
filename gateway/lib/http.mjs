@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { sendText } from '../../src/http-compression.mjs';
 
 export function sendJson(res, status, value) {
-  const body = JSON.stringify(value);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(body);
+  return sendText(res.req, res, status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, JSON.stringify(value) ?? '');
 }
 
 export function readBody(req, limit = 1024 * 1024) {
@@ -44,15 +43,15 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-export function serveStatic(res, uiDir, name) {
+export async function serveStatic(res, uiDir, name) {
   const file = path.join(uiDir, name);
   if (!file.startsWith(uiDir) || !fs.existsSync(file)) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('not found');
     return;
   }
-  res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
-  fs.createReadStream(file).pipe(res);
+  const body = await fs.promises.readFile(file);
+  return sendText(res.req, res, 200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' }, body);
 }
 
 export function redirect(res, location) {

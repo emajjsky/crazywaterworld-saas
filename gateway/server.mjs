@@ -9,6 +9,8 @@ import { createAdminApi } from './lib/admin.mjs';
 import { authenticate } from './lib/auth.mjs';
 import { msUntilNextBeijingMidnight } from './lib/quota.mjs';
 import { sendJson, readJsonBody, redirect } from './lib/http.mjs';
+import { pruneAccountHistory } from '../src/account-history.mjs';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 
 const root = path.resolve(import.meta.dirname, '..');
 const dataDir = process.env.GW_DATA_DIR ? path.resolve(process.env.GW_DATA_DIR) : path.join(root, 'data');
@@ -92,20 +94,34 @@ const internalServer = http.createServer(wrap(async (req, res) => {
   return sendJson(res, 404, { error: 'not_found' });
 }));
 
+async function pruneUserHistory() {
+  for (const user of store.gameUsers()) {
+    if (manager.get(user.id)?.proc) continue;
+    pruneAccountHistory(manager.userDataDir(user.id), {
+      onError: (label, error) => console.error(`[gateway] ${label}清理失败：`, error.message),
+    });
+    await yieldToRequests();
+  }
+}
+
 function scheduleMidnight() {
   const delay = msUntilNextBeijingMidnight() + 1000;
-  setTimeout(() => {
-    const removed = logs.cleanup();
-    console.log(`[gateway] 北京零点检查完成，清理过期日志文件 ${removed} 个`);
+  setTimeout(async () => {
     scheduleMidnight();
+    try {
+      const removed = logs.cleanup();
+      console.log(`[gateway] 北京零点检查完成，压缩日志分组 ${removed} 个`);
+    } catch (error) { console.error('[gateway] 后台日志清理失败：', error.message); }
+    await pruneUserHistory();
   }, delay).unref();
 }
 
 async function main() {
+  await logs.ready;
+  await pruneUserHistory();
   store.pruneSessions();
   setInterval(() => store.pruneSessions(), 3600000).unref();
   scheduleMidnight();
-  logs.cleanup();
 
   for (const user of store.gameUsers()) {
     try {
@@ -139,4 +155,7 @@ function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-main();
+main().catch(error => {
+  console.error('[gateway] 启动失败：', error.message);
+  process.exitCode = 1;
+});

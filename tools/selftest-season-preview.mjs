@@ -78,6 +78,15 @@ try {
   assert.equal(board.rows[0].score, '9007199254740993');
   assert.equal(board.mine.rank, 51);
   assert.deepEqual(calls.filter(c => c.name === 'SeasonRankPlayerRequest').map(c => c.body.page), [1, 2, 3, 4]);
+  const meritPath = '/api/season/rank?account=a&kind=merit';
+  const beforeCache = calls.length;
+  assert.deepEqual(await get(meritPath), board);
+  assert.equal(calls.length, beforeCache, '重复打开榜单命中账号快照');
+  assert.deepEqual(await get(meritPath + '&refresh=1'), board);
+  assert.equal(calls.length, beforeCache + 5, '手动刷新重新读取全部榜单分页');
+  app.sessions.get('a').seasonRanks.merit.expires = 0;
+  assert.deepEqual(await get(meritPath), board);
+  assert.equal(calls.length, beforeCache + 10, '快照过期后重新请求游戏服务器');
   const tech = await get('/api/season/rank?account=b&kind=tech');
   assert.equal(tech.season, 2);
   assert.equal(tech.rows.length, 3);

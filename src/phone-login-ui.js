@@ -177,19 +177,22 @@ function expirePhonePending() {
 }
 
 function renderPhonePending(data) {
-  phonePending = { ...data, expiresAt: data.expiresAt || Date.now() + 10 * 60 * 1000 };
-  const choices = phonePending.choices || [];
-  phoneSelection.receive(data.id, choices);
+  const target = roleReauthorizationTarget();
+  const choices = choicesForLogin(data.choices);
+  phonePending = { ...data, choices, expiresAt: data.expiresAt || Date.now() + 10 * 60 * 1000 };
+  phoneSelection.receive(data.id, choices, Boolean(target));
   phoneRoleInputs = [];
   $('phone-entry').hidden = true;
   $('phone-success').hidden = true;
   $('phone-preview').hidden = false;
   $('phone-step').textContent = '登录验证已完成 → 选择区服和角色';
   const box = clear($('phone-result'));
-  box.appendChild(el('p', null, '本次查询 ' + (data.linkedAccountCount || 1) + ' 个 APP 账号，已找到 ' + choices.length + ' 个角色。'));
+  box.appendChild(el('p', null, target
+    ? (choices.length ? '本次授权已匹配原角色。' : '本次授权未找到原角色，请用原 APP 账号登录。')
+    : '本次查询 ' + (data.linkedAccountCount || 1) + ' 个 APP 账号，已找到 ' + choices.length + ' 个角色。'));
   if (choices.length) {
     const list = el('fieldset', 'phone-roles');
-    list.appendChild(el('legend', null, '选择要使用的角色（可多选）'));
+    list.appendChild(el('legend', null, target ? '原角色' : '选择要使用的角色（可多选）'));
     for (const choice of choices) {
       const row = el('label', 'phone-role');
       const input = el('input');
@@ -427,6 +430,7 @@ $('phone-save').onclick = async () => {
     renderAccounts();
     $('phone-preview').hidden = true;
     $('phone-success').hidden = false;
+    $('phone-add-another').hidden = Boolean(roleReauthorizationTarget());
     $('phone-saved-account').textContent = selectedRoleNames(data.selectedRoles || roles);
     let nextStep = '手动开始挂机';
     let nextHint = '账号已保存，尚未开始挂机。可先在「挂机配置」设置任务，再点击账号卡片或页头的「开始挂机」。';

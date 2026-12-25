@@ -16,7 +16,7 @@ import { atomicJson as writeJson, readJson, withFileLock } from './json-store.mj
 /** @typedef {{revision: number, owned: Record<string,string>, lost: Record<string,string>, settled?: Record<string,string>}} FieldHistory */
 /** @typedef {Record<string, {revision:string, specialtyId:number, shortageId:number, reporter:string|null}>} MerchantEdits */
 /** @typedef {{day: string, counters: Counters, pending: Record<string, Reservation>, confirmed: Counters, keys: Record<string, KeyRecord>, dailyCompletions?: Record<string,true>, pirateRuns?: Record<string,PirateRun>, fieldHistory?: Record<string,FieldHistory>, merchantIntel?: Record<string,{expiresAt:number, ports:MerchantEdits}>}} LedgerEntry */
-/** @typedef {{version: number, accounts: Record<string, LedgerEntry>, homelandEvidenceCompacted?: boolean}} LedgerStore */
+/** @typedef {{version: number, accounts: Record<string, LedgerEntry>, homelandReceiptVersion?: number}} LedgerStore */
 /**
  * @typedef {object} UsageLedger
  * @property {(pirateWorld?: string) => {day: string, counters: Counters, uncertain: number, pendingPaidGold?: true, pirateRun?: PirateRun}} snapshot
@@ -25,7 +25,8 @@ import { atomicJson as writeJson, readJson, withFileLock } from './json-store.mj
  * @property {(key: string) => boolean} hasDailyCompletion
  * @property {(key: string) => void} markDailyCompletion
  * @property {(uniqueKey: string) => boolean} hasKey
- * @property {() => Record<string, KeyRecord>} keyRecords
+ * @property {(uniqueKey: string) => KeyRecord | undefined} keyRecord
+ * @property {(prefix?: string) => Record<string, KeyRecord>} keyRecords
  * @property {(prefix: string) => [string, KeyRecord][]} pendingKeyRecords
  * @property {(scope: string) => MerchantEdits} merchantEdits
  * @property {(scope: string, previous: MerchantEdits, ports: MerchantEdits, expiresAt: number, time: number) => boolean} saveMerchantEdits
@@ -72,6 +73,8 @@ function fileStamp(file) {
 // 一份只读快照供同进程的账号共享。实际写入在锁内独立读盘，换日也只处理本次读取的账号。
 /** @type {{file: string, stamp: string, store: LedgerStore} | undefined} */
 let cached;
+/** @type {WeakMap<Record<string, KeyRecord>, string[]>} */
+const unresolvedKeys = new WeakMap();
 /** @param {string} file */
 function readSnapshot(file) {
   file = path.resolve(file);
@@ -123,9 +126,14 @@ function closedUnknownRadarDispatch(record) {
 
 /** @param {string} key @param {KeyRecord} record */
 function compactConfirmedHomeland(key, record) {
-  if (record.confirmed && key.startsWith('homeland:') && record.details?.expected) {
-    const { expected, ...history } = record.details;
-    record.details = history;
+  if (!record.confirmed || record.expired || !key.startsWith('homeland:')) return;
+  // 已结清的家园条目按键防重，说明和核对证据只供未结操作使用。
+  const { expected, label, ...remaining } = record.details ?? {};
+  if (Object.keys(remaining).length) record.details = remaining;
+  else {
+    delete record.details;
+    // 空编号表示已结清的防重记录。迟到的回执仍持有原编号，会按已结清处理。
+    record.id = '';
   }
 }
 
@@ -175,13 +183,13 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
     const store = readStore(file);
     const entry = accountEntry(store);
     Object.defineProperty(store.accounts, key, { value: entry, enumerable: true, writable: true, configurable: true });
-    if (!store.homelandEvidenceCompacted) {
+    if (store.homelandReceiptVersion !== 2) {
       for (const account of Object.values(store.accounts)) {
         for (const [uniqueKey, record] of Object.entries(account?.keys ?? {})) {
           if (record && !Object.hasOwn(account.pending ?? {}, record.id)) compactConfirmedHomeland(uniqueKey, record);
         }
       }
-      store.homelandEvidenceCompacted = true;
+      store.homelandReceiptVersion = 2;
     }
     return { store, entry };
   };
@@ -215,11 +223,23 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
       });
     },
     hasKey(uniqueKey) { return Object.hasOwn(read().keys, uniqueKey); },
-    keyRecords() { return copy(read().keys); },
+    keyRecord(uniqueKey) {
+      const keys = read().keys;
+      return Object.hasOwn(keys, uniqueKey) ? copy(keys[uniqueKey]) : undefined;
+    },
+    keyRecords(prefix) {
+      const keys = read().keys;
+      if (!prefix) return copy(keys);
+      return Object.fromEntries(Object.keys(keys).filter(key => key.startsWith(prefix)).map(key => [key, copy(keys[key])]));
+    },
     pendingKeyRecords(prefix) {
       const keys = read().keys;
-      return Object.keys(keys).filter(key => key.startsWith(prefix) && !keys[key].confirmed && !keys[key].expired)
-        .map(key => [key, copy(keys[key])]);
+      let pending = unresolvedKeys.get(keys);
+      if (!pending) {
+        pending = Object.keys(keys).filter(key => !keys[key].confirmed && !keys[key].expired);
+        unresolvedKeys.set(keys, pending);
+      }
+      return pending.filter(key => key.startsWith(prefix)).map(key => [key, copy(keys[key])]);
     },
     merchantEdits(scope) {
       return copy(read().merchantIntel?.[scope]?.ports ?? {});
@@ -514,7 +534,8 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
         const { store, entry } = forUpdate();
         if (entry.keys['forgeHistory:' + ticket.id]?.details?.disposition === 'manual-handoff-sync') return;
         if (!Object.hasOwn(entry.pending, ticket.id)) {
-          const record = Object.values(entry.keys).find(value => value.id === ticket.id);
+          const uniqueKey = Object.keys(entry.keys).find(key => entry.keys[key].id === ticket.id);
+          const record = uniqueKey === undefined ? undefined : entry.keys[uniqueKey];
           if (record && !record.confirmed) {
             if (closedUnknownGuildAidGift(record)) {
               if (ticket.day === entry.day) {
@@ -525,6 +546,7 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
               delete record.expired;
             }
             record.confirmed = true;
+            if (uniqueKey !== undefined) compactConfirmedHomeland(uniqueKey, record);
             atomicJson(file, store);
           }
           return;

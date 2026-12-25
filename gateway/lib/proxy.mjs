@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import httpProxy from 'http-proxy';
+import { sendText, varyEncoding } from '../../src/http-compression.mjs';
 import { readJsonBody, sendJson, redirect } from './http.mjs';
 import { stripExportDocument, buildSettingsImport, renameTransferLabels, TRANSFER_MAX_BYTES } from './transfer.mjs';
 
@@ -55,7 +56,8 @@ export function createGatewayProxy({ manager }) {
     res.once('close', () => { if (!res.writableFinished) proxyReq.destroy(); });
   });
   proxy.on('proxyRes', (proxyRes, req, res) => {
-    const type = String(proxyRes.headers['content-type'] || '');
+    const { connection, 'keep-alive': keepAlive, ...upstream } = proxyRes.headers;
+    const type = String(upstream['content-type'] || '');
     if (req.__gwStripExport && type.includes('application/json')) {
       const chunks = [];
       proxyRes.on('data', (chunk) => chunks.push(chunk));
@@ -64,7 +66,7 @@ export function createGatewayProxy({ manager }) {
         if (proxyRes.statusCode === 200) {
           try { body = JSON.stringify(stripExportDocument(JSON.parse(body)), null, 2); } catch {}
         }
-        const headers = { ...proxyRes.headers, 'content-length': Buffer.byteLength(body) };
+        const headers = { ...upstream, 'content-length': Buffer.byteLength(body) };
         delete headers['content-encoding'];
         delete headers['transfer-encoding'];
         res.writeHead(proxyRes.statusCode, headers);
@@ -72,21 +74,19 @@ export function createGatewayProxy({ manager }) {
       });
       return;
     }
-    if (type.includes('text/html') || type.includes('javascript')) {
+    if (req.__gwRewritePage && (type.includes('text/html') || type.includes('javascript'))) {
       const chunks = [];
       proxyRes.on('data', (chunk) => chunks.push(chunk));
       proxyRes.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         const body = type.includes('text/html') ? renameTransferLabels(injectCss(raw)) : renameTransferLabels(raw);
-        const headers = { ...proxyRes.headers, 'content-length': Buffer.byteLength(body) };
-        delete headers['content-encoding'];
+        const headers = { ...upstream, vary: varyEncoding(upstream.vary) };
         delete headers['transfer-encoding'];
-        res.writeHead(proxyRes.statusCode, headers);
-        res.end(body);
+        void sendText(req, res, proxyRes.statusCode, headers, body).catch(error => res.destroy(error));
       });
       return;
     }
-    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+    res.writeHead(proxyRes.statusCode, upstream);
     if (type.includes('text/event-stream')) res.flushHeaders();
     proxyRes.pipe(res);
   });
@@ -122,14 +122,13 @@ export function createGatewayProxy({ manager }) {
     }
     if (entry.state !== 'running') {
       if (String(req.headers.accept || '').includes('text/html')) {
-        res.writeHead(503, {
+        void sendText(req, res, 503, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store, no-cache, must-revalidate',
           pragma: 'no-cache',
           expires: '0',
           'retry-after': '1',
-        });
-        res.end(STARTING_PAGE);
+        }, STARTING_PAGE).catch(error => res.destroy(error));
       } else {
         res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'retry-after': '2' });
         res.end(JSON.stringify({ error: 'worker_starting' }));
@@ -196,8 +195,9 @@ export function createGatewayProxy({ manager }) {
     }
     const entry = workerFor(req, res, user);
     if (!entry) return;
-    // 页面脚本需要重写，普通 API 保留浏览器的压缩协商。
-    const headers = pathname.startsWith('/api/') ? undefined : { 'accept-encoding': 'identity' };
+    // HTML 和 JS 需要先改写，CSS 和 API 直接沿用工作进程的压缩响应。
+    req.__gwRewritePage = req.method === 'GET' && (pathname === '/' || /^\/ui\/.+\.js$/.test(pathname));
+    const headers = req.__gwRewritePage ? { 'accept-encoding': 'identity' } : undefined;
     proxy.web(req, res, { target: `http://127.0.0.1:${entry.port}`, headers });
   }
 

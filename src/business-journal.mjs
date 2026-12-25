@@ -68,6 +68,13 @@ export function createOperationJournal(publish, limit, progressMs = 3000) {
   }
   return {
     has(id) { return operations.has(id); },
+    prune(before) {
+      for (const [id, row] of operations) {
+        if (row.updatedAt >= before) continue;
+        stop(row);
+        operations.delete(id);
+      }
+    },
     phase(data) {
       let row = operations.get(data.operationId);
       if (!row) {
@@ -88,7 +95,8 @@ export function createOperationJournal(publish, limit, progressMs = 3000) {
         row.issue = null;
       }
       row.data = data;
-      row.timeline.push(clock.format(Date.now()) + ' ' + phaseLabel(data) + (data.reason ? ' · ' + data.reason : ''));
+      row.updatedAt = Date.now();
+      row.timeline.push(clock.format(row.updatedAt) + ' ' + phaseLabel(data) + (data.reason ? ' · ' + data.reason : ''));
       if (data.phase === 'unknown' || data.recovered) row.sawUnknown = true;
       if (['reserved', 'sent'].includes(data.phase)) {
         row.timer ??= setTimeout(() => render(row, true), progressMs).unref();
@@ -103,6 +111,7 @@ export function createOperationJournal(publish, limit, progressMs = 3000) {
     step(id, level, message, options = {}) {
       const row = operations.get(id);
       if (!row) return false;
+      row.updatedAt = Date.now();
       if (!row.steps.includes(message)) row.steps.push(message);
       if (options.detail && !row.steps.includes(options.detail)) row.steps.push(options.detail);
       row.title = options.title || row.title;

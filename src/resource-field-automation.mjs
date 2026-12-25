@@ -24,7 +24,10 @@ function quantity(value) {
   const exact = exactAutomationId(value);
   return exact && BigInt(exact) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(exact) : null;
 }
-const fieldRecords = (ledger, world) => Object.entries(ledger?.keyRecords() ?? {}).filter(([key, record]) => key.startsWith('resource-field:' + world + ':') && record.details?.kind === 'resourceFieldDispatch');
+const fieldRecords = (ledger, world) => {
+  const prefix = 'resource-field:' + world + ':';
+  return Object.entries(ledger?.keyRecords(prefix) ?? {}).filter(([key, record]) => key.startsWith(prefix) && record.details?.kind === 'resourceFieldDispatch');
+};
 const unconfirmedReturn = record => record.confirmed && record.details.active === false
   && !record.details.occupied && !record.details.everOccupied && integer(record.details.returnedAt);
 function installReservations(client, ledger, world) {
@@ -48,9 +51,10 @@ function reconcile(state, ledger, baseline, player) {
     if (record.confirmed && record.details.active === false && day(record.details.returnedAt) < day(state.checkedAt)) ledger.releaseCompletedKey(key);
   }
   // A process can stop between taking the old-field lock and writing its main record.
-  for (const [key, record] of Object.entries(ledger.keyRecords())) {
+  const replacementPrefix = 'resource-field-replace:' + state.worldId + ':';
+  for (const [key, record] of Object.entries(ledger.keyRecords(replacementPrefix))) {
     const d = record.details;
-    if (key.startsWith('resource-field-replace:' + state.worldId + ':') && d?.replacementLock
+    if (key.startsWith(replacementPrefix) && d?.replacementLock
       && integer(d.leaseUntil) && d.leaseUntil <= state.checkedAt && d.targetKey && !ledger.hasKey(d.targetKey)) ledger.cancel({ id: record.id });
   }
 }

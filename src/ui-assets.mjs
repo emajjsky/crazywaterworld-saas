@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { acceptsGzip } from "./http-compression.mjs";
 
 const directory = fileURLToPath(new URL("./ui/dist/client/", import.meta.url));
 const assets = new Map();
@@ -18,7 +19,7 @@ function collect(folder, prefix = "") {
       assets.set(`/ui/${name}`, {
         raw,
         gzip: gzipSync(raw, { level: 9 }),
-        etag: `"${createHash("sha256").update(raw).digest("hex").slice(0, 24)}"`,
+        etag: `W/"${createHash("sha256").update(raw).digest("hex").slice(0, 24)}"`,
         type: entry.name.endsWith(".css")
           ? "text/css; charset=utf-8"
           : "text/javascript; charset=utf-8",
@@ -58,7 +59,7 @@ export function serveClientAsset(req, res, pathname) {
     res.writeHead(304, headers);
     res.end();
   } else {
-    const gzip = /\bgzip\b/.test(req.headers["accept-encoding"] ?? "");
+    const gzip = acceptsGzip(req);
     const body = gzip ? asset.gzip : asset.raw;
     res.writeHead(200, {
       ...headers,

@@ -189,6 +189,7 @@ function fixture(initial = sampleAccounts()) {
     const configFlush = async () => {env.effects.push(['flush',current]);return env.flush();};
     const saveLoopInterval = async () => {env.effects.push(['interval',current]);return env.saveInterval();};
     const accountDialog = async (...args) => {env.dialogs.push(args);return env.dialogResult;};
+    const openAccountAdd = (...args) => env.dialogs.push(args);
     const exportAccounts = id => env.exports.push(id);
     const refreshProgression = () => {};
     const refreshSavedLineups = async () => {};
@@ -243,6 +244,19 @@ await test('登录设置绑定所点卡片，可配置非当前账号而不切�
   assert.equal(env.api.view().loginSettingsAccountId, first.id);
   assert.doesNotMatch(PAGE, /data-tab="login-settings"|id="tab-login-settings"/);
   assert.match(PAGE, /id="account-login-dialog"/);
+});
+
+await test('过期角色从自己的卡片进入原渠道授权，其他角色保持当前状态', () => {
+  const [first, second] = sampleAccounts();
+  second.source = 'phone';
+  second.status = { connected: false, loginTimestampExpired: true };
+  const env = fixture([first, second]);
+  assert.equal(env.button(first.id, 'reauthorize').hidden, true);
+  assert.equal(env.button(second.id, 'reauthorize').hidden, false);
+  env.action(second.id, 'reauthorize');
+  assert.deepEqual(env.dialogs, [[{ id: second.id, title: second.title }, 'phone']]);
+  assert.equal(env.api.current(), first.id);
+  assert.deepEqual(env.calls, []);
 });
 
 await test('每张卡片展示自己的资料、渠道和状态，默认不显示凭证或内部标识', async () => {

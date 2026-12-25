@@ -1,9 +1,11 @@
 import path from 'node:path';
+import fs from 'node:fs';
 import { merchantWindowPush } from './merchant-window.mjs';
 import { createHash } from 'node:crypto';
 import { dataDirectory } from './usage-ledger.mjs';
 import { atomicJson, readJson, withFileLock } from './json-store.mjs';
 import { exactAutomationId } from './automation-policy.mjs';
+import { historyCutoff } from './history-retention.mjs';
 
 export function activityTimestamp(value) {
   const number = Number(exactAutomationId(value));
@@ -34,30 +36,72 @@ function isCatalogActivity(row) {
 
 const catalogPath = account => path.join(dataDirectory(), 'activity-catalog', createHash('sha256').update(account).digest('hex') + '.json');
 const storedFields = ['id', 'instanceId', 'kind', 'name', 'group', 'weekType', 'taskKey', 'taskKeys', 'startTime', 'endTime', 'rewardEndTime'];
-function savedEntries(account) {
-  const saved = readJson(catalogPath(account), { version: 1, activities: [] });
+function savedActivities(file) {
+  const saved = readJson(file, { version: 1, activities: [] });
   if (saved?.version !== 1 || !Array.isArray(saved.activities)) throw Error('活动目录记录格式无效');
-  return saved.activities.filter(row => typeof row?.id === 'string' && typeof row.instanceId === 'string' && typeof row.name === 'string'
+  return saved.activities;
+}
+
+function keepActivity(row, cutoff, fallback) {
+  const deadline = Math.max(activityTimestamp(row?.endTime) ?? 0, activityTimestamp(row?.rewardEndTime) ?? 0);
+  return (deadline || row?.observedDay || fallback) >= cutoff;
+}
+
+function savedEntries(file) {
+  return savedActivities(file).filter(row => typeof row?.id === 'string' && typeof row.instanceId === 'string' && typeof row.name === 'string'
     && isCatalogActivity(row)).map(row => periodicSources.has(row.id.split(':')[0]) ? { ...row, kind: 'weekly' } : row);
 }
 
+export function pruneActivityCatalog(directory, now = Date.now()) {
+  const folder = path.join(directory, 'activity-catalog');
+  let files;
+  try { files = fs.readdirSync(folder, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const cutoff = historyCutoff(now) / 1000;
+  for (const entry of files) {
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;
+    const file = path.join(folder, entry.name);
+    const current = () => {
+      const rows = savedActivities(file), fallback = (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now) / 1000;
+      return { rows, kept: rows.filter(row => keepActivity(row, cutoff, fallback)) };
+    };
+    const initial = current();
+    if (initial.kept.length === initial.rows.length) continue;
+    withFileLock(file, () => {
+      const { rows, kept } = current();
+      if (kept.length === rows.length) return;
+      if (kept.length) atomicJson(file, { version: 1, activities: kept });
+      else fs.rmSync(file, { force: true });
+    });
+  }
+}
+
 function historicalEntry(row, now) {
-  const lifecycle = activityLifecycle(row, now);
-  return { ...row, sourceId: row.id, id: 'archive:' + row.instanceId, observed: false,
+  const { observedDay, ...activity } = row;
+  const lifecycle = activityLifecycle(activity, now);
+  return { ...activity, sourceId: row.id, id: 'archive:' + row.instanceId, observed: false,
     lifecycle: lifecycle === 'active' ? 'unknown' : lifecycle };
 }
 
 export function readActivityCatalog(account, now) {
-  return savedEntries(account).map(row => historicalEntry(row, now));
+  const file = catalogPath(account), cutoff = historyCutoff(now * 1000) / 1000;
+  const fallback = (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now * 1000) / 1000;
+  return savedEntries(file).filter(row => keepActivity(row, cutoff, fallback)).map(row => historicalEntry(row, now));
 }
 
 export function rememberActivityCatalog(account, activities, now) {
   activities = activities.filter(isCatalogActivity);
   const file = catalogPath(account);
-  const incoming = activities.map(row => Object.fromEntries(storedFields.filter(key => row[key] !== undefined).map(key => [key, row[key]])));
+  const cutoff = historyCutoff(now * 1000) / 1000;
+  const incoming = activities.filter(row => keepActivity(row, cutoff, now)).map(row => {
+    const fields = Object.fromEntries(storedFields.filter(key => row[key] !== undefined).map(key => [key, row[key]]));
+    if (!activityTimestamp(row.endTime) && !activityTimestamp(row.rewardEndTime)) fields.observedDay = cutoff + 6 * 86400;
+    return fields;
+  });
   function mergeSaved() {
-    const saved = savedEntries(account);
-    const merged = new Map(saved.map(row => [row.instanceId, row]));
+    const saved = savedEntries(file);
+    const fallback = (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now * 1000) / 1000;
+    const merged = new Map(saved.filter(row => keepActivity(row, cutoff, fallback)).map(row => [row.instanceId, row]));
     for (const row of incoming) merged.set(row.instanceId, row);
     const rows = [...merged.values()];
     return { rows, changed: JSON.stringify(saved) !== JSON.stringify(rows) };

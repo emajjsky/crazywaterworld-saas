@@ -1,6 +1,8 @@
 // 海商王观察与成交日志。只存玩法字段；复用调用方账号账本，不读取账号凭据。
 import { createHash } from 'node:crypto';
 import { merchantActionSeconds, merchantOpeningCargo, merchantSettings, merchantTiming, planMerchant } from './merchant-planner.mjs';
+import { atomicJson, readJson, withFileLock } from './json-store.mjs';
+import { historyCutoff } from './history-retention.mjs';
 
 const natural = value => Number.isSafeInteger(value) && value >= 0;
 const positive = value => natural(value) && value > 0;
@@ -19,7 +21,9 @@ function cleanEvent(event) {
   return fields(event, ['period', 'startTime', 'endTime']);
 }
 const eventId = event => event.startTime + ':' + event.period;
-const keyOf = event => 'merchant-journal:' + eventId(event);
+const journalPrefix = 'merchant-journal:';
+const keyOf = event => journalPrefix + eventId(event);
+const ledgerRecord = (ledger, key) => ledger?.keyRecord ? ledger.keyRecord(key) : ledger?.keyRecords?.()[key];
 const stateKey = state => state ? hash({ player: state.player, cargo: state.cargo }) : null;
 function cleanState(state) {
   if (!state) return null;
@@ -51,9 +55,47 @@ function validateJournal(journal, event) {
     Object.keys(totals()).some(name => !signed(journal.archivedTotals[name]))) throw Error('海商王日志损坏，未覆盖原记录');
   return journal;
 }
+
+export function pruneMerchantHistory(file, now = Date.now()) {
+  const cutoff = historyCutoff(now) / 1000;
+  function endedJournals(store) {
+    if (store?.version !== 1 || !store.accounts || Array.isArray(store.accounts)) throw Error('额度账本无法读取');
+    return Object.values(store.accounts).flatMap(account => Object.entries(account.keys ?? {})
+      .filter(([key, row]) => key.startsWith(journalPrefix) && row.confirmed && !Object.hasOwn(account.pending ?? {}, row.id))
+      .map(([, row]) => row.details?.merchantJournal)
+      .filter(journal => journal?.event?.endTime < cutoff && (journal.snapshots?.some(row => row.time < cutoff)
+        || journal.trades?.some(row => row.time < cutoff && row.status !== 'unknown')
+        || journal.batches?.some(row => (row.closedObservedAt ?? row.lastObservedAt) < cutoff))));
+  }
+  const empty = { version: 1, accounts: {} };
+  if (!endedJournals(readJson(file, empty)).length) return;
+  withFileLock(file, () => {
+    const store = readJson(file, empty), journals = endedJournals(store);
+    for (const journal of journals) {
+      validateJournal(journal, journal.event);
+      const keptSnapshots = journal.snapshots.filter(row => row.time >= cutoff);
+      journal.droppedSnapshots += journal.snapshots.length - keptSnapshots.length;
+      journal.snapshots = keptSnapshots;
+      const keptBatches = journal.batches.filter(row => (row.closedObservedAt ?? row.lastObservedAt) >= cutoff);
+      journal.droppedBatches += journal.batches.length - keptBatches.length;
+      journal.batches = keptBatches;
+      const ids = new Set(journal.archivedIds);
+      journal.trades = journal.trades.filter(row => {
+        if (row.time >= cutoff || row.status === 'unknown') return true;
+        if (ids.has(row.id)) return false;
+        ids.add(row.id);
+        addTotals(journal.archivedTotals, row.metrics);
+        journal.archivedTrades++;
+        return false;
+      });
+      journal.archivedIds = [...ids];
+    }
+    if (journals.length) atomicJson(file, store, 0);
+  });
+}
 function loadJournal(ledger, event) {
   if (!ledger?.keyRecords || !ledger.reserve || !ledger.confirm || !ledger.resolveKey) throw Error('海商王日志账号账本不可用');
-  const record = ledger.keyRecords()[keyOf(event)];
+  const record = ledgerRecord(ledger, keyOf(event));
   return record ? copy(validateJournal(record.details?.merchantJournal, event)) : emptyJournal(event);
 }
 function saveJournal(ledger, journal) {
@@ -202,22 +244,28 @@ export function recordMerchantTrade(ledger, { event, expected, before, after, ti
   return { recorded: true, id, verified: entry.metrics.unverifiedConfirmations === 0, metrics: entry.metrics };
 }
 
-export function readMerchantJournal(ledger, event) {
-  const selected = event ? cleanEvent(event) : null, entries = [];
-  for (const [key, record] of Object.entries(ledger?.keyRecords?.() ?? {})) {
-    if (!key.startsWith('merchant-journal:')) continue;
+export function readMerchantJournal(ledger, event, { limit = Infinity } = {}) {
+  if (limit <= 0) return [];
+  const selected = event ? cleanEvent(event) : null;
+  const records = selected ? [[keyOf(selected), ledgerRecord(ledger, keyOf(selected))]]
+    : Object.entries(ledger?.keyRecords?.(journalPrefix) ?? {});
+  const byTime = (a, b) => a.time - b.time || (a.type === b.type ? a.id.localeCompare(b.id) : a.type === 'snapshot' ? -1 : 1);
+  let entries = [];
+  for (const [key, record] of records) {
+    if (!record || !key.startsWith(journalPrefix)) continue;
     const journal = validateJournal(record.details?.merchantJournal, record.details?.merchantJournal?.event);
     if (selected && eventId(journal.event) !== eventId(selected)) continue;
-    entries.push(...copy(journal.snapshots), ...copy(journal.trades));
+    entries.push(...journal.snapshots, ...journal.trades);
+    if (entries.length > limit) entries = entries.sort(byTime).slice(-limit);
   }
-  return entries.sort((a, b) => a.time - b.time || (a.type === b.type ? a.id.localeCompare(b.id) : a.type === 'snapshot' ? -1 : 1));
+  return entries.sort(byTime);
 }
 
 export function knownMerchantMarkets(ledger, event) {
-  const records = ledger?.keyRecords?.() ?? {};
+  const records = ledger?.keyRecords?.('merchant-market:' + eventId(event) + ':') ?? {};
   const latest = Object.values(records).map(record => record.details?.merchantMarket)
     .filter(m => m?.period === event.period && m.startTime === event.startTime);
-  const record = records[keyOf(event)];
+  const record = ledgerRecord(ledger, keyOf(event));
   if (!record) return latest;
   const journal = validateJournal(record.details?.merchantJournal, event);
   return latest.concat(journal.snapshots.map(entry => entry.market));
@@ -225,13 +273,17 @@ export function knownMerchantMarkets(ledger, event) {
 
 export function merchantJournalSummary(ledger, event, { time = Math.floor(Date.now() / 1000) } = {}) {
   if (!event) {
-    return Object.entries(ledger?.keyRecords?.() ?? {}).filter(([key]) => key.startsWith('merchant-journal:'))
-      .map(([, record]) => merchantJournalSummary(ledger, validateJournal(record.details?.merchantJournal, record.details?.merchantJournal?.event).event, { time }))
+    return Object.entries(ledger?.keyRecords?.(journalPrefix) ?? {}).filter(([key]) => key.startsWith(journalPrefix))
+      .map(([, record]) => summarizeJournal(validateJournal(record.details?.merchantJournal, record.details?.merchantJournal?.event), time))
       .sort((a, b) => a.event.startTime - b.event.startTime);
   }
   event = cleanEvent(event);
-  const record = ledger?.keyRecords?.()[keyOf(event)];
-  const journal = record ? validateJournal(record.details?.merchantJournal, event) : emptyJournal(event);
+  const record = ledgerRecord(ledger, keyOf(event));
+  return summarizeJournal(record ? validateJournal(record.details?.merchantJournal, event) : emptyJournal(event), time);
+}
+
+function summarizeJournal(journal, time) {
+  const { event } = journal;
   const result = copy(journal.archivedTotals);
   for (const entry of journal.trades) addTotals(result, entry.metrics);
   const observationTimes = [...journal.snapshots.map(entry => entry.time), ...journal.trades.map(entry => entry.time)];

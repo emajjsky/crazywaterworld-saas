@@ -7,8 +7,18 @@ import { defaultSettings } from '../../src/automation-settings.mjs';
 
 export function seasonalFixture() {
   const protocol = loadProtocol(),
-    config = getConfig(),
+    current = getConfig(),
     settings = defaultSettings();
+  // 走江奖励随资源版本变化，固定可领取档位以验证写入、回读和防重复。
+  const config = { ...current, tables: {
+    ...current.tables,
+    SnowBallScoreRewardCfg: { data: [{ id: 1, score: 100 }, { id: 2, score: 200 }] },
+    SnowBallGiftCfg: { data: [
+      { packId: 1000, price: 0, limitCount: 1 },
+      { packId: 1001, price: -1, limitCount: 1 },
+      { packId: 1002, price: 30, limitCount: 3, chargeId: 'fixture-paid' },
+    ] },
+  } };
   settings.merchant.enabled = true;
   settings.merchant.fullCargoRoutes = false;
   settings.activityAutomation.beauty = true;

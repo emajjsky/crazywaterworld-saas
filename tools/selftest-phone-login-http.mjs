@@ -43,6 +43,7 @@ let secondAccountFailure = false;
 let gameToken = 'fixture-token';
 let expiredGameToken = null;
 let wrongRenewalIdentity = false;
+let malformedRenewal = false;
 const businessLogins = [];
 let externalCalls = 0;
 const roleFailures = new Set();
@@ -90,7 +91,7 @@ GameClient.prototype.request = async function (name) {
   return { recentWorlds: roleLists.get(id) || [], latestGroupId: 1 };
 };
 GameClient.prototype.interleaveRead = async function (work) { interleavedReads++; return work(); };
-GameClient.prototype.stop = function () { this.stopping = true; liveClients.delete(this); stoppedClients++; };
+GameClient.prototype.stop = function () { this.stopping = true; this.closeReason = 'stopped'; liveClients.delete(this); stoppedClients++; };
 
 globalThis.fetch = async (url, options) => {
   externalCalls++;
@@ -111,6 +112,10 @@ globalThis.fetch = async (url, options) => {
     }
     const sdkId = options.body ? JSON.parse(options.body)?.channel?.uid : null;
     if (sdkId) businessLogins.push(JSON.parse(options.body).channel);
+    if (sdkId && malformedRenewal) {
+      malformedRenewal = false;
+      return new Response('temporarily unavailable');
+    }
     const bodies = {
       '/api/public/info': { publicKey: publicKeyBase64 },
       '/api/init': { initId: 'fixture-init', channel: { appKey: channelAppKey } },
@@ -179,7 +184,7 @@ globalThis.fetch = async (url, options) => {
   return new Response(encryptForm(JSON.stringify(payload)));
 };
 
-const createApp = () => createConsole({ port: 0,
+const createApp = recoveryDelayMs => createConsole({ port: 0, recoveryDelayMs,
   protocol: { OnWaterRequest: true, OnWaterResponse: true, AllItemRequest: true, AllItemResponse: true },
   captureController: { inspectCaptureRecovery: () => ({ pending: false }) } });
 let app = createApp();
@@ -474,7 +479,11 @@ try {
   assert.equal(sameRoleRefresh.status, 200);
   const beforeSameRoleSave = connections.length;
   assert.equal((await request('/save', {
-    confirm: true, id: sameRoleRefresh.data.id, choiceId: sameRoleRefresh.data.choices[0].id,
+    confirm: true, id: sameRoleRefresh.data.id, choiceId: sameRoleRefresh.data.choices[1].id, reauthorizeId: initialSession.id,
+  })).status, 400);
+  assert.equal(initialSession.loginRecoveryController, previousRecoveryController);
+  assert.equal((await request('/save', {
+    confirm: true, id: sameRoleRefresh.data.id, choiceId: sameRoleRefresh.data.choices[0].id, reauthorizeId: initialSession.id,
   })).status, 200);
   await waitForLoop('fixture-game-id', 3000000001);
   assert.equal(previousRecoveryController.signal.aborted, true);
@@ -506,18 +515,31 @@ try {
   assert.equal(loadStore().accounts[0].login.eworldParams.token, expiredGameToken);
   assert.equal(loadStore().accounts[0].automation.loginTimestampExpired, true);
 
+  const originalRoles = roleLists.get('fixture-game-id');
+  roleLists.set('fixture-game-id', [originalRoles[1]]);
+  try {
+    await assert.rejects(accountApi('connect', {}), /角色与保存记录不一致/);
+    assert.equal(loadStore().accounts[0].login.eworldParams.token, expiredGameToken);
+    assert.equal(loadStore().accounts[0].automation.loginTimestampExpired, true);
+    assert.equal(liveClients.size, 0);
+  } finally {
+    roleLists.set('fixture-game-id', originalRoles);
+  }
+
+  const beforeRenewedConnection = connections.length;
   const sdkAttemptsBeforeRenewal = accountAttempts;
   const businessAttemptsBeforeRenewal = businessLogins.length;
   const beforeRestart = loadStore();
   beforeRestart.accounts[0].automation.autoStart = true;
   saveStore(beforeRestart);
   await app.close();
-  app = createApp();
+  malformedRenewal = true;
+  app = createApp(() => 10);
   root = await app.listen();
   await waitForLoop('fixture-game-id', 3000000001);
-  assert.equal(connections.length, beforeSwitch + 2, '已知过期时只向网关提交一次新票据');
+  assert.equal(connections.length, beforeRenewedConnection + 1, '已知过期时只向网关提交一次新票据');
   assert.equal(accountAttempts, sdkAttemptsBeforeRenewal, '续期期间无需再次密码或短信登录');
-  assert.equal(businessLogins.length, businessAttemptsBeforeRenewal + 1);
+  assert.equal(businessLogins.length, businessAttemptsBeforeRenewal + 2, '续期响应异常时按退避自动重试');
   assert.equal(businessLogins.at(-1).uid, 'fixture-sdk-id');
   assert.equal(JSON.parse(businessLogins.at(-1).extJson).token, 'fixture-sdk-token');
   assert.deepEqual(businessDevices.at(-1), { did: 'legacy-did', dc: profile.deviceCode.toLowerCase() });

@@ -148,7 +148,7 @@ async function loadLogs() {
   if ($('log-uid').value) params.set('uid', $('log-uid').value);
   if ($('log-level').value) params.set('level', $('log-level').value);
   if ($('log-keyword').value.trim()) params.set('keyword', $('log-keyword').value.trim());
-  params.set('limit', '200');
+  params.set('limit', '500');
   const data = await api(`/api/admin/logs?${params}`);
   $('log-list').innerHTML = data.records.length
     ? data.records.map((r) => `

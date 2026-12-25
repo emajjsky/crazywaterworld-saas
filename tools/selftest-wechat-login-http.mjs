@@ -424,7 +424,11 @@ try {
   session.client = sameClient;
   session.player = { playerId: 12, nickname: '星海船长', worldId: 3000000002 };
   const same = await capture(credential(undefined, 'same-role-token'));
-  assert.equal((await save(same.id, same.choices[1].id)).status, 200);
+  assert.equal((await request('/save', { confirm: true, id: same.id, choiceId: same.choices[0].id, reauthorizeId: idOfAccount })).status, 400);
+  assert.equal(sameClient.stopCount, undefined);
+  const reauthorized = await request('/save', { confirm: true, id: same.id, choiceId: same.choices[1].id, reauthorizeId: idOfAccount });
+  assert.equal(reauthorized.status, 200);
+  assert.equal(reauthorized.data.account.id, idOfAccount);
   assert.equal(sameClient.stopCount, 1);
 
   // 无角色与读取失败均可展示，保存始终只接受已读取的角色。

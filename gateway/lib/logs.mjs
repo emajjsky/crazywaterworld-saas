@@ -1,125 +1,204 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { setImmediate as yieldToRequests } from 'node:timers/promises';
-import { beijingDay, addDays } from './quota.mjs';
+import { beijingDay } from './quota.mjs';
+import { historyCutoff } from '../../src/history-retention.mjs';
 
-const RETENTION_DAYS = 7;
+const RECENT_ROWS = 1000;
+const ROLLOVER_ROWS = RECENT_ROWS + 250;
 const MAX_DETAIL_CHARS = 2000;
+const legacyName = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+const newestFirst = (a, b) => b.t - a.t;
+const cutoffDay = now => beijingDay(historyCutoff(now));
+
+function recordDay(time, receivedDay) {
+  // 老版本日志和无有效时间戳的上报沿用接收日。
+  if (!Number.isFinite(time) || time < Date.UTC(2000, 0, 1) || time >= 8e15) return receivedDay;
+  const day = beijingDay(time);
+  return day < receivedDay ? day : receivedDay;
+}
+const encodeLines = rows => rows.map(row => JSON.stringify(row) + '\n').join('');
+const bucketId = (uid, account) => createHash('sha256').update(JSON.stringify([uid, account])).digest('hex');
+
+async function readLines(file, consume) {
+  const input = fs.createReadStream(file, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (row && typeof row.uid === 'string' && Number.isFinite(row.t)) consume(row);
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+function keepRecent(rows) {
+  return rows.sort(newestFirst).slice(0, RECENT_ROWS);
+}
 
 export function createLogStore(platformDir) {
   const logsDir = path.join(platformDir, 'logs');
+  const recentDir = path.join(logsDir, 'recent');
   fs.mkdirSync(logsDir, { recursive: true });
+  const buckets = new Map();
+  const byUser = new Map();
+  const fileFor = id => path.join(recentDir, `${id}.jsonl`);
 
-  function fileFor(day) {
-    return path.join(logsDir, `${day}.jsonl`);
+  function bucketFor(uid, account) {
+    let accounts = byUser.get(uid);
+    if (!accounts) byUser.set(uid, accounts = new Map());
+    let bucket = accounts.get(account);
+    if (!bucket) {
+      const id = bucketId(uid, account);
+      bucket = { id, uid, account, rows: [], lines: 0 };
+      accounts.set(account, bucket);
+      buckets.set(id, bucket);
+    }
+    return bucket;
+  }
+
+  async function initialize() {
+    const names = await fs.promises.readdir(logsDir);
+    const legacy = names.filter(name => legacyName.test(name)).sort();
+    const cutoff = cutoffDay();
+    if (!names.includes('recent')) {
+      // Publish every migrated account together. A restart before rename can
+      // repeat the import from the source files without duplicating entries.
+      for (const name of legacy) {
+        const day = name.slice(0, 10);
+        if (day < cutoff) continue;
+        await readLines(path.join(logsDir, name), row => {
+          const recordedDay = recordDay(row.t, day);
+          if (recordedDay < cutoff) return;
+          const bucket = bucketFor(row.uid, row.account ?? '');
+          bucket.rows.push({ ...row, day: recordedDay });
+          if (bucket.rows.length === ROLLOVER_ROWS) bucket.rows = keepRecent(bucket.rows);
+        });
+      }
+      const staging = await fs.promises.mkdtemp(path.join(logsDir, 'recent-'));
+      const written = [];
+      try {
+        for (const bucket of buckets.values()) {
+          bucket.rows = keepRecent(bucket.rows);
+          bucket.lines = bucket.rows.length;
+          const file = path.join(staging, `${bucket.id}.jsonl`);
+          written.push(file);
+          await fs.promises.writeFile(file, encodeLines(bucket.rows), { flush: true });
+        }
+        await fs.promises.rename(staging, recentDir);
+      } catch (error) {
+        for (const file of written) await fs.promises.rm(file, { force: true });
+        await fs.promises.rmdir(staging);
+        throw error;
+      }
+    } else {
+      for (const name of await fs.promises.readdir(recentDir)) {
+        if (!/^[a-f0-9]{64}\.jsonl$/.test(name)) continue;
+        await readLines(path.join(recentDir, name), row => {
+          const bucket = bucketFor(row.uid, row.account ?? '');
+          bucket.rows.push({ ...row, day: recordDay(row.t, row.day) });
+          bucket.lines++;
+        });
+      }
+      for (const bucket of buckets.values()) bucket.rows = keepRecent(bucket.rows);
+      cleanup();
+    }
+    for (const name of legacy) await fs.promises.rm(path.join(logsDir, name), { force: true });
+  }
+
+  function replaceBucket(bucket, rows) {
+    const file = fileFor(bucket.id);
+    if (!rows.length) {
+      fs.rmSync(file, { force: true });
+      buckets.delete(bucket.id);
+      const accounts = byUser.get(bucket.uid);
+      accounts.delete(bucket.account);
+      if (!accounts.size) byUser.delete(bucket.uid);
+      return;
+    }
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, encodeLines(rows), { flag: 'wx', flush: true });
+      fs.renameSync(temporary, file);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    bucket.rows = rows;
+    bucket.lines = rows.length;
   }
 
   function append(uid, entries) {
-    if (!Array.isArray(entries) || entries.length === 0) return 0;
-    const day = beijingDay();
-    const lines = entries.map((entry) => {
-      const record = {
-        uid,
-        t: entry.t ?? Date.now(),
-        level: entry.level ?? 'info',
-        category: entry.category ?? '',
-        module: entry.module ?? '',
-        account: entry.account ?? '',
-        accountName: entry.accountName ?? '',
-        message: String(entry.message ?? '').slice(0, MAX_DETAIL_CHARS),
-        phase: entry.phase ?? '',
-        result: entry.result ?? '',
-        operationId: entry.operationId ?? '',
-      };
-      if (entry.detail !== undefined) {
-        record.detail = JSON.stringify(entry.detail).slice(0, MAX_DETAIL_CHARS);
-      }
-      return JSON.stringify(record);
-    });
-    fs.appendFileSync(fileFor(day), `${lines.join('\n')}\n`);
-    return lines.length;
-  }
-
-  function readDay(day) {
-    try {
-      return fs.readFileSync(fileFor(day), 'utf8').split('\n').filter(Boolean).map((line) => {
-        try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      }).filter(Boolean);
-    } catch {
-      return [];
+    if (!Array.isArray(entries) || !entries.length) return 0;
+    const now = Date.now(), today = beijingDay(now), cutoff = cutoffDay(now), groups = new Map();
+    let accepted = 0;
+    for (const entry of entries) {
+      const account = entry.account ?? '';
+      const t = Number.isFinite(entry.t) ? entry.t : now;
+      const day = recordDay(t, today);
+      if (day < cutoff) continue;
+      if (!groups.has(account)) groups.set(account, []);
+      const record = { uid, t, level: entry.level ?? 'info',
+        category: entry.category ?? '', module: entry.module ?? '', account, accountName: entry.accountName ?? '',
+        message: String(entry.message ?? '').slice(0, MAX_DETAIL_CHARS), phase: entry.phase ?? '', result: entry.result ?? '',
+        operationId: entry.operationId ?? '', day };
+      if (entry.detail !== undefined) record.detail = JSON.stringify(entry.detail).slice(0, MAX_DETAIL_CHARS);
+      groups.get(account).push(record);
+      accepted++;
     }
+    for (const [account, rows] of groups) {
+      const bucket = bucketFor(uid, account);
+      const recent = keepRecent([...bucket.rows, ...rows]);
+      if (bucket.lines + rows.length > ROLLOVER_ROWS) replaceBucket(bucket, recent);
+      else {
+        fs.appendFileSync(fileFor(bucket.id), '\n' + encodeLines(rows));
+        bucket.rows = recent;
+        bucket.lines += rows.length;
+      }
+    }
+    return accepted;
   }
 
-  async function query({ uid, account, level, category, keyword, from, to, limit = 200, wanted } = {}) {
-    const today = beijingDay();
-    const start = from && from >= addDays(today, -(RETENTION_DAYS - 1)) ? from : addDays(today, -(RETENTION_DAYS - 1));
-    const end = to && to <= today ? to : today;
-    const results = [];
-    const newestFirst = (a, b) => b.t - a.t;
-    limit = Math.max(1, Math.min(Math.trunc(limit) || 200, 1000));
-    for (let day = start; day <= end; day = addDays(day, 1)) {
+  function query({ uid, account, level, category, keyword, from, to, limit = 500, wanted } = {}) {
+    const cutoff = cutoffDay();
+    let results = [];
+    limit = Math.max(1, Math.min(Math.trunc(limit) || 500, RECENT_ROWS));
+    const accounts = uid ? byUser.get(uid) : null;
+    const candidates = uid ? (account ? [accounts?.get(account)] : accounts?.values() ?? []) : buckets.values();
+    for (const bucket of candidates) {
       if (wanted?.() === false) return [];
-      const input = fs.createReadStream(fileFor(day), { encoding: 'utf8' });
-      const lines = createInterface({ input, crlfDelay: Infinity });
-      try {
-        let scanned = 0;
-        for await (const line of lines) {
-          if (++scanned % 2048 === 0) {
-            if (wanted?.() === false) return [];
-            await yieldToRequests();
-          }
-          let record;
-          try { record = JSON.parse(line); } catch { continue; }
-          if (!record || uid && record.uid !== uid || account && record.account !== account
-            || level && record.level !== level || category && record.category !== category
-            || keyword && !String(record.message ?? '').includes(keyword)) continue;
-          results.push(record);
-          if (results.length >= limit * 2) {
-            results.sort(newestFirst);
-            results.length = limit;
-          }
-        }
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      } finally {
-        lines.close();
-        input.destroy();
+      if (!bucket || account && bucket.account !== account) continue;
+      let matched = 0;
+      for (const row of bucket.rows) {
+        if (row.day < cutoff || from && row.day < from || to && row.day > to
+          || level && row.level !== level || category && row.category !== category
+          || keyword && !String(row.message ?? '').includes(keyword)) continue;
+        results.push(row);
+        if (++matched === limit) break;
       }
+      if (results.length >= limit * 2) results = results.sort(newestFirst).slice(0, limit);
     }
-    results.sort(newestFirst);
-    return results.slice(0, limit);
+    return results.sort(newestFirst).slice(0, limit).map(({ day, ...row }) => row);
   }
 
   function cleanup(now = Date.now()) {
-    const cutoff = addDays(beijingDay(now), -(RETENTION_DAYS - 1));
-    let removed = 0;
-    for (const name of fs.readdirSync(logsDir)) {
-      const match = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name);
-      if (match && match[1] < cutoff) {
-        fs.rmSync(path.join(logsDir, name), { force: true });
-        removed += 1;
-      }
+    const cutoff = cutoffDay(now);
+    let updated = 0;
+    for (const bucket of buckets.values()) {
+      const kept = bucket.rows.filter(row => row.day >= cutoff);
+      if (kept.length === bucket.rows.length && bucket.lines === kept.length) continue;
+      replaceBucket(bucket, kept);
+      updated++;
     }
-    return removed;
+    return updated;
   }
 
   function removeUser(uid) {
-    for (const name of fs.readdirSync(logsDir)) {
-      if (!name.endsWith('.jsonl')) continue;
-      const file = path.join(logsDir, name);
-      const kept = readDay(name.replace('.jsonl', '')).filter((r) => r.uid !== uid);
-      if (kept.length === 0) {
-        fs.rmSync(file, { force: true });
-      } else {
-        fs.writeFileSync(file, `${kept.map((r) => JSON.stringify(r)).join('\n')}\n`);
-      }
-    }
+    for (const bucket of byUser.get(uid)?.values() ?? []) replaceBucket(bucket, []);
   }
 
-  return { append, query, cleanup, removeUser, logsDir };
+  return { ready: initialize(), append, query, cleanup, removeUser };
 }

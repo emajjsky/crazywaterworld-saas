@@ -149,27 +149,52 @@ await test('登录来源：仅信任本机反向代理转发的客户端 IP', ()
   assert.equal(clientAddress({ socket: { remoteAddress: '198.51.100.9' }, headers: { 'x-forwarded-for': '203.0.113.8' } }), '198.51.100.9');
 });
 
-await test('日志：按日写入、过滤查询、7 天清理、级联删除用户日志', async () => {
+await test('日志：迁移旧文件、按角色限量保留、过滤查询、重启和级联删除', async () => {
   const dir = path.join(temporary, 'logs');
-  const logs = createLogStore(dir);
+  const logDir = path.join(dir, 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
   const today = beijingDay();
+  const dayFile = day => path.join(logDir, day + '.jsonl');
+  const oldDay = addDays(today, -8), keepDay = addDays(today, -6);
+  fs.writeFileSync(dayFile(oldDay), `${JSON.stringify({ uid: 'old', t: 1, message: '旧' })}\n`);
+  fs.writeFileSync(dayFile(keepDay), `${JSON.stringify({ uid: 'keep', t: 2, message: '保留' })}\n`);
+  fs.writeFileSync(dayFile(today), Array.from({ length: 1800 }, (_, t) => JSON.stringify({ uid: 'busy', t, account: 'acc1', message: String(t) })).join('\n') + '\n损坏行');
+  let logs = createLogStore(dir);
+  await logs.ready;
+  assert.equal((await logs.query({ uid: 'old' })).length, 0);
+  assert.equal((await logs.query({ uid: 'keep', to: keepDay }))[0].message, '保留');
+  assert.equal((await logs.query({ uid: 'keep', from: today })).length, 0);
+  for (const day of [oldDay, keepDay, today]) assert.ok(!fs.existsSync(dayFile(day)));
+  const top = async () => (await logs.query({ uid: 'busy', account: 'acc1', limit: 5000 })).map(row => row.t);
+  assert.deepEqual(await top(), Array.from({ length: 1000 }, (_, i) => 1799 - i));
+  logs.append('busy', [...Array.from({ length: 400 }, (_, i) => ({ t: 1800 + i, account: 'acc1' })), { t: 1, account: 'acc1' }]);
+  logs.append('busy', [{ t: 1, account: 'acc2', message: '安静角色' }]);
+  assert.deepEqual(await top(), Array.from({ length: 1000 }, (_, i) => 2199 - i));
+  assert.equal((await logs.query({ uid: 'busy', account: 'acc2' }))[0].message, '安静角色');
+  logs.append('busy', [{ t: 2200, account: 'acc2', level: 'error' }, { t: 2198, account: 'acc2', level: 'error' }]);
+  assert.deepEqual(logs.query({ uid: 'busy', limit: 2 }).map(row => row.t), [2200, 2199]);
+  assert.deepEqual(logs.query({ uid: 'busy', level: 'error', limit: 2 }).map(row => row.t), [2200, 2198]);
+  assert.deepEqual(logs.query({ uid: 'missing', account: 'acc1', limit: 2 }), []);
   logs.append('u1', [{ t: Date.now(), level: 'info', category: '任务', message: '完成日常', account: 'acc1', accountName: '账号一' }]);
   logs.append('u2', [{ t: Date.now(), level: 'error', category: '登录', message: '凭证失效' }]);
   assert.equal((await logs.query({ uid: 'u1' })).length, 1);
   assert.equal((await logs.query({ level: 'error' }))[0].uid, 'u2');
   assert.equal((await logs.query({ keyword: '日常' }))[0].message, '完成日常');
-  const oldDay = addDays(today, -8);
-  fs.writeFileSync(path.join(dir, 'logs', `${oldDay}.jsonl`), `${JSON.stringify({ uid: 'u1', t: 1, message: '旧' })}\n`);
-  const keepDay = addDays(today, -6);
-  fs.writeFileSync(path.join(dir, 'logs', `${keepDay}.jsonl`), `${JSON.stringify({ uid: 'u1', t: 2, message: '保留' })}\n`);
-  assert.equal(logs.cleanup(), 1);
-  assert.ok(!fs.existsSync(path.join(dir, 'logs', `${oldDay}.jsonl`)));
-  assert.ok(fs.existsSync(path.join(dir, 'logs', `${keepDay}.jsonl`)));
+  const boundary = Date.parse(`${keepDay}T00:00:00+08:00`);
+  assert.equal(logs.append('aged', [{ t: boundary - 1, message: '过期' }, { t: boundary, message: '边界' }]), 1);
+  assert.deepEqual(logs.query({ uid: 'aged' }).map(row => row.message), ['边界']);
+  logs.removeUser('aged');
   logs.removeUser('u1');
+  logs = createLogStore(dir);
+  await logs.ready;
   assert.equal((await logs.query({ uid: 'u1' })).length, 0);
   assert.equal((await logs.query({ uid: 'u2' })).length, 1);
+  assert.deepEqual(await top(), Array.from({ length: 1000 }, (_, i) => 2199 - i));
+  assert.equal(fs.readdirSync(path.join(logDir, 'recent')).length, 4);
   logs.append('u3', [90, 3, 72, 111, 9].map(t => ({ t, message: String(t) })));
   assert.deepEqual((await logs.query({ uid: 'u3', limit: 2 })).map(row => row.t), [111, 90]);
+  assert.ok(logs.cleanup(Date.now() + 7 * 86400000) >= 5);
+  assert.deepEqual(await logs.query(), []);
 });
 
 await test('传输：导出剥离身份字段，导入只套用配置到已有账号', () => {
@@ -472,6 +497,37 @@ await test('HTTP：用户从余额分配和续期，重复确认只扣一次余�
     assert.equal(body.running, false);
     assert.equal(body.phase, 'idle');
     assert.equal(body.recovery.pending, false);
+  });
+
+  await test('HTTP：网关压缩平台页面和控制台资源，并保留条件请求与实时事件', async () => {
+    const css = fs.readdirSync(path.join(import.meta.dirname, '../src/ui/dist/client/assets'))
+      .find(name => name.startsWith('homeland-') && name.endsWith('.css'));
+    assert.ok(css);
+    const headers = { accept: 'text/html', 'sec-fetch-dest': 'iframe', ...userJar.header() };
+    for (const target of ['/platform/login', '/platform/shell', '/platform/admin/admin.js', '/', '/ui/console-client.js', `/ui/assets/${css}`]) {
+      const access = target === '/platform/login' ? {} : headers;
+      const gzip = await fetch(userBase + target, { headers: { ...access, 'accept-encoding': 'gzip' } });
+      const identity = await fetch(userBase + target, { headers: { ...access, 'accept-encoding': 'gzip;q=0, *;q=1' } });
+      assert.equal(gzip.status, 200, target);
+      assert.match(gzip.headers.get('vary'), /accept-encoding/i);
+      assert.equal(gzip.headers.get('content-encoding'), 'gzip', target);
+      assert.equal(identity.headers.get('content-encoding'), null, target);
+      const [body, plain] = await Promise.all([gzip.text(), identity.text()]);
+      assert.equal(body, plain, target);
+      assert.ok(Number(gzip.headers.get('content-length')) < Buffer.byteLength(plain), target);
+      console.log(`  ${target} ${Buffer.byteLength(plain)} → ${gzip.headers.get('content-length')} bytes`);
+      const etag = gzip.headers.get('etag');
+      if (etag) {
+        const again = await fetch(userBase + target, { headers: { ...access, 'if-none-match': etag } });
+        assert.equal(again.status, 304, target);
+        assert.match(again.headers.get('vary'), /accept-encoding/i);
+      }
+    }
+    const stream = await fetch(`${userBase}/api/events?account=acc1`, { headers: { ...userJar.header(), 'accept-encoding': 'gzip' } });
+    assert.equal(stream.status, 200);
+    assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+    assert.equal(stream.headers.get('content-encoding'), null);
+    await stream.body.cancel();
   });
 
   await test('HTTP：顶层访问控制台套用 shell，iframe 请求不重定向', async () => {

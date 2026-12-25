@@ -20,7 +20,18 @@ function createRoleSelection() {
 }
 
 function roleSavePayload(roles) {
-  return roles.length === 1 ? { choiceId: roles[0].id } : { choiceIds: roles.map(role => role.id) };
+  const selection = roles.length === 1 ? { choiceId: roles[0].id } : { choiceIds: roles.map(role => role.id) };
+  const target = roleReauthorizationTarget();
+  return target ? { ...selection, reauthorizeId: target.id } : selection;
+}
+
+function roleReauthorizationTarget() {
+  return typeof accountAddState === 'undefined' ? null : accountAddState?.target;
+}
+
+function choicesForLogin(choices = []) {
+  const target = roleReauthorizationTarget();
+  return target ? choices.filter(role => role.matched && role.profileId === target.id) : choices;
 }
 
 function selectedRoleNames(roles) {

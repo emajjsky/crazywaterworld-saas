@@ -21,8 +21,8 @@ function renderAccountAdd() {
   const capture = ['wechat', 'douyin'].includes(channel);
   const completed = state.phase === 'saved';
   const locked = state.busy || state.cleaning;
-  $('account-add-title').textContent = channel ? names[channel] : '添加账号';
-  $('account-add-step').textContent = !channel ? '选择登录渠道' : completed ? '添加完成'
+  $('account-add-title').textContent = state.target ? '更新登录 · ' + state.target.title : channel ? names[channel] : '添加账号';
+  $('account-add-step').textContent = !channel ? '选择登录渠道' : completed ? (state.target ? '原角色登录已更新' : '添加完成')
     : state.phase === 'selecting' || (channel === 'wechat-qr' && state.phase === 'captured') ? '选择区服和角色'
       : capture && state.phase === 'captured' ? '验证账号并完成清理'
         : capture ? '采集游戏登录信息' : '登录验证';
@@ -32,7 +32,7 @@ function renderAccountAdd() {
   $('account-add-capture').hidden = !capture;
   $('cap-start').hidden = channel !== 'wechat';
   $('cap-douyin').hidden = channel !== 'douyin';
-  $('account-add-back').hidden = !channel;
+  $('account-add-back').hidden = !channel || Boolean(state.target);
   $('account-add-back').textContent = completed ? '继续添加账号' : '返回选择渠道';
   $('account-add-back').disabled = locked;
   $('account-add-close').disabled = locked;
@@ -65,10 +65,12 @@ async function leaveAccountAdd(close) {
       state.feedback = '登录请求正在处理中，请稍候再返回或关闭。';
       return false;
     }
-    Object.assign(state, { channel: null, phase: 'entry', busy: false, account: null });
+    const targetId = state.target?.id;
+    Object.assign(state, { channel: null, phase: 'entry', busy: false, account: null, target: null });
     if (close) {
       dialog.close();
-      $('account-add').focus();
+      const card = targetId && Array.from($('accounts').children).find(row => row.accountId === targetId);
+      (card?.querySelector('[data-account-field="title"]') || $('account-add')).focus();
     } else {
       renderAccountAdd();
       document.querySelector('#account-add-channels [data-login-channel]')?.focus();
@@ -83,25 +85,33 @@ async function leaveAccountAdd(close) {
   }
 }
 
-accountAddState = { channel: null, phase: 'entry', busy: false, cleaning: false, feedback: '', account: null };
-$('account-add').onclick = () => {
+accountAddState = { channel: null, phase: 'entry', busy: false, cleaning: false, feedback: '', account: null, target: null };
+
+function selectAccountAddChannel(channel) {
+  if (!['phone', 'wechat', 'douyin', 'wechat-qr'].includes(channel)) return;
+  Object.assign(accountAddState, { channel, phase: 'entry', busy: false, account: null, feedback: '' });
+  renderAccountAdd();
+  const input = { 'wechat-qr': 'wechat-start', phone: 'phone-account', wechat: 'cap-start', douyin: 'cap-douyin' };
+  $(input[channel]).focus();
+  if (channel === 'phone') void refreshPhoneDevice();
+  else if (channel === 'wechat' || channel === 'douyin') void beginCapture(channel);
+}
+
+function openAccountAdd(target = null, channel = null) {
   const dialog = $('account-add-dialog');
   if (dialog.open) return;
+  accountAddState.target = target;
   renderAccountAdd();
   dialog.showModal();
-  document.querySelector('#account-add-channels [data-login-channel]')?.focus();
-};
+  if (channel) selectAccountAddChannel(channel);
+  else document.querySelector('#account-add-channels [data-login-channel]')?.focus();
+}
+
+$('account-add').onclick = () => openAccountAdd();
 for (const button of document.querySelectorAll('#account-add-channels [data-login-channel]')) {
   button.onclick = () => {
     if (!$('account-add-dialog').open || accountAddState.channel || accountAddState.cleaning) return;
-    const channel = button.dataset.loginChannel;
-    if (!['phone', 'wechat', 'douyin', 'wechat-qr'].includes(channel)) return;
-    Object.assign(accountAddState, { channel, phase: 'entry', busy: false, account: null, feedback: '' });
-    renderAccountAdd();
-    const target = { 'wechat-qr': 'wechat-start', phone: 'phone-account', wechat: 'cap-start', douyin: 'cap-douyin' };
-    $(target[channel]).focus();
-    if (channel === 'phone') void refreshPhoneDevice();
-    else if (channel === 'wechat' || channel === 'douyin') void beginCapture(channel);
+    selectAccountAddChannel(button.dataset.loginChannel);
   };
 }
 $('account-add-close').onclick = () => leaveAccountAdd(true);

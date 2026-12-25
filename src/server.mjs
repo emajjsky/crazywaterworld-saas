@@ -7,6 +7,10 @@ import { planDiscountShop } from './discount-shop-automation.mjs';
 import { SHOP_CATALOG, createShopState, readShop, buyShopProduct, refreshDiscountShop } from './shops.mjs';
 import { readHomeland, executeHomeland } from './homeland.mjs';
 import { serveClientAsset } from './ui-assets.mjs';
+import { acceptsGzip, sendText } from './http-compression.mjs';
+import { historyCutoff, untilNextHistoryDay } from './history-retention.mjs';
+import { pruneAccountHistory } from './account-history.mjs';
+import { atomicJson, withFileLock } from './json-store.mjs';
 import { normalizeConsoleHost, consoleAccessHints, consoleUrl } from './console-address.mjs';
 import { createConsoleVersion, renderVersionedPage, consoleVersionError } from './console-version.mjs';
 import { createTraceLog, traceJson, redactLog } from './trace-log.mjs';
@@ -156,7 +160,7 @@ import { createPhoneLogin, loadDeviceProfile, saveDeviceProfile, DEVICE_PROFILE_
 import { createWechatLogin } from './wechat-login.mjs';
 import { iconIndex, atlasFile, itemIcon, resourceIcon, materialIcon, heroIcon, heroCard, buildingIcon, residentOrderIcon } from './art.mjs';
 
-const LOG_LIMIT = 400;
+const LOG_LIMIT = 500;
 const STREAM_BUFFER_LIMIT = 1024 * 1024;
 const RUN_VERSION = new Date().toISOString();
 const validSpinCount = count => Number.isSafeInteger(count) && count >= 1 && count <= maxCompassSpinCount;
@@ -179,7 +183,7 @@ const gatheredMaterialIds = ['鱼', '塑料', '木材', '金属', '玻璃', '碎
 const TRACE_PATH = path.join(DATA_DIR, 'protocol.log');
 const TRACE_MAX_BYTES = (() => {
   const value = Number(process.env.CW_PROTOCOL_LOG_MAX_BYTES);
-  return Number.isSafeInteger(value) && value > 0 ? value : 5 * 1024 * 1024;
+  return Number.isSafeInteger(value) && value > 0 ? value : (process.env.CW_GATEWAY_WORKER === '1' ? 2 : 5) * 1024 * 1024;
 })();
 // 基地回包包含全部建筑、库存和海兽；截到 400 字会丢掉核销生产/种植/进阶所需的证据。
 const FULL_TRACE_MESSAGE = /Fleet|Pirate|TreasureLoot|CampaignReport|DailyTaskInfo|Fishing|GainBig|^(?:OnWater|AllItem|AllResource|AllPet)Response$|^SC(?:Factory|Farm|Pet)/;
@@ -204,7 +208,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     : PAGE.replace('<html ', `<html data-account-binding-limit="${ACCOUNT_BINDING_LIMIT}" `);
   const pageRaw = Buffer.from(renderVersionedPage(page, consoleVersion));
   const pageAsset = { raw: pageRaw, gzip: zlib.gzipSync(pageRaw, { level: 9 }),
-    etag: '"' + createHash('sha1').update(pageRaw).digest('hex').slice(0, 16) + '"' };
+    etag: 'W/"' + createHash('sha1').update(pageRaw).digest('hex').slice(0, 16) + '"' };
   // 保留测试/嵌入调用方注入延迟的能力；正常运行时由当前账号的登录设置决定。
   const injectedRecoveryDelay = typeof recoveryDelayMs === 'function' ? recoveryDelayMs : null;
   const currentProtocol = () => protocolOverride ?? getProtocol();
@@ -255,6 +259,22 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   const worldReads = new Map();
   const appLoginRenewals = new Map();
   let closing = false;
+  let historyTimer;
+  function scheduleHistoryPruning() {
+    const now = Date.now(), cutoff = historyCutoff(now);
+    const report = (label, error) => console.warn(`${label}清理失败：${error.message}`);
+    pruneAccountHistory(DATA_DIR, { now, includeTrace: false, onError: report });
+    try { traceLog.prune(now); } catch (error) { report('协议日志', error); }
+    const pruneLogs = list => { while (list.length && list[0].t < cutoff) list.shift(); };
+    pruneLogs(globalLog);
+    for (const session of sessions.values()) {
+      pruneLogs(session.log);
+      session.loop.history = session.loop.history.filter(row => row.startedAt * 1000 >= cutoff);
+      session.operations.prune(cutoff);
+    }
+    for (const stream of streams) writeStream(stream, `event: logs-expired\ndata: ${cutoff}\n\n`);
+    historyTimer = setTimeout(scheduleHistoryPruning, untilNextHistoryDay() + 1000).unref();
+  }
   let settingsWatchStarted = false;
   const resources = resourceUpdater || (resourceUpdates ? createResourceUpdater({ onEvent: ({ level, message }) => emit(null, level, message) }) : null);
   // 先认证并查询已有区服角色，用户选择具体角色后再保存凭证。
@@ -358,7 +378,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     return pending;
   }
 
-  async function saveWechatRoles(pending, selections) {
+  async function saveWechatRoles(pending, selections, reauthorizeId) {
     const validateSelection = () => {
       if (requireWechatRoles(pending.id) !== pending || pending.reading
         || selections.some(({ choice }) => !pending.entry.choices.includes(choice))) {
@@ -367,7 +387,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     };
     validateSelection();
     pending.entry.credential = wechatLogin.takeCredential(pending.id);
-    const result = await saveSelectedRoles(selections, { sourceLabel: '微信扫码', stopExisting: true, validateSelection });
+    const result = await saveSelectedRoles(selections, { sourceLabel: '微信扫码', stopExisting: true, validateSelection, reauthorizeId });
     pending.entry.credential = null;
     pending.entry.choices = [];
     cancelledWechatLoginId = pending.id;
@@ -552,12 +572,26 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     return { account, choice, created };
   }
 
-  async function saveSelectedRoles(selections, { sourceLabel = 'APP 登录', stopExisting = false, validateSelection }) {
+  async function saveSelectedRoles(selections, { sourceLabel = 'APP 登录', stopExisting = false, validateSelection, reauthorizeId }) {
+    function validateTarget(store) {
+      if (reauthorizeId === undefined) return;
+      if (typeof reauthorizeId !== 'string' || selections.length !== 1) throw Error('请选择原来的角色更新登录');
+      const { entry, choice } = selections[0];
+      const roleId = uidText(choice.role.id);
+      pinLegacyWorld(store, entry);
+      const existing = matchingProfile(store, entry.credential, choice.worldId, roleId);
+      if (!existing || existing.id !== reauthorizeId
+        || (existing.roleId ? uidText(existing.roleId) !== roleId : toNumber(existing.login.worldId) !== choice.worldId)) {
+        throw Error('本次授权未匹配原角色，请使用原账号重新授权');
+      }
+    }
+    if (reauthorizeId !== undefined) validateTarget(loadStore());
     // Lock existing role queues in a stable order. Check expiry again immediately before the single store write.
     const queues = [...new Set(selections.map(({ entry, choice }) => selectedSession(entry, choice)))]
       .filter(session => session && !session.paused).sort((a, b) => a.id.localeCompare(b.id));
     const interrupted = new Set();
     async function save() {
+      if (reauthorizeId !== undefined) validateTarget(loadStore());
       if (ACCOUNT_BINDING_LIMIT !== null) {
         const preview = loadStore();
         selections.forEach(selection => storeSelectedRole(preview, selection));
@@ -568,6 +602,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (closing) throw new Error('控制台已关闭');
       validateSelection();
       const store = loadStore();
+      validateTarget(store);
       if (ACCOUNT_BINDING_LIMIT !== null) {
         const preview = structuredClone(store);
         selections.forEach(selection => storeSelectedRole(preview, selection));
@@ -1801,15 +1836,29 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (expired) emit(session, 'state', '游戏服务器已拒绝过期的登录票据', { pauseChanged: true });
   }
 
+  function canRenewAppLogin(account) {
+    const saved = account.appLoginSession;
+    return account.source === 'phone' && account.roleId && saved?.ewan?.openId && saved.ewan.token && saved.device;
+  }
+
+  function renewalTarget(store, account, active) {
+    const target = store.accounts.find(row => row.id === account.id);
+    if (!active() || !target || target.roleId !== account.roleId || accountId(target) !== accountId(account)
+      || target.source !== 'phone' || JSON.stringify(target.appLoginSession) !== JSON.stringify(account.appLoginSession)
+      || JSON.stringify(target.login) !== JSON.stringify(account.login)) {
+      throw Object.assign(new Error('账号已暂停或登录资料已更新，自动续期已取消'), { recoverable: false });
+    }
+    return target;
+  }
+
   async function renewAppLogin(account, active) {
     const identity = accountId(account);
     const saved = account.appLoginSession;
     const sessionKey = JSON.stringify(saved);
-    const cancelled = () => Object.assign(new Error('账号已暂停或登录资料已更新，自动续期已取消'), { recoverable: false });
     const pending = appLoginRenewals.get(identity);
     if (pending && pending.sessionKey !== sessionKey) {
       await pending.job.catch(() => {});
-      if (!active()) throw cancelled();
+      renewalTarget(loadStore(), account, active);
       return renewAppLogin(account, active);
     }
     const job = pending?.job ?? (async () => {
@@ -1824,15 +1873,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (!pending) appLoginRenewals.set(identity, { sessionKey, job });
     const credential = await job;
     if (accountId(credential) !== identity) throw Object.assign(new Error('APP 续期返回了其他登录账号，请重新授权原角色'), { recoverable: false });
-    const store = loadStore();
-    const target = store.accounts.find(row => row.id === account.id);
-    if (!active() || !target || target.roleId !== account.roleId || accountId(target) !== identity
-      || target.source !== 'phone' || JSON.stringify(target.appLoginSession) !== sessionKey
-      || JSON.stringify(target.login) !== JSON.stringify(account.login)) throw cancelled();
-    refreshProfileLogin(target, credential);
-    target.automation = { ...target.automation, loginTimestampExpired: false };
-    saveStore(store);
-    return target;
+    renewalTarget(loadStore(), account, active);
+    return credential;
   }
 
   async function loginSession(session, account) {
@@ -1863,7 +1905,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         (sessions.get(row.id)?.client?.connected || sessions.get(row.id)?.connecting || worldId && toNumber(row.login.worldId) === worldId)),
       onRefresh: () => emit(session, 'info', '原区服入口已变化，正在按角色编号重新核对区服列表'),
     };
-    const renewable = account.source === 'phone' && account.roleId && account.appLoginSession?.ewan?.token && account.appLoginSession.device;
+    const renewable = canRenewAppLogin(account);
     try {
       if (!renewable || !savedLoginExpired(account.automation)) {
         try {
@@ -1874,12 +1916,20 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         }
       }
       if (!loginResult) {
-        account = await renewAppLogin(account, active);
+        const credential = await renewAppLogin(account, active);
+        const renewed = { ...account, automation: { ...account.automation } };
+        refreshProfileLogin(renewed, credential);
+        loginResult = await connectSavedRole(client, renewed, roleOptions);
+        const store = loadStore();
+        const target = renewalTarget(store, account, active);
+        refreshProfileLogin(target, credential);
+        if (loginResult.worldId) updateWorldEntry(target, loginResult.worldId);
+        target.automation = { ...target.automation, loginTimestampExpired: false };
+        saveStore(store);
+        account = target;
         session.loginTimestampExpired = false;
-        loginResult = await connectSavedRole(client, account, roleOptions);
         emit(session, 'info', 'APP 登录票据已续期，原角色已通过校验');
-      }
-      if (loginResult.worldId) {
+      } else if (loginResult.worldId) {
         const store = loadStore(), target = store.accounts.find(row => row.id === account.id);
         if (!target || target.roleId !== account.roleId || accountId(target) !== accountId(account)
           || toNumber(target.login.worldId) !== toNumber(account.login.worldId)) {
@@ -1890,7 +1940,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         emit(session, 'info', `原角色已核实，登录入口已刷新为 ${loginResult.worldId}`);
       }
     } catch (error) {
-      if (error.loginResponse && active()) markLoginExpired(session, isLoginTimestampExpired(error.message));
+      if (error.loginResponse && active() && isLoginTimestampExpired(error.message)) markLoginExpired(session, true);
       if (client.connected || error.recoverable && client.closeReason === 'login-rejected') client.stop();
       // 维护和系统繁忙沿用有退避的重连流程，不把临时拒绝记成凭证失效。
       const result = client.protocol?.LoginResult;
@@ -2003,7 +2053,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (session.loginBlocked && !explicitLogin && !authorizedRecovery) throw new Error('账号在别处登录，已停止自动登录；退出游戏后请点击「恢复托管」「连接」或「开始挂机」');
     if (session.loop.running && (session.loop.recovery || session.loop.connectionFailure) && !backgroundRecovery && !authorizedRecovery) throw new Error('后台正在恢复连接，请稍后重试');
     if (session.connecting) return session.connecting;
-    if (savedLoginExpired(account.automation) && !account.appLoginSession && !explicitLogin) {
+    if (savedLoginExpired(account.automation) && !canRenewAppLogin(account) && !explicitLogin) {
       throw Object.assign(new Error(loginExpiryHint), { recoverable: false });
     }
     if (explicitLogin && session.loginRecovery) saveLoginRecovery(session, null);
@@ -2548,19 +2598,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     res.setHeader('X-CW-Console-Version', consoleVersion);
     if (serveClientAsset(req, res, parsed.pathname)) return;
     const route = `${req.method} ${parsed.pathname}`;
-    const acceptsGzip = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
     const json = (value, code = 200) => {
       if (res.destroyed || res.writableEnded) return;
-      const text = JSON.stringify(value);
-      const headers = { 'content-type': 'application/json; charset=utf-8' };
-      // 轮询和地图响应动辄几十上百 KB，通过隧道用手机访问时差别明显。
-      if (acceptsGzip && text.length >= 1024) {
-        res.writeHead(code, { ...headers, 'content-encoding': 'gzip', vary: 'Accept-Encoding' });
-        res.end(zlib.gzipSync(text, { level: 1 }));
-        return;
-      }
-      res.writeHead(code, headers);
-      res.end(text);
+      void sendText(req, res, code, { 'content-type': 'application/json; charset=utf-8' }, JSON.stringify(value) ?? '')
+        .catch(error => res.destroy(error));
     };
     const jsonBody = () => JSON.parse(body || '{}');
     const needConfirm = (payload) => {
@@ -2604,7 +2645,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (req.headers['if-none-match'] === pageAsset.etag) {
           res.writeHead(304, headers);
           res.end();
-        } else if (acceptsGzip) {
+        } else if (acceptsGzip(req)) {
           res.writeHead(200, { ...headers, 'content-encoding': 'gzip' });
           res.end(pageAsset.gzip);
         } else {
@@ -3428,6 +3469,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         res.compact = parsed.searchParams.get('compact') === '1';
         streams.add(res);
         res.once('close', () => streams.delete(res));
+        const cutoff = historyCutoff();
         const logSession = sessions.get(res.account);
         const logSessions = res.allAccounts ? [...sessions.values()] : logSession ? [logSession] : [];
         const since = Math.max(Number(req.headers['last-event-id'] ?? 0) || 0, res.allAccounts ? 0 : logSession?.logsCleared?.before ?? 0);
@@ -3435,7 +3477,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         for (const item of logSessions) {
           if (item.logsCleared && !sendLogClear(res, item.logsCleared)) return;
         }
-        const entries = [...globalLog, ...logSessions.flatMap(item => item.log)]
+        if (!writeStream(res, `event: logs-expired\ndata: ${cutoff}\n\n`)) return;
+        const entries = [...globalLog, ...logSessions.flatMap(item => item.log)].filter(entry => entry.t >= cutoff)
           .sort((a, b) => a.id - b.id).slice(-LOG_LIMIT);
         for (const entry of entries) {
           if (entry.id > since && !writeStream(res, `id: ${entry.id}\ndata: ${JSON.stringify(entry)}\n\n`)) return;
@@ -3605,7 +3648,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const selections = selectedLoginRoles(payload, [pending.entry]);
         wechatSaving = true;
         try {
-          const result = await saveWechatRoles(pending, selections);
+          const result = await saveWechatRoles(pending, selections, payload.reauthorizeId);
           // 凭证已落盘，临时授权会话清理失败也应返回已保存的账号。
           try { await wechatLogin.cancel(payload.id); } catch {}
           json(result);
@@ -3727,7 +3770,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const selections = selectedLoginRoles(payload, pending.entries);
         pending.busy = true;
         try {
-          const result = await saveSelectedRoles(selections, { validateSelection() {
+          const result = await saveSelectedRoles(selections, { reauthorizeId: payload.reauthorizeId, validateSelection() {
             if (pendingPhoneLogins.get(pending.id) !== pending || Date.now() - pending.createdAt >= PHONE_PENDING_MS) {
               throw new Error('登录结果已过期，请重新登录');
             }
@@ -4018,7 +4061,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
       if(route==='GET /api/merchant/history'){
         const { session } = scoped_(parsed), ledger = usageFor(session);
-        json({ summary: merchantJournalSummary(ledger), entries: readMerchantJournal(ledger) }); return;
+        json({ summary: merchantJournalSummary(ledger), entries: readMerchantJournal(ledger, undefined, { limit: 1000 }) }); return;
       }
       if(route==='GET /api/merchant'){
         const { account, session } = scoped_(parsed);
@@ -4054,11 +4097,21 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
       if (['GET /api/season/rank', 'GET /api/season/mail', 'GET /api/season/guild'].includes(route)) {
         if (!parsed.searchParams.get('account')) throw Error('请选择赛季预览账号');
+        res.setHeader('cache-control', 'no-store');
         const { session } = scoped_(parsed);
         const { client, player, generation } = session;
         const current = () => client?.connected && !session.paused && player && session.player === player
           && session.client === client && session.generation === generation;
         if (!current()) throw Error('请先连接当前账号，再读取赛季预览');
+        const kind = route.endsWith('/rank') ? parsed.searchParams.get('kind') : null;
+        const isRank = kind === 'merit' || kind === 'tech';
+        const season = isRank ? seasonNumber(player) : null;
+        const cached = isRank ? session.seasonRanks?.[kind] : null;
+        if (parsed.searchParams.get('refresh') !== '1' && cached?.client === client && cached.player === player
+          && cached.generation === generation && cached.season === season && cached.expires > performance.now()) {
+          json(cached.value);
+          return;
+        }
         const verifyConnection = () => {
           if (!current()) throw Error('账号连接已变化，请刷新赛季预览');
         };
@@ -4078,10 +4131,17 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           json(mail);
           return;
         }
+        const started = performance.now();
         const result = route.endsWith('/rank')
-          ? await readSeasonRanking(reader, player, parsed.searchParams.get('kind'))
+          ? await readSeasonRanking(reader, player, kind)
           : await readSeasonGuildRank(reader, player);
         verifyConnection();
+        if (isRank && result.season === season) {
+          const ranks = session.seasonRanks ??= {};
+          if (!ranks[kind] || ranks[kind].started <= started) {
+            ranks[kind] = { client, player, generation, season, started, expires: performance.now() + 10000, value: result };
+          }
+        }
         json(result);
         return;
       }
@@ -5774,7 +5834,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (closing || sessions.get(session.id) !== session || generation !== session.generation
         || session.paused || session.loop.running || session.loginBlocked && !loginRecoveryActive(session)) return;
       const account = loadStore().accounts.find(row => row.id === session.id);
-      if (!account || !autoStartEnabled(account) || savedLoginExpired(account.automation) && !account.appLoginSession) return;
+      if (!account || !autoStartEnabled(account) || savedLoginExpired(account.automation) && !canRenewAppLogin(account)) return;
       startLoop(session, account, { rounds: 0 });
     } catch (error) {
       session.loop.error = error.message;
@@ -5835,8 +5895,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     if (loop.factoryReportReplayPending) {
       loop.factoryReportReplayPending = false;
       try {
-        const audit = JSON.parse(fs.readFileSync(factoryReportFile(session.id), 'utf8'));
-        if (audit.lines?.length) emit(session, 'info', '上次工厂检查 · ' + audit.time, { diagnostic: audit.lines.join('\n') });
+        const file = factoryReportFile(session.id);
+        if (fs.statSync(file).mtimeMs >= historyCutoff()) {
+          const audit = JSON.parse(fs.readFileSync(file, 'utf8'));
+          if (audit.lines?.length) emit(session, 'info', '上次工厂检查 · ' + audit.time, { diagnostic: audit.lines.join('\n') });
+        }
       } catch { /* 历史报告缺失或损坏时仍可启动挂机。 */ }
     }
     trace(session, 'automation-run', { startedAt: RUN_VERSION, settingsRevision: session.preferencesRevision,
@@ -5903,7 +5966,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             if (session.loginRecovery?.status === 'connected') saveLoginRecovery(session, null);
             if (summary.world.factories?.length) {
               try {
-                fs.writeFileSync(factoryReportFile(session.id), JSON.stringify({ time: new Date().toLocaleString('zh-CN'), lines: summary.world.factories }));
+                const file = factoryReportFile(session.id);
+                withFileLock(file, () => atomicJson(file, { time: new Date().toLocaleString('zh-CN'), lines: summary.world.factories }, 0));
               } catch (error) { emit(session, 'warn', '保存工厂核对记录失败：' + error.message); }
             }
             loop.completed = summary.round;
@@ -6175,6 +6239,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   return {
     server,
     listen: async (onListening) => {
+      scheduleHistoryPruning();
       const recovery = captureController.inspectCaptureRecovery();
       if (recovery.pending) emit(null, 'warn', recovery.error || recovery.message || '检测到上次采集残留，请在账号页恢复', { category: 'system' });
       await resources?.start();
@@ -6210,6 +6275,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       });
     },
     close: async () => {
+      clearTimeout(historyTimer);
       if (quotaSweepTimer) clearInterval(quotaSweepTimer);
       giftAutomation.close();
       closing = true;

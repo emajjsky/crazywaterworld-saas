@@ -279,6 +279,7 @@ export function templates() {
           <div className="account-resources">
             <div className="account-resources-heading">
               <h3>资源</h3>
+              <Button type="button" size="sm" variant="outline" data-account-action="reauthorize" hidden>重新授权</Button>
               <Button type="button" size="sm" variant="ghost" data-account-action="refresh">刷新资料</Button>
             </div>
             <div className="resource-strip" data-account-field="resources" />

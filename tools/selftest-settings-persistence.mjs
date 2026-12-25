@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { historyCutoff } from '../src/history-retention.mjs';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-settings-persistence-'));
 process.env.CW_DATA_DIR = directory;
@@ -80,6 +82,21 @@ try {
     assert.equal(draft.settings.factory.keepStock, null);
     assert.ok(draft.errors['factory.keepStock']);
     assert.deepEqual(loadAutomationSettings('detailed'), original);
+  });
+
+  await test('七天清理从磁盘移除过期配置快照，保留当前配置和截止日快照', () => {
+    const history = createSettingsHistory(directory), configuration = loadAutomationSettings('detailed');
+    const old = history.save('retention', '过期配置', configuration.settings);
+    const recent = history.save('retention', '近期配置', configuration.settings);
+    const file = path.join(directory, 'settings-history', createHash('sha256').update('retention').digest('hex') + '.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')), cutoff = historyCutoff();
+    saved.entries.find(row => row.id === old.id).at = new Date(cutoff - 1).toISOString();
+    saved.entries.find(row => row.id === recent.id).at = new Date(cutoff).toISOString();
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.deepEqual(history.list('retention').map(row => row.id), [recent.id]);
+    history.prune();
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).entries.map(row => row.id), [recent.id]);
+    assert.deepEqual(loadAutomationSettings('detailed'), configuration);
   });
   await test('挂机页启动参数同步详细配置，其他参数与其他账号保持不变', async () => {
     const before = loadAutomationSettings('detailed');

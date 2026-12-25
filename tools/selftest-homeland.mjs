@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createHomelandHarness, createHomelandClient } from './fixtures/homeland-console.mjs';
 import { basketId } from '../src/holiday-tasks.mjs';
 
@@ -17,6 +19,34 @@ const execute = async (f, kind, extra = {}) => {
 let passed = 0;
 async function test(name, body) { await body(); passed++; console.log('通过：' + name); }
 try {
+  await test('旧家园账本压缩已结清说明，保留防重、用量和未结证据', () => {
+    const file = path.join(h.directory, 'legacy-usage.json');
+    const day = '2026-12-25';
+    const completed = 'homeland:1:2:old', pendingKey = 'homeland:1:2:waiting';
+    const details = { label: '工坊生产', expected: { kind: 'produceMaterials' } };
+    const pending = { at: 0, day, counters: { homelandCoins: 3 }, uniqueKey: pendingKey };
+    fs.writeFileSync(file, JSON.stringify({ version: 1, homelandEvidenceCompacted: true, accounts: {
+      a: { day, counters: { homelandCoins: 8 }, confirmed: { homelandCoins: 5 }, pending: { waiting: pending }, keys: {
+        [completed]: { id: 'old', confirmed: true, details },
+        [pendingKey]: { id: 'waiting', confirmed: false, details },
+        'other:1': { id: 'other', confirmed: true, details },
+      } },
+    } }));
+    const ledger = createUsageLedger('a', { file, now: () => Date.parse(day + 'T00:00:00Z') });
+    ledger.markDailyCompletion('test');
+    const entry = JSON.parse(fs.readFileSync(file, 'utf8')).accounts.a;
+    assert.deepEqual(entry.keys[completed], { id: '', confirmed: true });
+    assert.deepEqual(entry.keys['other:1'].details, details);
+    assert.deepEqual(entry.keys[pendingKey].details, details);
+    assert.deepEqual(entry.pending.waiting, pending);
+    assert.deepEqual(ledger.snapshot().counters, { homelandCoins: 8 });
+    assert.throws(() => ledger.reserve({}, {}, {}, { uniqueKey: completed }), /重复发送/);
+    ledger.confirm({ id: 'waiting', day });
+    ledger.confirm({ id: 'waiting', day });
+    ledger.cancel({ id: 'waiting', day });
+    assert.deepEqual(ledger.keyRecord(pendingKey), { id: '', confirmed: true });
+    assert.deepEqual(ledger.confirmedCounters(), { homelandCoins: 8 });
+  });
   await test('旧设置迁移后家园保持关闭，严格验证预算与间隔', async () => {
     const old = defaultSettings(); delete old.homeland;
     const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 71, settings: old });

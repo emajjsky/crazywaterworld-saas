@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { formatConsoleLog } from '../src/console-log.mjs';
+import { historyCutoff } from '../src/history-retention.mjs';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-log-filters-'));
 process.env.CW_DATA_DIR = directory;
@@ -62,22 +63,42 @@ const clear = async query => {
 };
 
 try {
+  const cutoff = historyCutoff();
   for (const id of ['logs-a', 'logs-b']) {
     fs.writeFileSync(path.join(directory, 'factory-report-' + id + '.json'), JSON.stringify({
       time: '2026/11/23 18:33:27', lines: ['工厂历史记录'],
     }));
   }
+  const expiredReport = path.join(directory, 'factory-report-expired.json');
+  fs.writeFileSync(expiredReport, '{}');
+  fs.utimesSync(expiredReport, new Date(cutoff - 1000), new Date(cutoff - 1000));
+  const iso = time => new Date(time).toISOString();
+  const trace = path.join(directory, 'protocol.log');
+  fs.writeFileSync(trace, `${iso(cutoff - 1)} [logs-a] 过期消息\n旧详情\n${iso(cutoff)} [logs-b] 保留消息\n新详情\n`);
+  const diagnostics = path.join(directory, 'protocol-errors');
+  fs.mkdirSync(diagnostics);
+  const fixtureName = time => 'decode-' + iso(time).replace(/[:.]/g, '-') + '-00000000-0000-4000-8000-000000000000.json';
+  fs.writeFileSync(path.join(diagnostics, fixtureName(cutoff - 1)), '{}');
+  fs.writeFileSync(path.join(diagnostics, fixtureName(cutoff)), '{}');
   base = await app.listen();
+  assert(!fs.existsSync(expiredReport), '启动时自动删除过期工厂日志');
+  assert(fs.existsSync(path.join(directory, 'factory-report-logs-a.json')));
+  assert.doesNotMatch(fs.readFileSync(trace, 'utf8'), /过期消息|旧详情/);
+  assert.match(fs.readFileSync(trace, 'utf8'), /保留消息\n新详情/);
+  assert.deepEqual(fs.readdirSync(diagnostics), [fixtureName(cutoff)]);
   await fetch(base + '/api/accounts');
   const a = app.sessions.get('logs-a'), b = app.sessions.get('logs-b');
   app.emit(a, 'info', '甲账号旧记录'); app.emit(b, 'warn', '乙账号旧记录');
   app.emit(null, 'info', '共享系统旧记录');
+  a.log.unshift({ id: 1, t: cutoff - 1, message: '已过期的甲账号日志' });
   const all = await subscribe('?scope=all'), scoped = await subscribe('?account=logs-a'), system = await subscribe();
   await waitFor(() => messages(all).includes('乙账号旧记录') && messages(scoped).includes('甲账号旧记录') && messages(system).includes('共享系统旧记录'), '历史回放');
   assert(!messages(scoped).some(message => message.includes('上次工厂检查')), '暂停托管账号首次加载时不应将旧工厂报告作为新日志回放');
   assert(!messages(all).some(message => message.includes('上次工厂检查')), '账号未暂停但未开启挂机时，首次加载也不应回放旧工厂报告');
   assert(!messages(scoped).includes('乙账号旧记录'));
   assert(!messages(system).includes('甲账号旧记录'));
+  assert(!messages(all).includes('已过期的甲账号日志'));
+  assert(all.events.some(event => event.type === 'logs-expired' && event.data === cutoff));
   assert(all.events.some(event => event.data.account === 'logs-b' && event.data.level === 'warn'));
   assert(all.events.some(event => event.data.accountName === '日志测试（1）'));
   assert(all.events.some(event => event.data.accountName === '日志测试（2）'));
@@ -145,11 +166,12 @@ try {
   await waitFor(() => messages(replayAll).includes(newB.message), '全量清空后断线重连');
   assert.deepEqual(replayAll.events, [
     { type: 'logs-cleared', data: clearedAll }, { type: 'logs-cleared', data: clearedA },
+    { type: 'logs-expired', data: cutoff },
     { type: 'log', data: newSystem }, { type: 'log', data: newB },
   ]);
   const replaySystem = await subscribe();
   await waitFor(() => messages(replaySystem).includes(newSystem.message), '全量清空后回放系统记录');
-  assert.deepEqual(replaySystem.events, [{ type: 'logs-cleared', data: clearedAll }, { type: 'log', data: newSystem }]);
+  assert.deepEqual(replaySystem.events, [{ type: 'logs-cleared', data: clearedAll }, { type: 'logs-expired', data: cutoff }, { type: 'log', data: newSystem }]);
   console.log('通过：全量清空同步到所有订阅，重连保留清空后的系统与账号日志');
 
   const baseline = terminal.length;
@@ -196,13 +218,13 @@ try {
   assert.equal(paidRefresh.category, 'daily');
   assert.deepEqual([emptyList.account, paidRefresh.account], ['logs-a', 'logs-b']);
 
-  for (let index = 0; index < 450; index++) app.emit(index % 2 ? a : b, 'info', '容量测试' + index);
+  for (let index = 0; index < 550; index++) app.emit(index % 2 ? a : b, 'info', '容量测试' + index);
   const bounded = await subscribe('?scope=all');
-  await waitFor(() => messages(bounded).includes('容量测试449'), '容量回放');
-  assert.equal(messages(bounded).length, 400);
+  await waitFor(() => messages(bounded).includes('容量测试549'), '容量回放');
+  assert.equal(messages(bounded).length, 500);
   assert.equal(messages(bounded)[0], '容量测试50');
   assert.equal(connections, 0);
-  console.log('通过：全账号历史合并保留最近400条，整个验证未连接游戏');
+  console.log('通过：全账号历史合并保留最近500条，整个验证未连接游戏');
 } finally {
   for (const stream of streams) { stream.request?.destroy(); stream.response?.destroy(); }
   await app.close();

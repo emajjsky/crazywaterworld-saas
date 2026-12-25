@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createUsageLedger } from '../src/automation-settings.mjs';
-import { knownMerchantMarkets, recordMerchantSnapshot, recordMerchantTrade, readMerchantJournal, merchantJournalSummary, replayMerchantJournal } from '../src/merchant-journal.mjs';
+import { knownMerchantMarkets, recordMerchantSnapshot, recordMerchantTrade, readMerchantJournal, merchantJournalSummary, replayMerchantJournal, pruneMerchantHistory } from '../src/merchant-journal.mjs';
 import { planMerchant } from '../src/merchant-planner.mjs';
 import { readMerchantReplayFile, runMerchantBacktest } from './merchant-backtest.mjs';
 
@@ -30,6 +30,26 @@ let passed = 0;
 const test = (name, fn) => { fn(); passed++; console.log('通过：' + name); };
 
 try {
+  test('过期成交明细归档为累计值，保留未知操作与消费预留', () => {
+    const isolated = path.join(folder, 'retention.json');
+    const book = createUsageLedger('retention', { file: isolated, now: () => now * 1000 });
+    snapshot(book);
+    trade(book);
+    trade(book, { actionKey: 'pending-buy', status: 'unknown', after: null });
+    const ticket = book.reserve({ diamonds: 10 }, {}, {}, { uniqueKey: 'merchant:pending-execution' });
+    const later = (event.endTime + 8 * 86400) * 1000;
+    pruneMerchantHistory(isolated, later);
+    pruneMerchantHistory(isolated, later);
+    const rows = readMerchantJournal(book, event);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'unknown');
+    assert.equal(merchantJournalSummary(book, event).buyCost, 500);
+    assert.equal(merchantJournalSummary(book, event).archivedTrades, 1);
+    assert.equal(book.keyRecord('merchant:pending-execution').id, ticket.id);
+    assert.equal(book.pendingCounters().diamonds, 10);
+    assert.equal(trade(book).recorded, false);
+  });
+
   test('快照按真实刷新周期和状态去重，不把商情采集时刻当发布时间', () => {
     const book = ledger('snapshot');
     assert(snapshot(book).recorded);
@@ -261,6 +281,7 @@ try {
     const result = merchantJournalSummary(book, event);
     assert.equal(result.snapshots, 512);
     assert.equal(result.droppedSnapshots, 3);
+    assert.deepEqual(readMerchantJournal(book, undefined, { limit: 500 }), readMerchantJournal(book, event).slice(-500));
     assert.equal(book.keyRecords()['unrelated-pending'].confirmed, false);
   });
 

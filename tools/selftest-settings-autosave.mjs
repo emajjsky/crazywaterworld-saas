@@ -522,7 +522,7 @@ await test('数字输入为空时不提交、不抢焦点，补齐后自动保�
   const f = fixture(); await f.load();
   const input = { checkValidity: () => Number.isInteger(f.editor.draft.ads.waitSeconds) && f.editor.draft.ads.waitSeconds >= 5,
     focus() { f.env.focuses++; }, reportValidity() { f.env.focuses++; } };
-  f.editor.widgets.set('ads.waitSeconds', { row: { querySelectorAll: () => [input] }, control: { setAttribute() {} }, error: {}, clearError() {} });
+  f.editor.widgets.set('ads.waitSeconds', { spec: { kind: 'number' }, row: { querySelectorAll: () => [input] }, control: { setAttribute() {} }, error: {}, clearError() {} });
   f.set('ads.waitSeconds', null); await f.tick(10000);
   assert.equal(f.posts().length, 0); assert.equal(f.env.focuses, 0); assert(f.dirty());
   f.set('ads.waitSeconds', 21); await f.tick(600);

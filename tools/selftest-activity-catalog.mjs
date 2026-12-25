@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { historyCutoff } from '../src/history-retention.mjs';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-activity-catalog-'));
 const originalData = process.env.CW_DATA_DIR;
 process.env.CW_DATA_DIR = directory;
 const { activityEntries, activityView, runActivity } = await import('../src/activities.mjs');
 const { watchHeroRaidPushes } = await import('../src/hero-raid-automation.mjs');
-const { activityLifecycle, activityCatalogPushNames, catalogEntry, readActivityCatalog, rememberActivityCatalog, rememberActivityPush, pushedActivityEntries } = await import('../src/activity-catalog.mjs');
+const { activityLifecycle, activityCatalogPushNames, catalogEntry, readActivityCatalog, rememberActivityCatalog, rememberActivityPush, pushedActivityEntries, pruneActivityCatalog } = await import('../src/activity-catalog.mjs');
 const now = Date.UTC(2026, 10, 17, 4) / 1000;
 let passed = 0;
 const test = async (name, work) => { await work(); passed++; console.log('通过：' + name); };
@@ -317,6 +318,18 @@ try {
     assert.equal(cached.find(row => row.sourceId === 'future').lifecycle, 'upcoming');
     const later = readActivityCatalog('account-c', now + 30);
     assert(later.every(row => row.lifecycle === 'ended'));
+  });
+
+  await test('七天清理旧活动目录，仍在发奖的记录继续保留', () => {
+    const cutoff = historyCutoff(now * 1000) / 1000, account = 'retention';
+    const closed = entry('closed', cutoff - 20, cutoff - 1);
+    const reward = { ...entry('reward', cutoff - 20, cutoff - 1), rewardEndTime: now + 200 };
+    const recent = entry('recent', cutoff - 10, cutoff);
+    writeLegacyCatalog(account, [closed, reward, recent]);
+    assert.deepEqual(readActivityCatalog(account, now).map(row => row.sourceId), ['reward', 'recent']);
+    pruneActivityCatalog(directory, now * 1000);
+    const file = path.join(directory, 'activity-catalog', createHash('sha256').update(account).digest('hex') + '.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).activities.map(row => row.id), ['reward', 'recent']);
   });
 
   await test('未来和结束活动只读目录，不调用订单与抽奖进度', async () => {

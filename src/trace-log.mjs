@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { historyCutoff } from './history-retention.mjs';
 
 const secretKey = /(?:password|passwd|pwd|token|secret|sign|signature|sessionkey|sessionid|authorization|cookie|openid|unionid|phone|mobile|credentials|login|loginframehex|anonymouscode|cloudcode|qrimage)$/i;
 
@@ -38,6 +39,31 @@ export function emitDiagnostic(client, event, data) {
   try { client.emit?.('diagnostic', { ...data, event }); } catch { /* 日志观察者不能中断玩法。 */ }
 }
 
+export function pruneTraceFiles(file, now = Date.now()) {
+  const cutoff = historyCutoff(now);
+  let changed = false;
+  for (const target of [file, file + '.1']) {
+    try {
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile() || !stat.size) continue;
+      if (stat.mtimeMs < cutoff) {
+        fs.truncateSync(target, 0);
+        changed = true;
+        continue;
+      }
+      const text = fs.readFileSync(target, 'utf8');
+      if (!/^\d{4}-\d\d-\d\dT/.test(text)) continue;
+      const records = text.split(/\n(?=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[)/);
+      const kept = records.filter(record => Date.parse(record.slice(0, 24)) >= cutoff);
+      if (kept.length === records.length) continue;
+      const output = kept.join('\n');
+      fs.writeFileSync(target, output && !output.endsWith('\n') ? output + '\n' : output);
+      changed = true;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return changed;
+}
+
 // 轮流使用两个固定文件。通过已打开的句柄原地清零，避免轮转触发卷上的删除回收策略。
 export function createTraceLog(file, { maxBytes = 5 * 1024 * 1024 } = {}) {
   const limit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : 5 * 1024 * 1024;
@@ -74,6 +100,10 @@ export function createTraceLog(file, { maxBytes = 5 * 1024 * 1024 } = {}) {
   }
 
   return {
+    prune(now) {
+      try { return pruneTraceFiles(file, now); }
+      finally { if (fd !== null) bytes = fs.fstatSync(fd).size; }
+    },
     write(text) {
       if (closed) return;
       initialize();

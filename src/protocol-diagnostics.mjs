@@ -3,10 +3,23 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { inspectGameFrame } from './frame-header.mjs';
 import { redactLog } from './trace-log.mjs';
+import { historyCutoff } from './history-retention.mjs';
 
 const MAX_FRAME_BYTES = 256 * 1024;
 const MAX_FILES = 100;
 const FILE_PATTERN = /^decode-\d{4}-\d{2}-\d{2}T[\d-]+Z-[\da-f-]{36}\.json$/;
+
+export function pruneProtocolDiagnostics(directory, now = Date.now()) {
+  const cutoff = historyCutoff(now);
+  let entries;
+  try { entries = fs.readdirSync(directory, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const entry of entries) {
+    if (!entry.isFile() || !FILE_PATTERN.test(entry.name)) continue;
+    const time = entry.name.slice(7, 31).replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z/, 'T$1:$2:$3.$4Z');
+    if (Date.parse(time) < cutoff) fs.rmSync(path.join(directory, entry.name), { force: true });
+  }
+}
 
 // 原始二进制只写本机独立快照，不进 SSE、终端或普通轮转日志。
 export function createProtocolDiagnostics(directory) {

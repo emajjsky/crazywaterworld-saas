@@ -1037,7 +1037,7 @@ async function executePlannedHomeland(client, config, options, selected) {
         || (action.expected.rubyCost && (!current?.resources?.allowDiamonds || final.diamonds === null
           || final.diamonds - (ledger.pendingCounters().diamonds ?? 0) < current.resources.diamondThreshold
           || ledger.snapshot().counters.diamonds > current.resources.diamondDailyLimit
-          || ledger.keyRecords()[action.key]?.id !== hold?.id))
+          || (ledger.keyRecord ? ledger.keyRecord(action.key) : ledger.keyRecords()[action.key])?.id !== hold?.id))
         || (action.kind === 'produceMaterials' && final.stamina - action.expected.staminaCost < latest.keepStamina)
         || (action.coinCost && (final.coins - action.coinCost < latest.keepCoins
           || ledger.snapshot().counters.homelandCoins > latest.dailyCoinLimit))) throw Object.assign(Error('开关、预算、日期或连接已变化'), { notSent: true });

@@ -636,6 +636,7 @@ function createLogRow(entry) {
 }
 const logRowsById = new Map();
 let pendingLogs = [], logBatchTimer;
+let logHistoryCutoff = 0;
 function appendLog(entry) {
   pendingLogs.push(entry);
   logBatchTimer ??= setTimeout(flushLogBatch, 16);
@@ -669,7 +670,7 @@ function flushLogBatch() {
   }
 }
 function applyLogEntry(entry) {
-  if (clearedLog(entry) || entry.id && seen.has(entry.id)) return;
+  if (entry.t < logHistoryCutoff || clearedLog(entry) || entry.id && seen.has(entry.id)) return;
   const previous = entry.rowId && logRowsById.get(String(entry.rowId));
   if (previous && previous.logEntry.id >= entry.id) return;
   if (entry.reuseDetail) {
@@ -710,7 +711,7 @@ function applyLogEntry(entry) {
   const next = Array.prototype.find.call(logEl.children, item => item !== row && (entry.t > item.logEntry.t ||
     entry.t === item.logEntry.t && (entry.id || Infinity) > (item.logEntry.id || 0)));
   if (!row.isConnected || row.nextElementSibling !== (next || null)) logEl.insertBefore(row, next || null);
-  const evicted = logEl.childElementCount > 400 ? logEl.lastChild : null;
+  const evicted = logEl.childElementCount > 500 ? logEl.lastChild : null;
   if (evicted) forgetLogRow(evicted);
   return [entry, evicted?.logEntry].some(log => log?.category === 'gather' && log.account === current);
 }
@@ -764,6 +765,12 @@ function subscribe() {
   if (stream) return;
   stream = new EventSource('/api/events?scope=all' + (compactLogs ? '&compact=1' : ''));
   stream.addEventListener('logs-cleared', event => clearLogBefore(JSON.parse(event.data)));
+  stream.addEventListener('logs-expired', event => {
+    logHistoryCutoff = Math.max(logHistoryCutoff, Number(event.data) || 0);
+    for (const row of [...logEl.children]) if (row.logEntry.t < logHistoryCutoff) forgetLogRow(row);
+    updateLogSummary();
+    renderResourceLogs();
+  });
   stream.addEventListener('fleets-changed', event => {
     if (JSON.parse(event.data).account === current) worldMapRefreshRequested = true;
   });
@@ -2694,6 +2701,10 @@ function accountChannel(source) {
   return { alipay: '支付宝', phone: '益世界 APP', douyin: '抖音小游戏', 'douyin-mitm': '抖音小游戏', mitm: '微信小游戏', wechat: '微信小游戏' }[source] || '已导入账号';
 }
 
+function accountReauthChannel(source) {
+  return { phone: 'phone', wechat: 'wechat-qr', mitm: 'wechat-qr' }[source];
+}
+
 async function useAccountCard(id) {
   const version = ++accountSelectionVersion;
   if (id === current) return true;
@@ -2754,6 +2765,11 @@ function createAccountCard(id) {
   };
   action('loop').onclick = () => toggleAccountCardLoop(id);
   action('worlds').onclick = () => openWorldManager(card);
+  action('reauthorize').onclick = () => {
+    const account = accounts.find(row => row.id === id);
+    const channel = accountReauthChannel(account?.source);
+    if (channel) openAccountAdd({ id, title: account.title }, channel);
+  };
   action('refresh').onclick = () => {
     if (action('refresh').disabled) return;
     const status = accounts.find(row => row.id === id)?.status;
@@ -2845,6 +2861,7 @@ function renderAccountResources(card, view, status) {
 function renderAccountCard(card, account) {
   const selected = account.id === current;
   const status = selected ? snapshot : account.status ?? {};
+  card.querySelector('[data-account-action="reauthorize"]').hidden = status.connected || !status.loginTimestampExpired || !accountReauthChannel(account.source);
   const { card: profile, overview } = consoleStore.getState().gameByAccount[account.id] ?? {};
   const view = profile && (!overview || profile.readAt >= overview.readAt) ? profile : overview;
   const stats = profile?.profile ?? overview?.profile;

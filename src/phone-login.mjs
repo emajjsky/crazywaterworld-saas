@@ -515,9 +515,11 @@ export function createPhoneLogin({
       payload = await response.json();
     } catch (error) {
       if (signal.aborted || error.name === 'TimeoutError') {
-        throw new PhoneLoginError('游戏登录服务响应超时，请稍后重试', { cause: error });
+        throw Object.assign(new PhoneLoginError('游戏登录服务响应超时，请稍后重试', { cause: error }), { recoverable: true });
       }
-      throw new PhoneLoginError(`游戏登录服务返回了无法解析的内容（HTTP ${response.status}）`, { cause: error });
+      throw Object.assign(new PhoneLoginError(`游戏登录服务返回了无法解析的内容（HTTP ${response.status}）`, { cause: error }), {
+        recoverable: response.status >= 200 && response.status < 300,
+      });
     }
     return assertBusinessOk(payload, `游戏登录服务请求失败（HTTP ${response.status}）`);
   }

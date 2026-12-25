@@ -290,7 +290,9 @@ function MySeason({ data, errors }: { data: Snapshot; errors: Errors }) {
 
 function Preview({ account }: { account: string }) {
   const [section, setSection] = useState<Section>("merit");
-  const [batch, setBatch] = useState<{ first: Section }>({ first: "merit" });
+  const [batch, setBatch] = useState<{ first: Section; refresh?: boolean }>({
+    first: "merit",
+  });
   const [snapshot, setSnapshot] = useState<Snapshot>({});
   const [errors, setErrors] = useState<Errors>({});
   const [loading, setLoading] = useState(true);
@@ -309,8 +311,12 @@ function Preview({ account }: { account: string }) {
       await Promise.all(
         Array.from(keys, async (key) => {
           try {
+            const path =
+              batch.refresh && (key === "merit" || key === "tech")
+                ? `${paths[key]}&refresh=1`
+                : paths[key];
             const value = parseSeasonPreview(
-              await request(paths[key], { signal }),
+              await request(path, { signal }),
               key,
             );
             if (!signal.aborted)
@@ -334,7 +340,7 @@ function Preview({ account }: { account: string }) {
   function refresh() {
     setLoading(true);
     setErrors({});
-    setBatch({ first: section });
+    setBatch({ first: section, refresh: true });
   }
   const data = snapshot[section];
   const season =

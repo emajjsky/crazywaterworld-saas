@@ -153,6 +153,7 @@ function fixture({ detailOwner = 'previous-account', savedChannel = null, storag
       env.disconnected = state.disconnected;
     });
     const accountAddChanged = env.wizard ? (...args) => env.wizardEvents.push(args) : undefined;
+    const accountAddState = { get target() { return env.reauthorizeTarget; } };
     let snapshot = {};
     let accountDetailsOwner = env.detailOwner;
     function selectLoadedAccount(next) {
@@ -470,6 +471,23 @@ await test('APP 一次保存多个勾选的角色', async () => {
   await f.click('phone-save');
   assert.deepEqual(f.calls('/save').map(call => call.payload.choiceIds), [['choice-1', 'choice-3']]);
   assert(f.env.accounts.some(account => account.id === 'choice-3'));
+});
+
+await test('APP 重新授权只显示并提交已保存的目标角色', async () => {
+  const f = fixture();
+  addMultipleRoles(f);
+  const target = f.preview.choices[0];
+  target.matched = true;
+  target.profileId = target.accountId;
+  f.env.reauthorizeTarget = { id: target.profileId };
+  f.input('phone-account', '测试账号');
+  f.input('phone-password', 'test-password');
+  await f.submit();
+  assert.deepEqual(f.roles().map(input => [input.value, input.checked]), [[target.id, true]]);
+  await f.click('phone-save');
+  assert.deepEqual(f.calls('/save').map(call => call.payload), [{
+    confirm: true, id: f.preview.id, choiceId: target.id, reauthorizeId: target.profileId,
+  }]);
 });
 
 for (const index of [1, 2]) {

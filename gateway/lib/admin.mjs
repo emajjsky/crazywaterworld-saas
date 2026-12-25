@@ -287,7 +287,7 @@ export function createAdminApi({ store, manager, logs, uiDir, startedAt }) {
         keyword: url.searchParams.get('keyword') || undefined,
         from: url.searchParams.get('from') || undefined,
         to: url.searchParams.get('to') || undefined,
-        limit: Math.min(Number(url.searchParams.get('limit')) || 200, 1000),
+        limit: Number(url.searchParams.get('limit')) || 500,
         wanted: () => !res.destroyed,
       });
       if (!res.destroyed) return sendJson(res, 200, { records });

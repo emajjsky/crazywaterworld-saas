@@ -8,8 +8,9 @@ const wechatSelection = createRoleSelection();
 const wechatLoginPath = '/api/accounts/wechat-login';
 
 function receiveWechatState(state) {
-  wechatState = state;
-  if (state.phase === 'captured') wechatSelection.receive(state.id, state.choices || [], true);
+  const choices = choicesForLogin(state.choices);
+  wechatState = { ...state, choices };
+  if (state.phase === 'captured') wechatSelection.receive(state.id, choices, true);
 }
 
 function renderWechatRoles() {
@@ -18,12 +19,14 @@ function renderWechatRoles() {
   box.hidden = !captured;
   if (!captured) return;
   const choices = wechatState.choices || [];
+  const target = roleReauthorizationTarget();
   if (!choices.length) {
-    if (!wechatState.roleError) box.appendChild(el('p', 'dim', '当前微信账号暂无可选择的游戏角色，请核对账号和游戏渠道后重试。'));
+    if (!wechatState.roleError) box.appendChild(el('p', 'dim', target
+      ? '本次授权未找到原角色，请用原微信账号扫码。' : '当前微信账号暂无可选择的游戏角色，请核对账号和游戏渠道后重试。'));
     return;
   }
   const list = el('fieldset', 'phone-roles');
-  list.appendChild(el('legend', null, '选择区服和游戏角色（可多选）'));
+  list.appendChild(el('legend', null, target ? '原角色' : '选择区服和游戏角色（可多选）'));
   for (const choice of choices) {
     const row = el('label', 'phone-role');
     const input = el('input');
