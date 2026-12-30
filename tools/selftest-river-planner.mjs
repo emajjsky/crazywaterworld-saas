@@ -22,6 +22,17 @@ for (const [i, [from, to]] of [[1,9],[7,0]].entries()) {
   assert.deepEqual(visible(result.next), visible(boards[i+1]).filter(([y]) => y > 0), '已知目标和下一张截图相符，不伪造新刷怪');
 }
 assert.equal(replay(planner.decode(input(screens[0])),1,9).next.cells.find(c => c.x === 4).hp, 25, '不跨列假设无法解释第1次掉血');
+// 八种编号布局都必须从显示位置反向映射到原始格号，不能直接发送模型坐标。
+for (let team = 0; team < 8; team++) {
+  const raw = input(screens[0]);
+  raw.partner = raw.partner.map(p => ({ ...p, index: p.index + (team & 1) }));
+  const board = planner.decode(raw, { team });
+  const move = [...planner.moves(board)].find(item => item.kind === '移动');
+  const op = planner.operation(raw, { team }, move);
+  assert.equal(op.fromZone, 2);
+  const after = planner.decode({ ...raw, partner: raw.partner.map(p => p.index === op.fromIndex ? { ...p, index: op.toIndex } : p) }, { team });
+  assert.deepEqual(after.allies, planner.step(board, move).next.allies);
+}
 const snapshot = structuredClone(boards[2]);
 const choice = planner.choose(boards[2]);
 assert.deepEqual(boards[2], snapshot, '推演不修改原始战场');

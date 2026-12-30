@@ -473,6 +473,9 @@ try {
     assert.match(lines, /累计 320 分.*第 12 名.*可行动 2 次.*800 分.*还差 80 分/);
     assert.match(lines, /超过当前榜首还需 881 分.*至少 81 分击杀奖励/);
     assert.equal(status.ready, true); assert.equal(status.hasScoreTiers, false);
+    const empty = p.SnowballDetailResponse.decode(p.SnowballDetailResponse.encode({}).finish());
+    const preview = await activityView({ ...game, request: async (name, body) => name === 'SnowballDetailRequest' ? empty : game.request(name, body) }, game.festivals, config, player, '扫码角色');
+    assert.equal(preview.status[id].calibration.action, 'start', '真实协议默认零分且无对局时显示开局入口');
     assert.equal(status.boardInput.round, 11); assert.equal(status.boardInput.multiplier, 10);
     assert.equal(status.boardInput.battlefield.length, 7); assert.equal(status.boardInput.stamina, 29);
     assert(!('unused' in status.boardInput));

@@ -4,12 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
+import { riverScreens, riverTestConfig } from './fixtures/river-screens.mjs';
+import { createRiverPlanner } from '../src/river-planner.mjs';
 import { activityEntries, runActivity } from '../src/activities.mjs';
 import { createUsageLedger } from '../src/automation-settings.mjs';
 import { classifyLog, LOG_CATEGORIES, LOG_GROUPS } from '../src/log-categories.mjs';
 
 const initialTime = Date.UTC(2026, 10, 5, 4) / 1000;
 const config = { tables: {
+  ...riverTestConfig.tables,
   LinkageLSREvilExpelTotalRewardCfg: { data: [{ totalCount: 10 }] },
   LinkageLSRCompassWheelScoreRewardCfg: { data: [{ id: 1, score: 100 }] },
   FishBaseCfg: { data: [] }, FishStageCfg: { data: [] },
@@ -435,6 +438,69 @@ try {
   assert.equal(kills, 1, '两个并发点击共享同一个队列任务');
   assert.deepEqual(session.loop.tasks, savedTasks, '手动执行不改变自动任务开关');
 
+  // 整个网页校准链路只连本地模拟客户端，不对真实角色执行任何操作。
+  {
+    const original = game.request;
+    game.riverWindow = { period: 1, startTime: initialTime - 30, endTime: initialTime + 60 };
+    const activityId = 'river:1:' + game.riverWindow.startTime;
+    const detail = { totalScore: 0, bestScore: 0, todayScore: 0, session: null };
+    let stamina = 50;
+    const writes = [];
+    game.request = async (name, body, response, timeout, beforeSend) => {
+      if (name === 'SnowballDetailRequest') return detail;
+      if (name === 'AllResourceRequest') return { list: [{ res: 7, amount: stamina }] };
+      if (name === 'BattlePassRequest' || name === 'ActivityRankRequest') return {};
+      if (name === 'AllItemRequest') return { items: [] };
+      if (name === 'SnowballStartRequest' || name === 'SnowballOpRequest') {
+        beforeSend(); writes.push([name,body]);
+        if (name === 'SnowballStartRequest') {
+          detail.session = { multiplier: 1, snapshot: { ...riverScreens()[2], rest: [{ index: 2, name: '男伙伴', level: 1 }] } };
+          return { session: detail.session };
+        }
+        detail.session.snapshot.round++;
+        return { scoreGain: 40, snapshot: detail.session.snapshot };
+      }
+      return original(name,body);
+    };
+    block = null;
+    const read = async () => (await request('activities')).data.status[activityId];
+    const send = body => request('activities/river/calibrate', body);
+    const preview = (await read()).calibration;
+    assert.equal(preview.action, 'start');
+    const start = { ...preview, activityId, confirm: true };
+    assert.equal((await send({ ...start, confirm: false })).status, 400);
+    assert.equal((await send({ ...start, activityId: activityId + '0' })).status, 400);
+    assert.equal((await send({ ...start, key: '0'.repeat(64) })).status, 400);
+    stamina = 0;
+    assert.equal((await send(start)).status, 400);
+    stamina = 50;
+    assert.equal(writes.length, 0);
+    const result = await send(start);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    assert.equal((await send(start)).status, 400);
+    assert.deepEqual(writes, [['SnowballStartRequest', { multiplier: 1 }]]);
+    const { calibration, boardInput } = await read();
+    assert.equal(calibration.action, 'step');
+    const planner = createRiverPlanner(), options = { field: 0, team: 0, capacity: 2, spans: { 14: -1 } };
+    const suggestion = planner.choose(planner.decode(boardInput, options)).best.action;
+    const step = { ...calibration, activityId, options, suggestion, confirm: true };
+    assert.equal((await send({ ...step, suggestion: '自行指定操作' })).status, 400);
+    detail.session.multiplier = 10;
+    assert.equal((await send(step)).status, 400);
+    detail.session.multiplier = 1;
+    detail.session.snapshot.score++;
+    assert.equal((await send(step)).status, 400);
+    detail.session.snapshot.score--;
+    assert.equal(writes.length, 1);
+    const moved = await send(step);
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    assert.equal(moved.data.gain, 40);
+    assert.deepEqual(writes[1], ['SnowballOpRequest', { fromZone: 1, fromIndex: 2, toIndex: 1 }]);
+    assert.equal((await send(step)).status, 400);
+    assert.equal(writes.length, 2);
+    delete game.riverWindow;
+    game.request = original;
+  }
   const queued = gate();
   session.queueTail = queued.promise;
   const pendingReceived = gate();

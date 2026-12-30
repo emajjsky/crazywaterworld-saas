@@ -1323,6 +1323,44 @@ await test('走江可离线预设，复开后复用设置，不重复显示开�
   assert(!f.state.calls.some(call => call.route === '/api/activities/run'));
 });
 
+await test('走江未开局也显示网页校准，开局与走一步分开确认，切号取消并保留相邻回放', async () => {
+  const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
+  f.context.accounts = [{ id: 'merchant-a', title: '扫码角色甲' }];
+  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
+  const status = { lines: [], calibration: { action: 'start', key: 'first' } };
+  f.activities.status = { [id]: status };
+  await f.api.refresh(); f.api.select(id);
+  const box = f.node('activities-list');
+  const btn = text => box.querySelectorAll('button').find(item => item.textContent.includes(text));
+  const writes = () => f.state.calls.filter(req => req.method === 'POST');
+  assert.match(box.textContent, /走江网页校准.*没有进行中的对局/);
+  btn('1 倍开局').onclick();
+  assert.equal(writes().length, 0);
+  const modal = () => f.state.confirmations.at(-1);
+  assert.match(modal().details[0].textContent, /扫码角色甲/);
+  f.context.current = 'merchant-b';
+  await assert.rejects(modal().accept(), /已变化/);
+  f.context.current = 'merchant-a';
+  assert.equal(writes().length, 0);
+  f.state.respond = req => {
+    if (req.route !== '/api/activities/river/calibrate') return;
+    assert.equal(req.account, 'merchant-a'); assert.equal(req.body.confirm, true);
+    const start = req.body.action === 'start';
+    status.calibration = { action: 'step', key: start ? 'second' : 'third' };
+    status.boardInput = riverPlannerInput(riverScreens()[start ? 0 : 1], riverTestConfig, 2, 1);
+    return { message: start ? '已开局' : '已走一步', gain: 58 };
+  };
+  btn('1 倍开局').onclick(); await modal().accept();
+  assert.equal(writes().length, 1); assert.equal(writes()[0].body.action, 'start');
+  assert(btn('导出当前战场'));
+  btn('推演下一步').onclick(); btn('只走一步').onclick();
+  assert.equal(writes().length, 1);
+  await modal().accept();
+  assert.equal(writes().length, 2); assert.equal(writes()[1].body.key, 'second');
+  assert(writes()[1].body.suggestion);
+  assert(btn('导出两回合回放'));
+});
+
 await test('走江面板核对棋盘后本地推演，刷新后不沿用上一步的建议', async () => {
   const f = fixture(), now = f.activities.serverNow;
   const id = 'river:3:' + (now - 10);

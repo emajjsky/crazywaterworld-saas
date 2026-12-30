@@ -274,5 +274,18 @@ export function createRiverPlanner() {
     if (!result.best && result.checked) result.rescue = rescue(board);
     return result;
   }
-  return { decode, moves, step, choose, compare };
+  // 将模型格还原为本局的真实编号。休息区数组顺序不一定等于协议索引。
+  function operation(input, options, move) {
+    const team = options.team ?? 0;
+    const indices = Array.from({ length: 10 }, (_, i) => i + (team & 1));
+    const wire = pos => indices.find(index => slot(index, 2, team) === pos);
+    const rest = move.kind === '放置';
+    const fromIndex = rest ? input.rest[move.from]?.index : wire(move.from);
+    const source = rest ? input.rest : input.partner;
+    const toIndex = wire(move.to);
+    if (!Number.isSafeInteger(fromIndex) || fromIndex < 0 || source.filter(p => p.index === fromIndex).length !== 1
+      || toIndex === undefined) throw Error('伙伴编号不明确，请先导出当前战场。');
+    return { fromZone: rest ? 1 : 2, fromIndex, toIndex };
+  }
+  return { decode, moves, step, choose, compare, operation };
 }

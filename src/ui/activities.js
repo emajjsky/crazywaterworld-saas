@@ -9,6 +9,7 @@ let activityGroupSignature = '';
 let discoveryVersion = 0;
 // 只在当前页面暂存相邻两份快照；切号、换期、对局结束均不可继承。
 let riverReview = null;
+let riverNotice = null;
 const activitySelections = new Map();
 const pendingActivities = new Set();
 const activityTaskEdits = new Map();
@@ -320,7 +321,25 @@ function renderActivityDetail() {
   if (isRiverActivity(row)) {
     const input = active && activitiesData.status?.[row.id]?.boardInput;
     if (input) renderRiverPlanner(box, input, row);
-    else if (active) riverReview = null;
+    else if (active) {
+      riverReview = null;
+      const calibration = activitiesData.status?.[row.id]?.calibration;
+      const section = el('section', 'river-planner'), header = el('div', 'river-bar');
+      const refresh = smallButton('刷新战场');
+      refresh.onclick = refreshActivities;
+      header.append(el('strong', null, '走江网页校准'), refresh);
+      section.appendChild(header);
+      if (calibration?.action === 'start') {
+        section.append(el('p', null, '当前角色没有进行中的对局。你可以在网页上开启 1 倍对局，不需要在电脑上打开游戏。'),
+          riverCalibrationButton(row, calibration));
+      } else section.appendChild(el('p', 'dim', calibration?.reason || '尚未读取到完整战场，请刷新活动并核对下方的进度提示。'));
+      box.appendChild(section);
+    } else if (activitiesData?.catalogOnly || row.settingsOnly) {
+      box.appendChild(el('p', 'dim', '走江网页校准需要连接所选角色并同步当前期次。'));
+    }
+    if (active && riverNotice?.account === current && riverNotice.id === row.id) {
+      box.appendChild(el('p', 'river-review', riverNotice.message));
+    }
     const guide = el('details', 'activity-guide');
     guide.appendChild(el('summary', null, '走江冲分建议'));
     for (const tip of [
@@ -370,6 +389,50 @@ function renderActivityDetail() {
   if (row.weekType === 5) renderActivityOrder();
 }
 
+// 每次确认只作用于弹窗打开时的角色和战场。只读推演与提交操作严格分离。
+function riverCalibrationButton(row, calibration, session, best) {
+  const account = current, key = 'river:' + account;
+  const start = calibration.action === 'start';
+  const button = smallButton(start ? '1 倍开局' : '只走一步（1 瓶）', false, true);
+  const options = start ? null : JSON.stringify(session.options);
+  const unavailable = () => current !== account || activitiesAccount !== account || selectedActivity !== row.id
+    || !account || snapshot.connected !== true || snapshot.paused || disconnected.has(account)
+    || activitiesData?.catalogOnly || activityLifecycle(row) !== 'active' || pendingActivities.has(key)
+    || activitiesData?.status?.[row.id]?.calibration !== calibration
+    || (!start && (riverReview !== session || session.result?.best !== best || JSON.stringify(session.options) !== options));
+  button.disabled = unavailable();
+  button.onclick = () => {
+    if (unavailable()) return;
+    const label = accounts.find(item => item.id === account)?.title || account;
+    const details = [el('p', null, '当前角色：' + label), el('p', null, start
+      ? '系统将为这个角色开启真实的 1 倍对局，不会自动走棋、购买饮料或使用道具。'
+      : `第 ${session.input.round} 回合：${best.action}。本次消耗 1 瓶饮料。坐标和伤害仍在校准中，实际结果可能与预测不同，甚至可能失守。`)];
+    openConfirm(start ? '确认开启走江对局？' : '确认按建议走一步？', details, async () => {
+      if (unavailable()) throw Error('角色或走江战场已变化，请刷新后重新确认');
+      pendingActivities.add(key);
+      riverNotice = null;
+      renderActivityDetail();
+      try {
+        const payload = { activityId: row.id, key: calibration.key, action: calibration.action, confirm: true };
+        if (!start) Object.assign(payload, { options: JSON.parse(options), suggestion: best.action });
+        const result = await call('/api/activities/river/calibrate?account=' + encodeURIComponent(account), {
+          method: 'POST', body: JSON.stringify(payload),
+        });
+        if (account !== current) return;
+        riverNotice = { account, id: row.id, message: result.message };
+        if (!start && session === riverReview) session.executed = { operation: result.operation, gain: result.gain };
+      } catch (error) {
+        if (account === current) riverNotice = { account, id: row.id, message: error.message };
+        throw error;
+      } finally {
+        pendingActivities.delete(key);
+        if (account === current) await refreshActivities();
+      }
+    }, start ? '确认开局' : '确认消耗 1 瓶');
+  };
+  return button;
+}
+
 // 每份新快照都要重新核对棋盘。这里只在本地推演，不把预测状态写回活动数据。
 function renderRiverPlanner(box, input, row) {
   const planner = createRiverPlanner();
@@ -381,15 +444,16 @@ function renderRiverPlanner(box, input, row) {
   const header = el('div', 'river-bar');
   const refresh = smallButton('刷新战场');
   refresh.onclick = () => refreshActivities();
-  header.append(el('strong', null, '第 ' + input.round + ' 回合 · 下一步推演'), refresh);
+  header.append(el('strong', null, '走江网页校准 · 第 ' + input.round + ' 回合'), refresh);
   const controls = el('div', 'river-bar'), grid = el('div', 'river-board');
   const reserve = el('div'), output = el('div', 'river-advice');
   output.setAttribute('role', 'status');
-  const calculate = smallButton('棋盘一致，推演下一步', false, true);
+  const calculate = smallButton('推演下一步', false, true);
   const formats = ['按行从上', '按行从下', '按列从上', '按列从下']
     .flatMap(text => [text + ' · 0 起', text + ' · 1 起']);
   const options = { field: previous?.options.field ?? 0, team: previous?.options.team ?? 0,
-    capacity: previous?.options.capacity ?? Math.max(2, input.rest.length), spans: {} };
+    capacity: previous?.options.capacity ?? activitiesData.status[row.id].calibration?.initialCapacity ?? Math.max(2, input.rest.length), spans: {} };
+  if (options.capacity < input.rest.length) options.capacity = input.rest.length;
   const review = el('p', 'river-review');
   const tools = el('div', 'dim');
   const inventory = [['ice', '冰冻符'], ['fire', '火焰符']].map(([key, name]) => {
@@ -430,7 +494,7 @@ function renderRiverPlanner(box, input, row) {
   const session = previous?.input === input ? previous : { scope, input, options, message: review.textContent };
   riverReview = session;
   if (previous && previous.input !== input) {
-    if (input.round === previous.input.round + 1) session.before = { input: previous.input, options: previous.options };
+    if (input.round === previous.input.round + 1) session.before = { input: previous.input, options: previous.options, executed: previous.executed };
     else if (input.round === previous.input.round && input.score === previous.input.score) session.before = previous.before;
   }
   // 仅打包 riverPlannerInput 的白名单字段和面板坐标选项，不保存会话、账号、请求或背包明细。
@@ -520,13 +584,19 @@ function renderRiverPlanner(box, input, row) {
       output.appendChild(el('p', null, `本轮比较了 ${checked} 种操作。两种攻击顺序下，预计至少击杀 ${best.kills} 个目标，获得 ${best.recruits} 名伙伴。`));
       const gain = (input.base + best.score) * input.multiplier;
       if (Number.isSafeInteger(gain) && gain > 0) output.appendChild(el('p', 'dim', `两种模拟中较低的本步收益为 ${gain} 分，不含未来回合。`));
+      const calibration = activitiesData.status[row.id].calibration;
+      if (!waiting && input.multiplier === 1 && cost === 1 && calibration?.action === 'step') {
+        output.appendChild(riverCalibrationButton(row, calibration, session, best));
+      }
       if (!best.safeNext) output.appendChild(el('p', null, '下一回合仍有失守风险，请提前检查救场道具。'));
     };
     if (session.result || recompute) calculate.onclick();
   }
-  panel.append(header, el('p', 'dim', '请先核对棋盘。敌人显示剩余血量，男、女后面的数字表示攻击力。点击大型敌人可切换相邻占列，箭头表示额外覆盖的方向。'),
+  const reason = activitiesData.status[row.id].calibration?.reason;
+  if (reason) tools.textContent += ' · ' + reason;
+  panel.append(header, el('p', 'dim', '你可以先导出当前战场，或在网页上推演下一步。敌人显示剩余血量，男、女后面的数字表示攻击力。点击大型敌人可切换相邻占列，箭头表示额外覆盖的方向。'),
     review, controls, grid, reserve, tools, calculate, output,
-    el('p', 'dim', '系统只模拟当前可见目标，不会替你操作。每走一步，请刷新战场。系统将核对上回合的伙伴、血量和积分，攻击顺序及符纸分伤仍需验证。'));
+    el('p', 'dim', '推演不消耗饮料。你单独确认走一步后，网页会自动刷新并核对相邻回合，随后可以导出两回合回放。系统不会连续走棋。'));
   box.appendChild(panel);
   preview();
 }
@@ -1392,6 +1462,7 @@ async function refreshActivities() {
   const changed = activitiesAccount !== account;
   if (changed) {
     riverReview = null;
+    riverNotice = null;
     setConsoleValue('activities', 'activitiesAccount', account);
     setConsoleValue('activities', 'activitiesData', null);
     setConsoleValue('activities', 'selectedActivity', activitySelections.get(account) || null);

@@ -17,6 +17,7 @@ export const operationLabels = {
   '/api/world/fleet-speed/action': '加速舰队至完成',
   '/api/merchant': '查看海商王实况', '/api/merchant/history': '查看海商王成交记录', '/api/merchant/step': '海商王单步验证',
   '/api/merchant/intel': '保存走商港口情报', '/api/merchant/overview': '刷新海商王',
+  '/api/activities/river/calibrate': '走江单步校准',
   '/api/activities/run': '单次执行活动',
   '/api/activities/week-chip/open': '硅晶达标加工与领奖',
   '/api/activities/settings': '设置活动自动挂机',
