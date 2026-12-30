@@ -189,6 +189,9 @@ try {
   assert(first.lines.some(line => /累计完成 17 单/.test(line)));
   assert.deepEqual(calls.map(c => c[0]), ['DualCombineInfoRequest']);
   for (const key of holidayKeys) {
+    if (['holidayBingo', 'holidayFood', 'holidayFoodReward'].includes(key)) {
+      assert(!isActivityTaskAvailable(key, client), key); continue;
+    }
     assert(isActivityTaskAvailable(key, client), key);
     const manual = ['holidayHarvest','holidayHat','holidayBasket','holidayTickets'];
     assert.equal(first.tasks[key].ready, !manual.includes(key), key + ': '+first.tasks[key].text);

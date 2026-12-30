@@ -89,9 +89,10 @@ export function rewardSchedule(client) {
           if (num > 0 && redPointTasks[type]) clearTask(redPointTasks[type]);
         }
         break;
-      case 'SCNewGuildAidAsk': clearTask('guildAidHelp'); break;
+      case 'SCBingoTaskUpdate': clearTask('holidayBingo'); break;
+      case 'SCNewGuildAidAsk': clearTask(body?.type === 1 ? 'holidayFood' : 'guildAidHelp'); break;
       case 'SCGuildAidHelp':
-      case 'SCGuildAidRemove': clearTasks(['guildAidCollect', 'guildAidHelp']); break;
+      case 'SCGuildAidRemove': clearTasks(body?.type === 1 ? ['holidayFood'] : ['guildAidCollect', 'guildAidHelp']); break;
       case 'SCTreasureLootRefresh': clearTask('treasureLoot'); break;
       case 'SCJoinGuild':
       case 'SCLeaveGuild':

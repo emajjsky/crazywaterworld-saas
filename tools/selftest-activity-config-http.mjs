@@ -300,6 +300,7 @@ try {
     assert.equal(view.settings['heroRaid.enabled'], false);
     assert.equal(view.settings['guildShip.enabled'], false);
     for (const { key } of activityAutomationSettingFields.filter(control => !['heroRaid.enabled', 'guildShip.enabled'].includes(control.key))) {
+      if (key.startsWith('feast.')) { assert.deepEqual(view.settings[key], defaultSettings().feast[key.split('.')[1]]); continue; }
       assert.equal(view.settings[key], key === 'river.multiplier' ? 1 : key === 'river.reserve' ? 0 : false, key);
     }
     const legacy = ok(await api('activities/settings', null, 'activity-legacy'));
@@ -324,15 +325,16 @@ try {
     const other = ok(await api('settings', null, 'activity-default'));
     const expected = structuredClone(before.settings);
     let current = ok(await api('activities/settings', null, account));
-    for (const { key, kind } of activityAutomationSettingFields) {
-      for (const value of kind === 'multiplier' ? [1, 10] : kind === 'number' ? [0, 15] : [false, true]) {
+    for (const { key, kind, options } of activityAutomationSettingFields) {
+      for (const value of kind === 'choice' ? Object.keys(options) : kind === 'time' ? ['20:30', '21:00']
+        : kind === 'ids' ? [[], ['9007199254740993']] : kind === 'multiplier' ? [1, 10] : kind === 'number' ? [0, 15] : [false, true]) {
         const saved = ok(await api('activities/settings', {
           key, value, revision: current.revision, baseRevision: current.baseRevision, confirm: true,
         }, account));
         const [group, field] = key.split('.');
         expected[group][field] = value;
         assert.equal(saved.revision, current.revision + 1);
-        assert.equal(saved.settings[key], value);
+        assert.deepEqual(saved.settings[key], value);
         assert.deepEqual(ok(await api('settings', null, account)).settings, expected);
         assert.deepEqual(loadAutomationSettings(account).settings, expected);
         current = saved;
@@ -381,6 +383,9 @@ try {
     const payload = { key: 'merchant.enabled', value: false, revision: before.revision, baseRevision: before.baseRevision, confirm: true };
     for (const invalid of [[], { ...payload, key: '__proto__' }, { ...payload, key: 'activityAutomation.__proto__' },
       { ...payload, key: 'resources.allowDiamonds' }, { ...payload, key: 'schedule.merchantTrade' },
+      { ...payload, key: 'feast.strategy', value: 'bad' }, { ...payload, key: 'feast.giftTime', value: '24:00' },
+      { ...payload, key: 'feast.memberIds', value: [123] }, { ...payload, key: 'feast.memberIds', value: ['1e10'] },
+      { ...payload, key: 'feast.giftReserve', value: -1 }, { ...payload, key: 'feast.target', value: 'bad' },
       { ...payload, key: 'river.multiplier', value: 2 }, { ...payload, key: 'river.multiplier', value: '10' },
       { ...payload, key: 'river.reserve', value: -1 }, { ...payload, key: 'river.reserve', value: 1.5 },
       { ...payload, key: 'river.reserve', value: true }, { ...payload, key: 'river.enabled', value: 1 },

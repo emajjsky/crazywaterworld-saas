@@ -1295,6 +1295,33 @@ function lotteryFixture() {
   return f;
 }
 
+await test('双旦做菜和赠送按父开关收起并保留角色独立设置，领奖不依赖做菜', async () => {
+  const f = fixture(), now = f.activities.serverNow, id = 'festival:321';
+  const taskKeys = ['holidayFood', 'holidayFoodReward', 'holidayBingo'];
+  f.activities.activities = [{ id, name: '双旦活动', kind: 'limited', startTime: now - 10, endTime: now + 300, taskKeys }];
+  f.activities.eventTasks = taskKeys.map(key => ({ key, label: key, enabled: false }));
+  await f.api.refresh(); f.api.select(id);
+  const box = f.node('activities-list');
+  assert.equal(box.querySelectorAll('[data-activity-run]').length, 0);
+  assert(!f.automationInput('feast.strategy'));
+  await f.clickAutomation('schedule.holidayFood');
+  assert.equal(f.automationInput('feast.strategy').value, 'final');
+  assert(!f.automationInput('feast.target'));
+  await f.clickAutomation('feast.gift');
+  assert.equal(f.automationInput('feast.giftReserve').value, '10');
+  const ids = f.automationInput('feast.memberIds');
+  ids.value = '9007199254740993，123'; await ids.onchange();
+  assert(!f.automationInput('feast.giftTime'));
+  await f.clickAutomation('feast.surplus');
+  assert.equal(f.automationInput('feast.giftTime').value, '21:00');
+  await f.clickAutomation('schedule.holidayFood');
+  assert(!f.automationInput('feast.giftTime') && !f.automationInput('feast.ask'));
+  await f.clickAutomation('schedule.holidayFood');
+  assert.equal(f.automationInput('feast.memberIds').value, '9007199254740993,123');
+  assert(!f.automationSaved.get('merchant-b').settings['schedule.holidayFood']);
+  assert.equal(f.state.confirmations.length, 0);
+});
+
 await test('走江可离线预设，复开后复用设置，不重复显示开关或无配置的积分档', async () => {
   const f = fixture(), now = f.activities.serverNow;
   f.context.snapshot.connected = false;

@@ -91,6 +91,7 @@ const cases = [
   ['selftest-river-auto.mjs'],
   ['selftest-activity-availability.mjs'],
   ['selftest-holiday.mjs'],
+  ['selftest-holiday-feast.mjs'],
   ['selftest-progression-budgets.mjs'],
   ['selftest-base-status.mjs'],
   ['selftest-pending-operation.mjs'],

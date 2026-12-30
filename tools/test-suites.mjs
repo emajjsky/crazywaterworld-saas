@@ -101,6 +101,7 @@ const core = [
   'tools/selftest-river-auto.mjs',
   'tools/selftest-activity-availability.mjs',
   'tools/selftest-holiday.mjs',
+  'tools/selftest-holiday-feast.mjs',
   'tools/selftest-activity-config-ui.mjs',
   'tools/selftest-activity-config-http.mjs',
   'tools/selftest-overview-power.mjs',

@@ -27,7 +27,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 88;
+export const SETTINGS_SCHEMA_VERSION = 89;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS = {
   discountShop: { rules: [], fallbackCheapest: false },
   eventActions: { compassThreshold: 10, compassDrawCount: 10 },
   activityAutomation: activityAutomationDefaults,
+  feast: { strategy: 'final', reserve: 0, ask: false, gift: false, giftReserve: 10, target: 'selected', memberIds: [], surplus: false, giftTime: '21:00' },
   river: { enabled: false, multiplier: 1, reserve: 0, allowItems: false, ice: false, fire: false },
   weeklyActivity: WEEKLY_ACTIVITY_DEFAULTS,
   weekOrder: { enabled: false, allowDiamonds: false },
@@ -142,6 +143,9 @@ const constraints = {
   'login.quietIntervalSeconds': int(86400, 1), 'login.maxRetries': int(10000, 1),
   'login.quietStart': { kind: 'time' }, 'login.quietEnd': { kind: 'time' },
   'eventActions.compassThreshold':int(999999,1), 'eventActions.compassDrawCount':int(50,1),
+  'feast.strategy': { kind: 'choice', values: ['final', 'today', 'all'] }, 'feast.reserve': int(9999),
+  'feast.giftReserve': int(9999), 'feast.target': { kind: 'choice', values: ['all', 'selected'] },
+  'feast.memberIds': strings(100), 'feast.giftTime': { kind: 'time' },
   'river.multiplier': { kind: 'choice', values: [1, 10] }, 'river.reserve': int(9999),
   'merchant.quoteMaxAgeSeconds': int(86400, 1), 'merchant.estimateDiscountPercent': int(100),
   'merchant.minPurchaseReturnPercent': int(100),
@@ -605,6 +609,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (output.treasure.chase && !output.treasure.chaseNames.length && !output.treasure.chasePlayerIds.length && !errors['treasure.chaseNames'] && !errors['treasure.chasePlayerIds']) errors['treasure.chasePlayerIds'] = '开启追杀前，请选择对手或填写完整昵称';
   for (const field of ['followNames', 'avoidNames', 'chaseNames']) if (output.treasure[field].some(value => value !== value.trim() || value.length > 40 || /[\r\n\u0000-\u001f]/.test(value))) errors['treasure.' + field] = '请输入不重复的完整昵称，每项不超过40字符，不含首尾空格或换行';
   for (const field of ['followPlayerIds', 'avoidPlayerIds', 'chasePlayerIds']) if (!output.treasure[field].every(validPlayerIdText)) errors['treasure.' + field] = '角色ID必须为完整的正整数文本，不能使用科学计数法';
+  if (!output.feast.memberIds.every(validPlayerIdText)) errors['feast.memberIds'] = '请填写完整的正整数角色 ID';
   if (!output.alliance.memberIds.every(validPlayerIdText)) errors['alliance.memberIds'] = '请填写完整的正整数角色 ID';
   if (!output.pet.levelUids.every(validPlayerIdText)) errors['pet.levelUids'] = '请选择编号有效的海兽';
   if (output.treasure.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['treasure.fleetIds'] = '请选择有效的远征舰队';
@@ -947,6 +952,8 @@ function migrateVersion87Settings(settings) {
   return { ...settings, river };
 }
 settingsMigrations.set(87, migrateVersion87Settings);
+settingsMigrations.set(88, settings => plain(settings) && !Object.hasOwn(settings, 'feast')
+  ? { ...settings, feast: copy(DEFAULT_SETTINGS.feast) } : settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

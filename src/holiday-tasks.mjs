@@ -1,5 +1,8 @@
 // 双旦的通用子活动与其他节日共用协议，不能仅凭子类型放行。
 export const holidayTasks = {
+  holidayFood: [21, '美食盛宴（做菜互助）'],
+  holidayFoodReward: [21, '美食盛宴 · 积分领奖'],
+  holidayBingo: [18, '九宫格 · 连线与全清领奖'],
   holidaySign: [11, '每日签到'],
   holidayActive: [11, '活跃度奖励'],
   holidayCharge: [13, '每日累充 · 仅领已达标奖励'],

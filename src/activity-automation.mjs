@@ -1,7 +1,20 @@
 import { isRiverId, riverTasks } from './river-period.mjs';
 
 // Activity gates preserve the saved action switches across periods.
+const feastFields = [
+  { key: 'feast.strategy', label: '做菜策略', kind: 'choice', options: { final: '先做每日推荐，最后一天做完（推荐）', today: '只做当日推荐', all: '全部制作' }, help: '系统按北京时间和美食盛宴的结束时间判断最后一天，在允许的菜谱中优先选取总积分最高的组合。' },
+  { key: 'feast.reserve', label: '做菜保留食材', kind: 'number', help: '每种食材分别保留，做菜和赠送都不会动用这部分库存。' },
+  { key: 'feast.ask', label: '自动求助食材', help: '优先求助能补齐推荐菜的食材，并自动领取盟友送来的食材。' },
+  { key: 'feast.gift', label: '自动赠送食材', help: '仅响应本盟的活动求助。默认只送给指定盟友，名单为空时不赠送。' },
+  { key: 'feast.giftReserve', label: '协助食材保留', kind: 'number', help: '日常赠送时，每种食材至少保留该数量，且不动用能做菜的材料。' },
+  { key: 'feast.target', label: '赠送对象', kind: 'choice', options: { selected: '指定盟友', all: '任意盟友' } },
+  { key: 'feast.memberIds', label: '盟友角色 ID', kind: 'ids', help: '多个角色 ID 请用逗号分隔。名单为空时不赠送。' },
+  { key: 'feast.surplus', label: '最后一天赠送剩余食材', help: '只在活动最后一天的指定时间后放宽协助保留量。系统仍会保留做菜所需的食材和做菜保留量。' },
+  { key: 'feast.giftTime', label: '全部赠送时间（北京时间）', kind: 'time' },
+].map(field => ({ ...field, taskKeys: ['holidayFood'] }));
+
 export const activityAutomationFields = [
+  { key: 'schedule.holidayFood', label: '美食盛宴（做菜互助）', taskKeys: ['holidayFood'], fields: feastFields },
   { key: 'merchant.enabled', label: '海商王', taskKeys: ['merchantTrade', 'merchantRewards', 'tradeTasks'] },
   { key: 'weekOrder.enabled', label: '不差钱商人', taskKeys: ['weekOrderSubmit', 'weekOrderFinal'] },
   { key: 'heroRaid.enabled', label: '超凡英雄活动', taskKeys: ['heroRaid.enabled'] },

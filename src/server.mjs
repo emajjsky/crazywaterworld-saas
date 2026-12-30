@@ -67,6 +67,7 @@ import { createPirateAdvanceTask } from './pirate-advance.mjs';
 import { automationControlView, setAutomationControl } from './automation-controls.mjs';
 import { syncFestivalDay } from './free-rewards.mjs';
 import { activityAvailability, isActivityTaskAvailable } from './activity-availability.mjs';
+import { applyBingoUpdate } from './holiday-bingo.mjs';
 import { activityAutomationFields, activityAutomationSettingFields, activityAutomationControl } from './activity-automation.mjs';
 import http from 'node:http';
 import { setTimeout as recoveryWait } from 'node:timers/promises';
@@ -1438,6 +1439,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const data=activity?.subActivity?.find(sub=>sub.subActivityType===11)?.dailyActive;
         if(data)data.activeScore=body.activeScore;
       }
+      if (name === 'SCBingoTaskUpdate') applyBingoUpdate(instance, body);
       if (name === 'SCAllActivity') {
         instance.openRankActivity = body.openRankActivity ? rewardData(body.openRankActivity) : null;
         instance.festivals = body.festivalActivities ?? [];
@@ -2710,7 +2712,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           throw new SettingsError({ settings: '请选择有效的活动自动挂机开关' });
         }
         const control = activityAutomationSettingFields.find(field => field.key === payload.key);
-        if (!control || (control.kind ? !Number.isSafeInteger(payload.value) : typeof payload.value !== 'boolean')) {
+        if (!control || (control.kind === 'ids' ? !Array.isArray(payload.value)
+          : ['time', 'choice'].includes(control.kind) ? typeof payload.value !== 'string'
+          : control.kind ? !Number.isSafeInteger(payload.value) : typeof payload.value !== 'boolean')) {
           throw new SettingsError({ settings: '请选择有效的活动自动挂机开关或参数' });
         }
         needConfirm(payload);

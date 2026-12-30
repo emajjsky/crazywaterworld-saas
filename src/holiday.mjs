@@ -2,6 +2,8 @@ import { automationWireId, exactAutomationId, resourceReserve } from './automati
 import { clock, dayOf, natural, positive, table, hasReward, digest } from './activity-actions.mjs';
 import { festivalTaskWindow, sockPlantingWindow } from './activity-availability.mjs';
 import { claimOnce } from './extra-free-rewards.mjs';
+import { bingoView, runBingo } from './holiday-bingo.mjs';
+import { foodView, queryFood, runFeast } from './holiday-feast.mjs';
 import { syncFestivalDay } from './free-rewards.mjs';
 import { rowsForSeason, seasonOf } from './season-config.mjs';
 import { holidayTasks, holidayKeys, holidayBoardKeys, holidaySub, isHoliday, sockId, seedId, basketId, ticketId } from './holiday-tasks.mjs';
@@ -627,6 +629,8 @@ function eligible(client, key, now) {
 async function plan(ctx) {
   const { client, key, sub, now } = ctx;
   if (!sub) return waiting('当前阶段未开放');
+  if (key === 'holidayFood' || key === 'holidayFoodReward') return foodView(ctx.config, await ctx.food(), key);
+  if (key === 'holidayBingo') return bingoView(ctx);
   if (key === 'holidayKoi') return koiPlan(ctx);
   if (key === 'holidayTickets') return cakeTicketPlan(sub, await ctx.inventory());
   if (key === 'holidaySocks') return socksPlan({ ...ctx, stock: await ctx.inventory() });
@@ -653,6 +657,8 @@ export async function holidayView(client, config, row, player, inventory, ledger
   const pendingBoard = pendingPartyActions(records, row);
   let inventoryRead;
   const readStock = () => inventoryRead ??= inventory();
+  let foodRead;
+  const food = () => foodRead ??= queryFood(client, row, subAt(row, 'holidayFood', now));
   let boardRead;
   const board = () => boardRead ??= partyState(client);
   try {
@@ -671,7 +677,8 @@ export async function holidayView(client, config, row, player, inventory, ledger
     try {
       const sub = subAt(row, key, now);
       const hasClaim = token => Object.hasOwn(records, claimKey(row, key, dayOf(now), token));
-      const { text, ready, op } = await plan({ client, config, row, player, key, now, sub, inventory: readStock, board, pendingBoard, ledger, hasClaim, canMerge });
+      const { text, ready, op } = await plan({ client, config, row, player, key, now, sub, inventory: readStock, food, board, pendingBoard, ledger, hasClaim, canMerge });
+      if (key === 'holidayFood' && sub) lines.push(text);
       const record = op?.token != null && records[claimKey(row, key, dayOf(now), op.token)];
       tasks[key] = record ? waiting(text + ' · ' + (record.confirmed ? '领取已确认，等待进度同步' : '领取结果待确认')) : { text, ready };
     } catch (error) { tasks[key] = waiting('进度读取失败：' + error.message); }
@@ -696,6 +703,13 @@ export async function runHoliday(client, config, { activityId, taskKey: key, pla
       && unique(eligible(client, key, time).filter(r => !activityId || eventId(r) === activityId)) === row && subAt(row, key, time) === sub;
   };
   const inventory = async () => farmInventory(normalize(await client.request('AllItemRequest', {}, 'AllItemResponse')));
+  if (['holidayFood', 'holidayFoodReward', 'holidayBingo'].includes(key) && activityId) {
+    return emit({ skipped: true, reason: '该项目由后台挂机按开关自动执行' });
+  }
+  if (key === 'holidayFood' || key === 'holidayFoodReward') {
+    return runFeast({ client, config, row, sub, key, player, ledger, allowed, getSettings, emit, scheduler, inventory });
+  }
+  if (key === 'holidayBingo') return runBingo({ client, config, row, sub, ledger, allowed, emit, scheduler, matchesReward });
   if (key === 'holidayTickets') return runHolidayTickets(client, config, { row, sub, player, ledger, allowed, emit, scheduler, inventory });
   if (partyBoardAction(key)) return runPartyBoard(client, config, { key, row, sub, ledger, allowed, emit, scheduler, inventory, canMerge, boardEnabled });
   const farmAllowed = request => {

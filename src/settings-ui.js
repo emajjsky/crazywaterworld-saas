@@ -5,6 +5,7 @@ const configWeeklyRanking = { owner: null, serial: 0, data: null, error: '', pen
 bindConsoleObject('configuration', configEditor, ['owner', 'data', 'draft', 'baseline', 'category', 'busy', 'loading', 'saving', 'saveError', 'saveRetries', 'selectedGroups', 'errors', 'playerData', 'playerError', 'previewSummary']);
 const configCategories = { base: '基地', world: '世界', heroes: '英雄', antique: '藏品', equipment: '装备', daily: '日常' };
 const activityOwnedSettings = new Set(['weekOrder.enabled', 'schedule.weekOrderSubmit', 'weekOrder.allowDiamonds', 'schedule.weekOrderFinal',
+  'schedule.holidayFood', 'schedule.holidayFoodReward', 'schedule.holidayBingo',
   'schedule.beautyVotes', 'schedule.beautyGift',
   'schedule.riverPass', 'schedule.riverHelp', 'schedule.riverScore', 'schedule.snowballFree',
   'heroRaid.enabled', 'heroRaid.challenge', 'heroRaid.retryTimes', 'heroRaid.orders', 'heroRaid.lottery', 'heroRaid.rewards']);

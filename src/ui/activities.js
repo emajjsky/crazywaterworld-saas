@@ -569,6 +569,7 @@ function renderWeekChip(box, row) {
 }
 
 function renderActivityTask(box, row, task) {
+  if (task.key === 'holidayFood') return;
   const account = activitiesAccount, key = account + ':' + row.id + ':' + task.key;
   const item = el('div', 'activity-task');
   item.appendChild(el('strong', null, task.label));
@@ -581,6 +582,8 @@ function renderActivityTask(box, row, task) {
     weekGift: '领取本期可用的免费礼包。',
     weekTimes: '领取已达标的累计抽奖次数奖励，不进行抽奖。',
     newbieLogin: '领取当前已解锁的登录奖励。',
+    holidayBingo: '系统会补领本期已完成的免费连线与九格全清奖励，不购买付费奖励。',
+    holidayFoodReward: '系统只领取已达标的美食积分奖励，不会消耗食材。',
     holidaySign: '系统只领取当天的免费签到奖励，不花钻石补签。',
     holidayActive: '系统按已达成的活跃档位依次领奖。',
     holidayCharge: '系统只领取已达标的奖励，不发起充值。',
@@ -647,7 +650,7 @@ function renderActivityTask(box, row, task) {
     bar.append(field);
     if (activitiesData.compassSpinEditable === false) bar.appendChild(el('span', 'dim', '在挂机配置中修改'));
   }
-  if (task.key !== 'holidayHarvest') bar.appendChild(button);
+  if (!['holidayHarvest', 'holidayBingo', 'holidayFoodReward'].includes(task.key)) bar.appendChild(button);
   if (row.weekType !== 5 && !isRiverActivity(row)) {
     const auto = el('label', 'activity-auto');
     const toggle = component('ui-event-switch');
@@ -719,7 +722,10 @@ function renderActivityAutomation(box, row) {
   const section = el('div', 'activity-settings');
   for (const control of controls) {
     const river = control.key === 'activityAutomation.river';
-    const mainLabel = river ? '自动领奖' : controls.length === 1 ? '开启自动挂机' : control.label + ' · 开启自动挂机';
+    const feast = control.key === 'schedule.holidayFood';
+    const foodGroup = feast && el('div', 'river-subsettings');
+    const giftGroup = feast && el('div', 'river-subsettings');
+    const mainLabel = feast ? control.label : river ? '自动领奖' : controls.length === 1 ? '开启自动挂机' : control.label + ' · 开启自动挂机';
     const awards = river && el('div', 'river-subsettings');
     const play = river && el('div', 'river-subsettings');
     const items = river && el('div', 'river-subsettings river-items');
@@ -730,10 +736,48 @@ function renderActivityAutomation(box, row) {
       if (setting.parent && !activityAutomationData.settings[setting.parent]) continue;
       const field = el('label', 'activity-auto');
       let target = section;
+      if (feast && setting.key !== control.key) {
+        const values = activityAutomationData.settings;
+        const gift = !['feast.strategy', 'feast.reserve', 'feast.ask', 'feast.gift'].includes(setting.key);
+        if (!values[control.key] || (gift && !values['feast.gift'])
+          || (setting.kind === 'ids' && values['feast.target'] !== 'selected')
+          || (setting.kind === 'time' && !values['feast.surplus'])) continue;
+        target = gift ? giftGroup : foodGroup;
+      }
       if (river && setting.key !== control.key && setting.key !== 'river.enabled') {
         target = setting.parent === 'river.allowItems' ? items : setting.key.startsWith('schedule.') ? awards : play;
       }
       const enabled = activityAutomationData.settings[setting.key];
+      if (feast && setting.kind) {
+        const input = el(setting.options ? 'select' : 'input', 'feast-input');
+        if (setting.options) {
+          for (const [value, label] of Object.entries(setting.options)) {
+            const option = el('option', null, label);
+            option.value = value;
+            input.appendChild(option);
+          }
+        } else if (setting.kind === 'ids') {
+          input.type = 'text'; input.placeholder = '多个角色 ID 用逗号分隔';
+        } else {
+          input.type = setting.kind;
+          if (setting.kind === 'number') { input.min = '0'; input.max = '9999'; input.step = '1'; }
+        }
+        input.value = String(enabled);
+        input.dataset.activityAutomation = setting.key;
+        input.disabled = savingActivityAutomation.has(account);
+        input.setAttribute('aria-label', setting.label);
+        input.onchange = () => {
+          if (account !== current || input.disabled || input.value === String(enabled)) return;
+          if (!input.value && setting.kind !== 'ids') { input.value = String(enabled); return; }
+          const value = setting.kind === 'number' ? Number(input.value) : setting.kind === 'ids'
+            ? input.value.split(/[，,\s]+/).filter(Boolean) : input.value;
+          return saveActivityAutomation(setting.key, value);
+        };
+        field.append(el('span', null, setting.label), input);
+        if (setting.help) field.appendChild(makeHelpTip(setting.label, setting.help));
+        target.appendChild(field);
+        continue;
+      }
       if (setting.kind === 'number' || setting.kind === 'multiplier') {
         const multiple = setting.kind === 'multiplier';
         const input = el(multiple ? 'select' : 'input', 'river-reserve');
@@ -773,6 +817,8 @@ function renderActivityAutomation(box, row) {
       field.append(toggle, el('span', null, setting.label));
       if (setting.help) field.appendChild(makeHelpTip(setting.label, setting.help));
       target.appendChild(field);
+      if (feast && setting.key === control.key && enabled) section.appendChild(foodGroup);
+      if (setting.key === 'feast.gift' && enabled) foodGroup.appendChild(giftGroup);
       if (river && setting.key === control.key) section.appendChild(awards);
       if (setting.key === 'river.enabled') section.appendChild(play);
       if (setting.key === 'river.allowItems' && enabled) play.appendChild(items);
