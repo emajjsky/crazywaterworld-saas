@@ -242,10 +242,11 @@ export function createRiverPlanner() {
   const bench = board => board.rest.map(unitKey).sort().join(',');
   const cellKey = c => JSON.stringify([c.x, c.y, c.name, c.hp ?? 0, c.maxHp ?? 0]);
   const targets = cells => cells.map(cellKey).sort().join(';');
-  // 只对照相邻的两份真实快照。预演之后用户可以自行改走其他步，不假定用户照做。
+  // 冰冻行动消耗饮料并结算攻击，但敌人不前进，回合号也可以保持不变。
   function compare(previous, actual, executedMove = null) {
     const stop = reason => ({ matched: false, reason });
-    if (!Number.isSafeInteger(previous.round) || actual.round !== previous.round + 1) return stop('两份战场不是相邻回合');
+    const thawed = previous.frozen && !actual.frozen && actual.round === previous.round;
+    if (!Number.isSafeInteger(previous.round) || (!thawed && actual.round !== previous.round + 1)) return stop('两份战场不是相邻回合');
     if (!positive(previous.multiplier) || previous.multiplier !== actual.multiplier || !positive(previous.base)
       || previous.base !== actual.base || ![previous.score, actual.score].every(n => Number.isSafeInteger(n) && n >= 0)) {
       return stop('积分、倍率或基础分无法核对');

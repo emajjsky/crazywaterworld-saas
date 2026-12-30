@@ -86,7 +86,58 @@ try {
   stale.client.write = () => ({ snapshot: riverOpening()[2], scoreGain: 41 });
   await stale.run();
   assert.deepEqual(stale.writes[1][1], riverOpening()[1].operation);
+  // 第45回合实战：冻结后攻击得40分，敌方不前进；饮料可因恢复和领奖反而增加。
+  const frozen45 = {
+    round: 45, score: 1978, frozen: true, itemUse: [{ itemId: '打雪仗冰冻符', usedCount: 1 }],
+    partner: [2, 8, 1, 6].map(index => [2, 8].includes(index)
+      ? { index, name: '女伙伴', level: 1 } : { index, name: '男伙伴', level: 3 }),
+    rest: [{ index: 1, name: '女伙伴', level: 1 }],
+    battlefield: [[18,6,9], [2], [3,9,9], [21,6,7], [5,9,9], [24], [8], [10,8,8], [29,5,8]]
+      .map(([index,hp=0,maxHp=0]) => ({ index, hp, maxHp, name: hp ? '小怪' : '男信物' })),
+  };
+  const thawed45 = structuredClone(frozen45);
+  thawed45.frozen = false;
+  thawed45.score = 2018;
+  thawed45.partner.find(p => p.index === 1).index = 4;
+  for (const c of thawed45.battlefield) c.hp -= ({ 3: 1, 18: 1, 21: 4, 29: 4 })[c.index] ?? 0;
+  for (const timeout of [false, true]) {
+    const r = create(frozen45);
+    r.client.stamina = 12;
+    r.client.write = () => {
+      if (timeout) throw Error('timeout');
+      return { snapshot: thawed45, scoreGain: 40, failed: false };
+    };
+    if (timeout) await assert.rejects(r.run, /timeout/); else await r.run();
+    assert.deepEqual(r.writes, [['SnowballOpRequest', { fromZone: 2, fromIndex: 1, toIndex: 4 }]]);
+    r.client.stamina = 15;
+    for (const stale of [frozen45, { ...frozen45, score: 2018 }, { ...thawed45, score: 1978 }, { ...thawed45, score: 2020 }]) {
+      r.detail.session.snapshot = stale;
+      assert.match((await r.run()).reason, /核对/);
+    }
+    assert.equal(r.writes.length, 1);
+    r.detail.session.snapshot = thawed45;
+    r.client.write = () => ({ snapshot: { ...thawed45, round: 46, score: 2066 }, scoreGain: 48 });
+    assert((await r.run()).ok);
+    assert.equal(r.writes.length, 2);
+    assert.equal(r.writes[1][0], 'SnowballOpRequest');
+    assert.notDeepEqual(r.writes[0], r.writes[1]);
+    const saved = loadRiverAuto(r.owner);
+    assert.equal(saved.iceRound, 45);
+    assert.equal(saved.frames[0].readback.score, 2018);
+    if (!timeout) assert(saved.frames[0].verified);
+    assert.match((await r.run()).reason, /核对/);
+    assert.equal(r.writes.length, 2, '解冻后第二个普通动作仍需等待新回合');
+  }
   const danger = { ...riverOpening()[1], battlefield: [{ index: 29, name: '小怪', hp: 50, maxHp: 50 }] };
+  const once = create({ ...danger, frozen: true, itemUse: frozen45.itemUse });
+  Object.assign(once.settings.river, { allowItems: true, ice: true });
+  once.client.items = [{ itemId: '打雪仗冰冻符', num: 9 }];
+  const thawed = { ...danger, score: danger.score + 40, itemUse: frozen45.itemUse };
+  once.client.write = () => ({ snapshot: thawed, scoreGain: 40 });
+  await once.run();
+  once.detail.session.snapshot = thawed;
+  await once.run();
+  assert.deepEqual(once.writes.map(w => w[0]), ['SnowballOpRequest', 'SnowballOpRequest'], '同回合不重复冰冻');
   const g = create(danger);
   const legacy = defaultSettings();
   Object.assign(legacy.river, { enabled: true, allowItems: true, ice: true, stopBeforeLoss: true });

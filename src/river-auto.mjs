@@ -29,14 +29,34 @@ function layouts(board) {
 }
 
 // 下一次调度先回读真实战场再决策。连接更换、自然恢复、积分跨日都不是重发同一步的理由。
-function advanced(pending, session) {
+function advanced(pending, session, last, config) {
   if (pending.action === 'start') return !!session?.snapshot;
   if (!session) return pending.action === 'step';
   const current = session.snapshot;
   if (!valid(current.round) || !valid(current.score)) return false;
   if (current.round > pending.round) return true;
   if (current.round < pending.round) return false;
-  if (pending.action === 'step') return false;
+  if (pending.action === 'step') {
+    // 冰冻阻止敌方推进，已结算的行动仍可停在原回合。只认同一局的解冻和得分，不依赖饮料差值。
+    const { input, executed, operation, options } = last ?? {};
+    if (!input?.frozen || input.round !== current.round || current.frozen !== false || input.multiplier !== session.multiplier
+      || !valid(input.score) || ![1, 10].includes(input.multiplier) || !operation?.fromZone) return false;
+    const gain = current.score - input.score;
+    if (gain < input.base * input.multiplier) return false;
+    if (executed) return !executed.failed && executed.round === current.round && executed.score === current.score
+      && executed.gain === gain;
+    // 断线丢失操作回包时，必须由已提交的那一步解释伙伴、血量、信物和积分的全部变化。
+    const actual = riverPlannerInput(current, config, undefined, session.multiplier);
+    if (!actual || !options) return false;
+    const before = planner.decode(input, options), after = planner.decode(actual, options);
+    for (const move of planner.moves(before)) {
+      const wire = planner.operation(input, options, move);
+      if (wire.fromZone === operation.fromZone && wire.fromIndex === operation.fromIndex && wire.toIndex === operation.toIndex) {
+        return planner.compare(before, after, move).matched;
+      }
+    }
+    return false;
+  }
   return (pending.action === 'ice' && current.frozen) || current.itemUse?.some(item =>
     item.itemId === names[pending.action] && item.usedCount > pending.used);
 }
@@ -80,8 +100,11 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
   }
   rememberRiver(client, id, detail, stamina, inventory === undefined ? undefined : riverBagStock(inventory));
   if (record.pending) {
-    if (!advanced(record.pending, session)) return wait('上次走江操作尚未反映在战场中，后台会继续核对', 15000);
     const last = record.frames.at(-1);
+    if (!advanced(record.pending, session, last, config)) return wait('上次走江操作尚未反映在战场中，后台会继续核对', 15000);
+    if (record.pending.action === 'step' && last?.input.frozen && session?.snapshot.round === last.input.round) {
+      record.iceRound = last.input.round;
+    }
     if (last) {
       last.readback = { round: session?.snapshot.round, score: session?.snapshot.score, stamina };
       last.verified = !!last.executed && (session ? last.executed.round === last.readback.round
@@ -90,6 +113,7 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
     delete record.pending;
     saveRiverAuto(owner, record);
   }
+  if (record.iceRound !== session?.snapshot.round) delete record.iceRound;
   if (record.rejected && (!session || record.rejected.round !== session.snapshot.round)) delete record.rejected;
   const tenfold = pref.multiplier === 10 && valid(params.tenfoldCostScore) && params.tenfoldCostScore > 0
     && detail.bestScore >= params.tenfoldCostScore;
@@ -115,14 +139,17 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
     const finalStep = seconds < 5 || (turns === 1 && stamina - pref.reserve + possibleRecovery < multiplier * 2);
     const search = { variants: layouts(board), finalStep };
     let plan = planner.choose(board, search);
-    if (!plan.best && plan.checked && pref.allowItems === true && (pref.ice || pref.fire)) {
+    // 同一回合解冻后不再消耗第二张冰冻符；火焰符仍独立受库存和用户设置约束。
+    const allowed = kind => pref[kind] === true && !record.rejected?.items.includes(kind)
+      && (kind !== 'ice' || (!input.frozen && record.iceRound !== input.round));
+    if (!plan.best && plan.checked && pref.allowItems === true && Object.keys(names).some(allowed)) {
       if (inventory === undefined) inventory = await ask('AllItem');
       check();
       const counts = riverBagStock(inventory);
       rememberRiver(client, id, detail, stamina, counts);
       const stock = new Map();
       for (const [kind, itemId] of Object.entries(names)) {
-        if (pref[kind] === true && !record.rejected?.items.includes(kind) && valid(counts[kind])) stock.set(itemId, counts[kind]);
+        if (allowed(kind) && valid(counts[kind])) stock.set(itemId, counts[kind]);
       }
       input = riverPlannerInput(snapshot, config, stamina, multiplier, stock);
       board.items = input.items;
