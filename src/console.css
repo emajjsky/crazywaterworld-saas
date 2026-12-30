@@ -858,6 +858,10 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .river-field,.river-journal { display:grid; gap:10px; min-width:0 }
 .river-board { display:grid; gap:4px; grid-template-columns:repeat(5,minmax(0,1fr)); width:min(100%,460px) }
 .river-board > * { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:43px; background:var(--muted); border-radius:5px; font-size:12px; overflow-wrap:anywhere }
+.river-board.river-bench { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.river-bench > * { min-height:50px; border:1px dashed var(--border) }
+.river-bench .river-ally { border:1px solid color-mix(in srgb,#459cda 35%,var(--border)) }
+.river-board .river-ally strong { font-size:clamp(10px,2.8cqi,12px); text-align:center }
 .river-board .river-target { background:color-mix(in srgb,#e58c41 18%,var(--card)) }
 .river-board .river-ally { background:color-mix(in srgb,#459cda 18%,var(--card)) }
 .river-board .river-gift { background:color-mix(in srgb,#48ae80 20%,var(--card)) }

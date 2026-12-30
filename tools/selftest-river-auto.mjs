@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -7,7 +8,7 @@ import { defaultSettings, hasExtraWork, migrateSettingsVersion } from '../src/au
 import { runLoop } from '../src/loop.mjs';
 import { runRiverAuto, loadRiverAuto } from '../src/river-auto.mjs';
 import { riverLive } from '../src/river-live.mjs';
-import { riverOpening, riverMidgame, riverTestConfig } from './fixtures/river-screens.mjs';
+import { riverOpening, riverMidgame, riverTestConfig, riverRound60 } from './fixtures/river-screens.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'river-auto-'));
 const oldDirectory = process.env.CW_DATA_DIR;
@@ -127,6 +128,38 @@ try {
     if (!timeout) assert(saved.frames[0].verified);
     assert.match((await r.run()).reason, /核对/);
     assert.equal(r.writes.length, 2, '解冻后第二个普通动作仍需等待新回合');
+  }
+  // 第60回合冰冻后的实测相邻战场：大怪少了3血，只能由第3、4列同时命中解释。
+  // 旧版本发送过的动作可能不同于新版推荐，按旧动作回读，不重发也不丢失占列。
+  const frame = { ...riverRound60(), frozen: true };
+  const after = structuredClone(frame);
+  after.frozen = false; after.score += 40;
+  after.partner.push({ ...after.rest.shift(), index: 2 });
+  for (const c of after.battlefield) c.hp -= ({ 25: 10, 16: 1, 8: 2, 2: 3, 4: 1 })[c.index] ?? 0;
+  for (const legacy of [true, false]) {
+    const learned = create(frame);
+    learned.client.write = () => { throw Error('timeout'); };
+    await assert.rejects(learned.run, /timeout/);
+    const saved = loadRiverAuto(learned.owner);
+    if (legacy) {
+      saved.frames[0].operation = { fromZone: 1, fromIndex: 0, toIndex: 2 };
+      const file = createHash('sha256').update(learned.owner).digest('hex') + '-auto.json';
+      writeFileSync(join(directory, 'river-replays', file), JSON.stringify(saved));
+      learned.detail.session.snapshot = after;
+    } else {
+      // 换位后，大怪两侧各有攻击力2的秦璃，不能从掉血量区分方向。
+      assert.deepEqual(saved.frames[0].operation, { fromZone: 2, fromIndex: 0, toIndex: 6 });
+      const result = structuredClone(frame);
+      result.frozen = false; result.score += 40;
+      result.partner[0].index = 6;
+      for (const c of result.battlefield) c.hp -= ({ 25: 8, 16: 3, 11: 2, 8: 2, 2: 2, 4: 1 })[c.index] ?? 0;
+      learned.detail.session.snapshot = result;
+    }
+    learned.client.write = () => ({ snapshot: null });
+    await learned.run();
+    const remembered = loadRiverAuto(learned.owner).frames;
+    assert.equal(remembered.length, 2);
+    assert.deepEqual(remembered[1].options.spans, legacy ? { 2: 1 } : {});
   }
   const danger = { ...riverOpening()[1], battlefield: [{ index: 29, name: '小怪', hp: 50, maxHp: 50 }] };
   const once = create({ ...danger, frozen: true, itemUse: frozen45.itemUse });

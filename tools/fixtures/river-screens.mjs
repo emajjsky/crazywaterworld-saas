@@ -78,3 +78,13 @@ export const riverTestConfig = { tables: {
     Array.from({ length: 10 }, (_, i) => ({ partnerId, level: i + 1, power: 2 ** i,
       bulletCount: partnerId === '女伙伴' || i === 0 ? 1 : i < 3 ? 2 : 4 }))) },
 } };
+
+// 第 60 回合的实测局面：两张备选、五张上阵，左路底线还有 13 血。
+export function riverRound60() {
+  return { round: 60, score: 2828, frozen: false, itemUse: [],
+    partner: [[0, '女', 2], [1, '男', 1], [4, '男', 1], [5, '男', 4], [8, '女', 2]]
+      .map(([index, kind, level]) => ({ index, name: kind + '伙伴', level })),
+    rest: ['男伙伴', '女伙伴'].map((name, index) => ({ index, name, level: 1 })),
+    battlefield: [[25, 13, 15], [16, 12, 15], [11, 16, 16], [8, 14, 16], [0, 0, 0], [2, 23, 23], [4, 15, 15]]
+      .map(([index, hp, maxHp]) => ({ index, hp, maxHp, name: index === 0 ? '男信物' : index === 2 ? '大怪' : '小怪' })) };
+}

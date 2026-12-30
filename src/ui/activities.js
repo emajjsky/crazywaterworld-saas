@@ -376,7 +376,10 @@ function renderRiverLive(panel, state) {
   const content = el('div', 'river-content'), field = el('div', 'river-field');
   if (board) {
     const partnerName = p => p.name === '男伙伴' ? '李追远' : p.name === '女伙伴' ? '秦璃' : p.name;
-    const unit = p => partnerName(p) + ' ' + number(p.level, '级');
+    const card = (tile, p) => {
+      tile.append(el('span', null, partnerName(p)), el('strong', null, number(p.level, '级')
+        + (Number.isSafeInteger(p.power) ? ' · 攻' + number(p.power) : '')));
+    };
     const enemies = new Map(board.battlefield.map(cell => [cell.index, cell]));
     const allies = new Map(board.partner.map(p => [p.index, p]));
     const grid = el('div', 'river-board');
@@ -385,15 +388,27 @@ function renderRiverLive(panel, state) {
       const cell = i < 30 ? enemies.get(i) : allies.get(i - 30);
       const gift = cell && /信物|密卷|瓷瓶/.test(cell.name);
       const tile = el('div', !cell ? '' : i >= 30 ? 'river-ally' : gift ? 'river-gift' : 'river-target');
-      if (cell) {
-        const name = i >= 30 ? partnerName(cell) : cell.name;
-        tile.appendChild(el('span', null, name));
-        if (!gift) tile.appendChild(el('strong', null, i >= 30 ? number(cell.level, '级') : number(cell.hp) + '/' + number(cell.maxHp)));
+      if (cell && i >= 30) card(tile, cell);
+      else if (cell) {
+        tile.appendChild(el('span', null, cell.name));
+        if (!gift) tile.appendChild(el('strong', null, number(cell.hp) + '/' + number(cell.maxHp)));
       }
       grid.appendChild(tile);
     }
+    const bench = el('div', 'river-board river-bench');
+    bench.setAttribute('aria-label', '休息区备选伙伴');
+    for (let i = 0; i < 3; i++) {
+      const p = board.rest.find(p => p.index === i);
+      const tile = el('div', p ? 'river-ally' : 'dim');
+      if (p) card(tile, p);
+      else tile.textContent = i < board.capacity ? '空位' : i === 2 ? '战令位' : '未解锁';
+      bench.appendChild(tile);
+    }
+    const power = board.partner.every(p => Number.isSafeInteger(p.power))
+      ? ' · 上阵总攻击 ' + number(board.partner.reduce((sum, p) => sum + p.power, 0)) : '';
     field.append(el('p', null, `第 ${number(board.round)} 回合 · ${number(board.multiplier, ' 倍')} · 本局 ${number(board.score, ' 分')}`
-      + (board.frozen ? ' · 已冻结' : '')), grid, el('p', 'dim', '休息区：' + (board.rest.map(unit).join('、') || '空')));
+      + (board.frozen ? ' · 已冻结' : '')), grid,
+      el('p', 'dim', `上阵 ${board.partner.length}/10${power} · 休息区备选 ${board.rest.length} 张`), bench);
   } else field.appendChild(el('p', 'dim', state?.stamina == null ? '战场尚未同步' : '当前没有进行中的对局'));
   field.appendChild(el('p', 'dim', '本期累计 ' + number(state?.total, ' 分')));
   const journal = el('div', 'river-journal'), list = el('ol');

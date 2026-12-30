@@ -107,13 +107,15 @@ export function createRiverPlanner() {
     else allies[move.from] = move.kind === '交换' ? allies[move.to] : null;
     allies[move.to] = move.upgrade ?? move.unit;
     const cells = board.cells.map(c => ({ ...c }));
-    let kills = 0, score = 0, recruits = 0, missed = 0;
+    let kills = 0, score = 0, recruits = 0, missed = 0, damageDone = 0;
     const hit = (cell, damage) => {
       if (cell.gift) {
         if (rest.length < board.capacity) { rest.push(board.types.get(cell.gift + 1)); recruits++; }
         else missed++;
         cell.gone = true;
-      } else if ((cell.hp -= damage) <= 0) {
+      } else {
+        damageDone += Math.min(cell.hp, damage);
+        if ((cell.hp -= damage) > 0) return;
         cell.gone = true;
         kills++;
         score += cell.maxHp;
@@ -140,48 +142,97 @@ export function createRiverPlanner() {
     if (!board.frozen) for (const cell of remaining) cell.y++;
     const breaches = remaining.filter(c => !c.gift && c.y >= rows);
     const next = { ...board, allies, rest, frozen: false, cells: remaining.filter(c => c.y < rows) };
-    return { next, breaches, kills, score, recruits, missed };
+    if (!board.frozen) missed += remaining.filter(c => c.gift && c.y >= rows).length;
+    return { next, breaches, kills, score, recruits, missed, damageDone, deployed: move.kind === '放置' };
   }
 
+  // 攻击力和等级是两个量。合成集中火力，但并不增加上阵总攻击；
+  // 放置才增加火力，并释放休息位。机会成本只用于选步，不计入实得分。
   function evaluate(result) {
-    const { next, score, recruits, missed } = result;
-    const protectedCols = new Set();
-    for (const [i, unit] of next.allies.entries()) if (unit) protectedCols.add(i % cols);
-    // 这是比较不同局面的策略权重，绝不计入面板的实际功德。
-    let value = score + 16 * recruits - 12 * missed + 3 * protectedCols.size;
+    const { next, score, recruits, missed, deployed, damageDone } = result;
+    const power = [0, 0, 0, 0, 0];
+    for (let i = 0; i < next.allies.length; i++) if (next.allies[i]) power[i % cols] += next.allies[i].power;
+    let value = score + 23 * recruits - 24 * missed + 3 * power.filter(Boolean).length;
+    if (deployed) value += 9;
+    value += damageDone * 0.65;
     for (const c of next.cells) {
       if (c.gift) continue;
       const turns = rows - c.y;
+      const strength = power[c.x] + (c.side ? power[c.x + c.side] : 0);
       value -= Math.min(c.hp, 60) / (turns * turns);
-      if (!protectedCols.has(c.x) && !protectedCols.has(c.x + c.side)) value -= 8 / turns;
+      if (!strength) value -= 8 / turns;
+      // 仅仅有人站岗不够：检查剩余行动数内这一列还差多少伤害。
+      value -= Math.max(0, c.hp - strength * turns) * 1.6 / turns;
     }
     return value;
   }
   const position = i => `第${i % cols + 1}列${i < cols ? '前' : '后'}排`;
   function describe(move) {
-    const who = (move.unit.kind === '男' ? '李追远' : '秦璃') + '（' + move.unit.power + '）';
+    const who = (move.unit.kind === '男' ? '李追远' : '秦璃') + `（${move.unit.level}级·攻${move.unit.power}）`;
     const from = move.kind === '放置' ? '休息区' : position(move.from);
     const to = position(move.to);
     if (move.kind === '交换') return `将${from}的${who}与${to}的伙伴交换位置`;
-    if (move.upgrade) return `将${from}的${who}拖到${to}，合成为${move.upgrade.power}`;
+    if (move.upgrade) return `将${from}的${who}拖到${to}，合成为${move.upgrade.level}级（攻击${move.upgrade.power}）`;
     return `将${from}的${who}${move.kind}到${to}`;
   }
   // 自动对局会把大怪的可能占列和两种攻击顺序一起比较。每轮只兑现第一步，
   // 新刷目标不进入估值；下一步拿到真实快照后重新搜索，不执行旧预测的后续动作。
   function normalMoves(board, variants, finalStep) {
     let best = null, fallback = null, checked = 0;
-    const replies = new Map();
+    // 先完整检查前两步。压力局再保留不同阵形的候选，向前看至第 5 步；
+    // 后三步只比较已知目标，不预测刷怪，也不把有限搜索当作必胜证明。
+    const deep = !finalStep && board.cells.some(c => !c.gift && c.y >= 1 && c.maxHp >= 6);
+    const replies = new Map(), candidates = [];
+    // 仅一张卡的列不区分前后排；两张卡则保留顺序，避免改变符纸的出手先后。
+    const formation = next => {
+      let key = '';
+      for (let i = 0; i < cols; i++) {
+        const front = next.allies[i], rear = next.allies[i + cols];
+        key += unitKey(front ?? rear) + (front && rear ? unitKey(rear) : '') + ',';
+      }
+      return key;
+    };
+    const stateKey = next => [formation(next), bench(next), next.cells.map(c => `${c.index}:${c.y}:${c.side}:${c.hp}`).join(',')].join('|');
+    const better = (a, b) => b.value - a.value;
     function continuation(next) {
-      // 前排、后排与休息区都参与去重；顺序相同的输出不重复展开整棵子树。
-      const key = [lineup(next), bench(next), next.cells.map(c => [c.index, c.side, c.hp].join(':')).join(',')].join('|');
+      const key = stateKey(next);
       if (replies.has(key)) return replies.get(key);
-      let follow = -Infinity;
+      const follow = [];
       for (const reply of moves(next)) {
-        const a = step(next, reply), b = step(next, reply, true);
-        if (!a.breaches.length && !b.breaches.length) follow = Math.max(follow, Math.min(evaluate(a), evaluate(b)));
+        const a = step(next, reply);
+        if (a.breaches.length) continue;
+        const b = step(next, reply, true);
+        if (b.breaches.length) continue;
+        const va = evaluate(a), vb = evaluate(b);
+        const value = Math.min(va, vb);
+        if (follow.length >= 3 && value <= follow[2].value) continue;
+        const nextBoard = va <= vb ? a.next : b.next;
+        const id = stateKey(nextBoard);
+        const existing = follow.findIndex(f => f.id === id);
+        if (existing >= 0 && follow[existing].value >= value) continue;
+        if (existing >= 0) follow.splice(existing, 1);
+        follow.push({ value, next: nextBoard, id });
+        follow.sort(better);
+        if (follow.length > 3) follow.pop();
       }
       replies.set(key, follow);
       return follow;
+    }
+    function horizon(first) {
+      let beam = [{ value: evaluate(first), next: first.next }];
+      for (let depth = 1; depth < 5; depth++) {
+        const branches = new Map();
+        for (const node of beam) {
+          for (const follow of continuation(node.next)) {
+            const key = follow.id;
+            const value = node.value + 0.75 ** depth * follow.value;
+            if (!branches.has(key) || branches.get(key).value < value) branches.set(key, { value, next: follow.next });
+          }
+        }
+        if (!branches.size) return { depth, value: beam[0].value };
+        beam = [...branches.values()].sort(better).slice(0, 3);
+      }
+      return { depth: 5, value: beam[0].value };
     }
     for (const move of moves(board)) {
       checked++;
@@ -196,14 +247,46 @@ export function createRiverPlanner() {
         continue;
       }
       let utility = Infinity, safeNext = true;
+      const distinct = new Map();
       for (const first of outcomes) {
-        const follow = finalStep ? 0 : continuation(first.next);
-        if (!Number.isFinite(follow)) safeNext = false;
-        utility = Math.min(utility, finalStep ? first.score : evaluate(first) + (Number.isFinite(follow) ? 0.75 * follow : 0));
+        const follow = finalStep ? 0 : continuation(first.next)[0]?.value;
+        if (follow === undefined) safeNext = false;
+        const value = finalStep ? first.score : evaluate(first) + 0.75 * (follow ?? 0);
+        utility = Math.min(utility, value);
+        if (deep && safeNext) {
+          const key = stateKey(first.next);
+          if (!distinct.has(key) || evaluate(distinct.get(key)) > evaluate(first)) distinct.set(key, first);
+        }
       }
-      if (!best || (safeNext !== best.safeNext ? safeNext : utility > best.utility)) {
-        best = { move, utility, safeNext, action: describe(move), score,
-          kills: Math.min(...outcomes.map(o => o.kills)), recruits: Math.min(...outcomes.map(o => o.recruits)) };
+      const choice = { move, utility, safeNext, action: describe(move), score,
+        kills: Math.min(...outcomes.map(o => o.kills)), recruits: Math.min(...outcomes.map(o => o.recruits)) };
+      if (!best || (safeNext !== best.safeNext ? safeNext : utility > best.utility)) best = choice;
+      if (deep && safeNext) candidates.push({ choice, distinct });
+    }
+    if (candidates.length) {
+      candidates.sort((a, b) => b.choice.utility - a.choice.utility);
+      // 同列等价移位不挤掉放置和合成的最优候选。各占列假设取较差的延续结果。
+      const seen = new Set(), kinds = new Set(), futures = new Map();
+      let bestDepth = 0, bestValue = -Infinity;
+      for (const { choice, distinct } of candidates) {
+        const key = [...distinct.keys()].join(';');
+        if (seen.has(key) || (seen.size >= 8 && kinds.has(choice.move.kind))) continue;
+        seen.add(key);
+        kinds.add(choice.move.kind);
+        let depth = 5, value = Infinity;
+        for (const [id, first] of distinct) {
+          if (!futures.has(id)) futures.set(id, horizon(first));
+          const path = futures.get(id);
+          depth = Math.min(depth, path.depth);
+          value = Math.min(value, path.value);
+        }
+        // 本步拿到的信物已确定，后续机会可能因新刷怪被挡住。
+        value += 5 * choice.recruits;
+        if (depth > bestDepth || depth === bestDepth && value > bestValue) {
+          best = { ...choice, utility: value, depth };
+          bestDepth = depth;
+          bestValue = value;
+        }
       }
     }
     return { checked, best, fallback };
@@ -219,7 +302,7 @@ export function createRiverPlanner() {
       candidates.push({ kind: 'ice', action: '使用冰冻符', column: 0, apply: v => ({ ...v, frozen: true }) });
     }
     if (available(items?.fire)) {
-      // 只尝试覆盖底线威胁的列。跨列目标只移除一次，不假定火焰符会奖励击杀分。
+      // 第 56 回合火焰符清除两个初始血量 16 的目标，回包增加 32 分。只按确定覆盖的敌人估分。
       const danger = new Set(board.cells.filter(c => !c.gift && c.y === rows - 1).flatMap(c => [c.x, c.x + c.side]));
       for (const x of danger) {
         candidates.push({ kind: 'fire', column: x, action: `对第${x+1}列使用火焰符`,
@@ -228,10 +311,15 @@ export function createRiverPlanner() {
     }
     let best = null;
     for (const candidate of candidates) {
-      const after = normalMoves(candidate.apply(board), variants.map(candidate.apply), finalStep).best;
+      const cleared = variants.map(candidate.apply);
+      const after = normalMoves(candidate.apply(board), cleared, finalStep).best;
       if (!after) continue;
-      if (!best || (after.safeNext !== best.safeNext ? after.safeNext : after.utility > best.utility)) {
-        best = { kind: candidate.kind, column: candidate.column, action: candidate.action, cost: multiplier, safeNext: after.safeNext, utility: after.utility };
+      const bonus = Math.min(...variants.map((v, i) => v.cells.reduce((sum, c) =>
+        sum + (cleared[i].cells.includes(c) ? 0 : c.maxHp), 0)));
+      const utility = after.utility + bonus;
+      const depth = after.depth ?? (after.safeNext ? 2 : 1);
+      if (!best || depth > best.depth || depth === best.depth && utility > best.utility) {
+        best = { kind: candidate.kind, column: candidate.column, action: candidate.action, cost: multiplier, safeNext: after.safeNext, utility, depth };
       }
     }
     return best;

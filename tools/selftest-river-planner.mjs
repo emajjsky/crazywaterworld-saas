@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig, riverTokenRounds, riverMidgame } from './fixtures/river-screens.mjs';
+import { riverScreens, riverTestConfig, riverTokenRounds, riverMidgame, riverRound60 } from './fixtures/river-screens.mjs';
 
 const planner = createRiverPlanner();
 const screens = riverScreens();
@@ -144,4 +144,68 @@ assert.equal(rescueFor(planner.decode(input(trapped))), null, '没有库存和�
 const many = toolBoard(trapped, { multiplier: 10, stamina: 10, items: { fire: { count: 10, limit: 5, used: 4 } } });
 assert.equal(rescueFor(many).cost, 10);
 assert.deepEqual(boards[2], snapshot);
+{
+  const frame = riverRound60();
+  const battle = toolBoard(frame);
+  const danger = planner.choose(battle);
+  assert.equal(danger.checked, 47);
+  assert(!danger.best && danger.rescue, '第60回合左路13血，普通动作无法在本轮守住');
+  // 复盘从实际冰冻回执开始，不把后续随机刷怪当作事先已知信息。
+  let b = planner.decode(input({ ...frame, frozen: true }), { spans: { 2: 1 } });
+  let recruits = 0;
+  for (let i = 0; i < 5; i++) {
+    const { best } = planner.choose(b);
+    assert(best, '已知战场应可连续守住');
+    if (!i) assert.equal(best.depth, 5);
+    const result = planner.step(b, best.move);
+    assert(!result.breaches.length && !result.missed);
+    recruits += result.recruits;
+    b = result.next;
+  }
+  assert.equal(recruits, 1);
+  assert(b.allies.filter(Boolean).length > 5);
+  assert(b.allies.reduce((n, p) => n + (p?.power ?? 0), 0) > 14);
+  const idle = planner.decode(input({ ...frame, battlefield: [] }));
+  assert.equal(planner.choose(idle).best.move.kind, '放置', '没有危险时先补备选，不做无收益的来回移动');
+  const expired = planner.decode(input({ ...frame, battlefield: [{ index: 27, name: '女信物', hp: 0, maxHp: 0 }] }));
+  assert.equal(planner.step(expired, [...planner.moves(expired)].find(m => m.kind === '放置' && m.to === 3)).missed, 1);
+  assert.equal(planner.choose(expired).best.recruits, 1, '优先救即将离场的信物');
+}
 console.log('走江截图回放与决策检查通过：', choice.checked, '种操作；', choice.best.action, '；新增底线威胁后：', alternative.action);
+
+// 可选的固定种子压力测试：同一初始阵容、60 种刷怪序列；不发请求、不用道具。
+// 仅比较模拟内的存活步数和积分，不能据此推算游戏的随机分布。
+if (process.argv.includes('--pressure')) {
+  const frame = { ...riverRound60(), round: 40, score: 1850,
+    partner: [[1,'男',1], [2,'女',1], [3,'男',3], [4,'男',1], [5,'男',3], [7,'女',1], [8,'女',2]]
+      .map(([index, kind, level]) => ({ index, name: kind + '伙伴', level })),
+    battlefield: [[16,5], [11,8], [14,6], [4,10], [0,12]].map(([index, hp]) => ({ index, hp, maxHp: 12, name: '小怪' })) };
+  function trial(seed) {
+    const random = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % n;
+    let board = planner.decode(input(frame, 18)), turns = 0, recruits = 0;
+    for (; turns < 18; turns++) {
+      const { best } = planner.choose(board);
+      if (!best) break;
+      const outcome = planner.step(board, best.move);
+      assert.equal(outcome.breaches.length, 0);
+      board = outcome.next;
+      board.score += board.base + outcome.score;
+      board.round++;
+      board.stamina--;
+      recruits += outcome.recruits;
+      const x = random(5), hp = 13 + random(4) + Math.floor(turns / 5);
+      board.cells.push({ name: '小怪', x, y: 0, hp, maxHp: hp, side: 0 });
+      if (turns % 4 === 1) {
+        const gift = random(2) ? '男' : '女';
+        board.cells.push({ name: gift + '信物', gift, x: (x + 1 + random(4)) % 5, y: 0, hp: 0, maxHp: 0, side: 0 });
+      }
+      for (const c of board.cells) c.index = c.y * 5 + c.x;
+    }
+    return { turns, score: board.score, recruits, field: board.allies.filter(Boolean).length };
+  }
+  const samples = Array.from({ length: 60 }, (_, i) => trial(i));
+  const mean = key => (samples.reduce((s, r) => s + r[key], 0) / samples.length).toFixed(2);
+  const survived = samples.filter(r => r.turns === 18).length;
+  console.log(`走江模拟：${survived}/60 组守满18步，平均积分 ${mean('score')}，平均获得伙伴 ${mean('recruits')}，平均上阵 ${mean('field')}`);
+  assert(survived >= 54);
+}

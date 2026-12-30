@@ -85,7 +85,7 @@ export async function riverProgress(client, config, event, request, readInventor
     let inventory;
     try { inventory = await readInventory?.(); } catch { /* 未同步不等于库存为零。 */ }
     check();
-    river = rememberRiver(client, event.id, detail, stamina, riverStock(inventory));
+    river = rememberRiver(client, event.id, detail, stamina, riverStock(inventory), config, readyPass ? pass.activePay : undefined);
   }
   return { lines, ...(river && { river }), ready: ready || scoreReady, badge: '可领', hasScoreTiers: scoreTiers.length > 0,
     progress, rewards, welfare, rank: rankText, rankKey: rank.key };

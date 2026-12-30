@@ -1,4 +1,5 @@
-import { riverOpening } from './fixtures/river-screens.mjs';
+import { riverOpening, riverRound60, riverTestConfig } from './fixtures/river-screens.mjs';
+import { rememberRiver } from '../src/river-live.mjs';
 import { newStateFunction } from './fixtures/console-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1378,6 +1379,16 @@ await test('走江只读战场自动更新，不重复请求游戏，不重新�
   assert.equal(box.querySelector('.river-board').children.length, 40);
   assert.equal(box.querySelector('.river-live').querySelectorAll('button').length, 0);
   assert.match(box.textContent, /37 瓶.*冰冻符0 张.*火焰符5 张.*第 3 回合.*男信物.*李追远.*运行日志.*增加 41 分/);
+  const frame = riverRound60();
+  frame.rest.reverse();
+  const view = rememberRiver({}, id, { totalScore: 2828, bestScore: 2828, session: { multiplier: 1, snapshot: frame } }, 0, river.stock, riverTestConfig);
+  f.state.respond = () => ({ river: { ...river, ...view } });
+  await f.api.live();
+  const bench = box.querySelector('.river-bench');
+  assert.equal(bench.children.length, 3);
+  assert.match(bench.textContent, /李追远1级 · 攻1.*秦璃1级 · 攻1.*战令位/);
+  assert.match(box.textContent, /李追远4级 · 攻8.*上阵 5\/10 · 上阵总攻击 14 · 休息区备选 2 张/);
+  assert.equal(box.querySelector('.river-board').children.length, 40);
   f.state.respond = () => ({ river: { ...river, board: null, stamina: 0, stock: { ice: null, fire: 3 } } });
   await f.api.live();
   assert.equal(f.automationInput('river.reserve'), input);

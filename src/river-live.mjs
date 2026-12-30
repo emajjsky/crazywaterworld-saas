@@ -19,15 +19,26 @@ export function riverBagStock(bag) {
   }));
 }
 
-export function rememberRiver(client, id, detail, stamina, stock) {
+// 快照只返回非空卡槽，不能按数组长度把已解锁的空位误判成锁定。
+function riverCapacity(detail, config, paid = false) {
+  const board = detail.session?.snapshot;
+  const threshold = config?.tables?.SnowBallParamCfg?.data?.[0]?.secondRestUnlockScore;
+  const second = count(threshold) !== null && Math.max(board?.score ?? 0, detail.bestScore ?? 0) >= threshold;
+  return Math.max(paid ? 3 : second ? 2 : 1, ...(board?.rest ?? []).map(p => count(p.index) === null ? 0 : p.index + 1));
+}
+
+export function rememberRiver(client, id, detail, stamina, stock, config, paid) {
   const previous = latest.get(client);
   const snapshot = detail.session?.snapshot;
-  const partners = list => list.map(({ index, name, level }) => ({ index, name, level }));
+  const passSlot = snapshot?.rest?.some?.(p => p.index === 2) || (paid ?? (previous?.id === id && previous.passSlot === true));
+  const tiers = config?.tables?.SnowBallPartnerCfg?.data ?? [];
+  const partners = list => list.map(({ index, name, level }) => ({ index, name, level,
+    power: count(tiers.find(t => t.partnerId === name && t.level === level)?.power) }));
   const complete = snapshot && [snapshot.battlefield, snapshot.partner, snapshot.rest].every(Array.isArray);
-  const value = { id, stamina: count(stamina), total: count(detail.totalScore),
+  const value = { id, passSlot, stamina: count(stamina), total: count(detail.totalScore),
     stock: stock ?? (previous?.id === id ? previous.stock : riverStock(null)),
     board: complete ? { round: count(snapshot.round), score: count(snapshot.score), multiplier: count(detail.session.multiplier),
-      frozen: snapshot.frozen === true, partner: partners(snapshot.partner), rest: partners(snapshot.rest),
+      capacity: riverCapacity(detail, config, passSlot), frozen: snapshot.frozen === true, partner: partners(snapshot.partner), rest: partners(snapshot.rest),
       battlefield: snapshot.battlefield.map(({ index, name, hp, maxHp }) => ({ index, name, hp, maxHp })) } : null };
   latest.set(client, value);
   return value;

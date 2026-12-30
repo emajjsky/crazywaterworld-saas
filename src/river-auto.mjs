@@ -21,11 +21,33 @@ function layouts(board) {
   const variants = [board];
   for (const side of [-1, 1]) {
     const occupied = new Set(board.cells.map(c => c.index));
-    const cells = board.cells.map(c => c.name === '大怪' && c.x + side >= 0 && c.x + side < 5
+    const cells = board.cells.map(c => !c.side && c.name === '大怪' && c.x + side >= 0 && c.x + side < 5
       && !occupied.has(c.index + side) ? { ...c, side } : c);
-    if (cells.some(c => c.side)) variants.push({ ...board, cells });
+    if (cells.some((c, i) => c.side !== board.cells[i].side)) variants.push({ ...board, cells });
   }
   return variants;
+}
+
+function matchingLayouts(before, after, input, options, operation) {
+  const move = [...planner.moves(before)].find(m => {
+    const wire = planner.operation(input, options, m);
+    return wire.fromZone === operation.fromZone && wire.fromIndex === operation.fromIndex && wire.toIndex === operation.toIndex;
+  });
+  return move ? layouts(before).map(v => planner.compare(v, after, move)).filter(r => r.matched) : [];
+}
+
+// 只对仍然存活的单个大怪学习占列。必须能用真正提交的动作同时解释血量、
+// 伙伴位置、休息区与得分；多解、跨局、用符或新刷怪一律重新保守搜索。
+function observedSpan(last, board) {
+  const { input, options, operation } = last ?? {};
+  if (!input || !options || !operation?.fromZone || last.executed?.failed || !board.cells.some(c => c.name === '大怪')) return {};
+  try {
+    const before = planner.decode(input, options);
+    if (before.cells.filter(c => c.name === '大怪').length !== 1) return {};
+    const hits = matchingLayouts(before, board, input, options, operation);
+    if (hits.length === 1) return hits[0].spans;
+  } catch { /* 旧回放字段不完整时不沿用占列。 */ }
+  return {};
 }
 
 // 下一次调度先回读真实战场再决策。连接更换、自然恢复、积分跨日都不是重发同一步的理由。
@@ -49,13 +71,7 @@ function advanced(pending, session, last, config) {
     const actual = riverPlannerInput(current, config, undefined, session.multiplier);
     if (!actual || !options) return false;
     const before = planner.decode(input, options), after = planner.decode(actual, options);
-    for (const move of planner.moves(before)) {
-      const wire = planner.operation(input, options, move);
-      if (wire.fromZone === operation.fromZone && wire.fromIndex === operation.fromIndex && wire.toIndex === operation.toIndex) {
-        return planner.compare(before, after, move).matched;
-      }
-    }
-    return false;
+    return matchingLayouts(before, after, input, options, operation).length > 0;
   }
   return (pending.action === 'ice' && current.frozen) || current.itemUse?.some(item =>
     item.itemId === names[pending.action] && item.usedCount > pending.used);
@@ -98,7 +114,7 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
     try { inventory = await ask('AllItem'); } catch { inventory = null; }
     check();
   }
-  rememberRiver(client, id, detail, stamina, inventory === undefined ? undefined : riverBagStock(inventory));
+  const live = rememberRiver(client, id, detail, stamina, inventory === undefined ? undefined : riverBagStock(inventory), config);
   if (record.pending) {
     const last = record.frames.at(-1);
     if (!advanced(record.pending, session, last, config)) return wait('上次走江操作尚未反映在战场中，后台会继续核对', 15000);
@@ -126,12 +142,13 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
   if (session) {
     const snapshot = session.snapshot;
     input = riverPlannerInput(snapshot, config, stamina, multiplier);
-    if (!input || !valid(input.round) || !valid(input.score) || input.partner.length > 10 || input.battlefield.length > 30
+    if (!input || !live.board || !valid(input.round) || !valid(input.score) || input.partner.length > 10 || input.battlefield.length > 30
       || !Array.isArray(snapshot.itemUse) || typeof snapshot.frozen !== 'boolean'
       || input.battlefield.some(c => !['小怪', '大怪', '男信物', '女信物'].includes(c.name))) return wait('战场数据不完整或出现未知目标');
-    const unlocked = valid(params.secondRestUnlockScore) && Math.max(input.score, detail.bestScore) >= params.secondRestUnlockScore;
-    const options = { field: 0, team: 0, capacity: Math.max(input.rest.length, unlocked ? 2 : 1), spans: {} };
-    const board = planner.decode(input, options);
+    const options = { field: 0, team: 0, capacity: live.board.capacity, spans: {} };
+    let board = planner.decode(input, options);
+    options.spans = observedSpan(record.frames.at(-1), board);
+    if (Object.keys(options.spans).length) board = planner.decode(input, options);
     // 只剩一次行动且活动结束前无法自然恢复下一步时，不再为将来的伙伴牺牲眼前击杀分。
     const seconds = period.endTime - now();
     const turns = Math.floor((stamina - pref.reserve) / multiplier);
@@ -146,7 +163,7 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
       if (inventory === undefined) inventory = await ask('AllItem');
       check();
       const counts = riverBagStock(inventory);
-      rememberRiver(client, id, detail, stamina, counts);
+      rememberRiver(client, id, detail, stamina, counts, config);
       const stock = new Map();
       for (const [kind, itemId] of Object.entries(names)) {
         if (allowed(kind) && valid(counts[kind])) stock.set(itemId, counts[kind]);
@@ -169,7 +186,7 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
       action = 'step';
       label = choice.action;
       body = planner.operation(input, options, choice.move);
-      frame = { predicted: { gain: (input.base + choice.score) * multiplier, safe: !!plan.best, safeNext: choice.safeNext, checked: plan.checked } };
+      frame = { predicted: { gain: (input.base + choice.score) * multiplier, safe: !!plan.best, safeNext: choice.safeNext, depth: choice.depth, checked: plan.checked } };
     }
     frame = { ...frame, input, options, action: label, operation: body };
   }
