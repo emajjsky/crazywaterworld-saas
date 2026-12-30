@@ -16,7 +16,8 @@ const originalNow = Date.now;
 const cutoff = Date.parse('2026-11-12T00:00:00+08:00');
 let now = cutoff + 12 * 3600000;
 Date.now = () => now;
-const retiredKeys = Object.keys(activityRetirements[0].tasks);
+const riverKeys = ['riverScore', 'riverPass', 'riverHelp', 'snowballFree'];
+const retiredKeys = [...Object.keys(activityRetirements[0].tasks), ...riverKeys];
 let passed = 0;
 const test = async (name, run) => { await run(); passed++; console.log('通过：' + name); };
 const seconds = () => now / 1000;
@@ -28,8 +29,10 @@ const available = (key, rows) => isActivityTaskAvailable(key, { festivals: rows 
 const toLong = number => ({ low: Number(BigInt.asIntN(32, BigInt(number))), high: Number(BigInt(number) >> 32n), unsigned: false });
 
 try {
-  await test('仅集中下线已确认结束的 16 项联动任务，完整保留注册表', () => {
+  await test('12 项联动和 4 项走江任务独立判断，完整保留注册表', () => {
     assert.equal(retiredKeys.length, 16);
+    assert(riverKeys.every(key => automationTasks.find(task => task.key === key)?.group === '周期活动'));
+    assert(!riverKeys.some(key => key in activityRetirements[0].tasks));
     for (const key of retiredKeys) assert(automationTasks.some(task => task.key === key), key);
     const view = activityAvailability();
     assert.deepEqual(new Set(view.hiddenTasks), new Set(retiredKeys));
@@ -45,7 +48,7 @@ try {
   await test('北京时间结束日午夜边界生效，公告期限以前不隐藏', () => {
     const savedNow = now;
     now = cutoff - 1;
-    assert.deepEqual(activityAvailability(), { hiddenTasks: [], hiddenFields: [] });
+    assert.deepEqual(activityAvailability().hiddenTasks, riverKeys, '走江不按旧联动下线日启用');
     now = cutoff;
     assert.equal(activityAvailability().hiddenTasks.length, 16);
     now = savedNow;
@@ -203,6 +206,37 @@ try {
     assert.deepEqual(f.calls, []);
     assert(!f.steps.some(entry => retiredKeys.includes(entry.taskKey)));
     assert.deepEqual(f.settings, before);
+  });
+
+  await test('独立走江按实时期次唤醒、自动领取、到期停止，旧联动不能延长窗口', async () => {
+    const f = loopFixture([festival([27])]);
+    const period = { period: 3, startTime: seconds()+5, endTime: seconds()+20 };
+    f.client.riverWindow = period;
+    f.settings.activityAutomation.river = f.settings.schedule.riverHelp = true;
+    const config = { tables: { SnowBallGiftCfg: { data: [{ packId: 10, price: 0, limitCount: 1 }] } } };
+    let bought = 0;
+    f.client.request = async (name, body) => {
+      f.calls.push(name);
+      if (name === 'SnowballDetailRequest') return { giftBuy: [{ packId: 10, bought }] };
+      assert.equal(name, 'SnowballClaimGiftRequest'); assert.equal(body.packId, 10);
+      bought++;
+      return { reward: { asset: [{ id: '木材', num: 1 }] } };
+    };
+    const run = () => f.run(['riverHelp'], { config });
+    const original = now;
+    try {
+      assert.equal(nextActivityBoundary(f.client, k => k === 'riverHelp'), now + 5000);
+      await run(); assert.deepEqual(f.calls, []);
+      now += 5000;
+      assert.equal(nextActivityBoundary(f.client, k => k === 'riverHelp'), now + 15000);
+      assert(riverKeys.every(key => isActivityTaskAvailable(key, f.client)));
+      f.client.festivals = [];
+      await run(); await run(); assert.equal(bought, 1);
+      f.calls.length = 0;
+      now += 15000;
+      await run(); assert.deepEqual(f.calls, []);
+      assert(riverKeys.every(key => !isActivityTaskAvailable(key, f.client)));
+    } finally { now = original; }
   });
 
   await test('复开后原签到只领取联动期次，不向同期开着的普通节日发请求', async () => {

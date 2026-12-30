@@ -1,3 +1,6 @@
+import {riverPeriod,riverId} from './river-period.mjs';
+import {riverProgress} from './river-progress.mjs';
+import {festivalTaskWindow} from './activity-availability.mjs';
 // 活动统计只读：真实条件、实际进度和领取状态分别展示，不触发领取、购买或战斗。
 import {rewardData,weekActivityNames} from './missing-rewards.mjs';
 import {openRankWindows} from './activity-rankings.mjs';
@@ -136,9 +139,26 @@ export async function readActivityStatistics(client,config,player,ledger,setting
    row.rewards=valid(s.todayRewardTimes)&&valid(limit)?s.todayRewardTimes>=limit?'今日已领完':'今日仍可获奖':'未同步';
    const ranks=[];for(const target of targets){const rank=await ask('TreasureLootRank',{uid:target.uid});const mine=rank.items?.find(t=>exactAutomationId(t.playerId)===exactAutomationId(player.playerId));ranks.push(mine?ranking(mine.rank):'未参与');}row.rank=ranks.join('；')||'—';});
  }
+ const river=riverPeriod(client.riverWindow);
+ const addRiver=async event=>{
+  if(event.endTime<=checkedAt)return;
+  const row=add(event.id,'走江踏浪',event.startTime,event.endTime);
+  if(row.status==='进行中')await capture(row,async()=>{
+   const {progress,rewards,welfare,rank,rankKey}=await riverProgress(client,config,event,ask);
+   Object.assign(row,{progress,rewards,welfare,rank,rankKey});
+  });
+ };
+ if(river)await addRiver({...river,id:riverId(river)});
  for(const event of client.festivals??[]){
   if(event.endTime<=checkedAt)continue;
-  const linkage=event.type==='捞尸人联动活动'||event.subActivity?.some(s=>[27,28,29,30].includes(s.subActivityType));
+  const oldRiver=event.subActivity?.find(s=>s.subActivityType===27);
+  if(oldRiver){
+   const window=festivalTaskWindow(event,oldRiver),id=exactAutomationId(event.activityId);
+   if(!river&&window&&id)await addRiver({...window,id:'linkage:'+id+':27'});
+   if(!event.subActivity.some(s=>[28,29,30].includes(s.subActivityType))&&
+      (event.type!=='捞尸人联动活动'||event.subActivity.length===1))continue;
+  }
+  const linkage=event.type==='捞尸人联动活动'||event.subActivity?.some(s=>[28,29,30].includes(s.subActivityType));
   const row=add('festival:'+exactAutomationId(event.activityId),linkage?'酆都诡事':event.type||'限时活动',event.startTime,event.endTime);
   const daily=event.subActivity?.find(s=>s.subActivityType===11)?.dailyActive;
   if(daily&&linkage){
@@ -156,13 +176,12 @@ export async function readActivityStatistics(client,config,player,ledger,setting
    await capture(child,async()=>{const s=await ask(info,{activityId:automationWireId(exactAutomationId(event.activityId))});if(!valid(s[value])||!valid(s[claimed]))throw Error('活动进度未完整返回');child.progress=text(s[value])+(type===28?' 分':' 个');child.rewards=activityRewardState(rows(config,table),t=>s[value]>=t[threshold],t=>t[id]<=s[claimed]);
     if(type===28){const free=rows(config,'LinkageLSRLimitPackCfg').filter(p=>p.price===0&&!p.chargeId),map=event.subActivity.find(sub=>sub.subActivityType===10)?.dailySelectGift?.boughtTimes;child.welfare=map&&free.length?free.every(p=>(map[p.packId]??0)>=p.limitCount)?'每日礼包已领':'每日礼包可领':'每日礼包未同步';child.rankKey='activity:'+exactAutomationId(event.activityId)+':7';const rank=await ask('ActivityRank',{activityId:automationWireId(exactAutomationId(event.activityId)),type:7,page:1});child.rank=ranking(rank.myItem?.rank);}});
   }
-  for(const [type,label,passType,table]of [[27,'走江踏浪',10,'SnowBallBattlePassCfg'],[29,'酆都法旨',11,'LinkageLSREdictBattlePassCfg']]){
-   const sub=event.subActivity?.find(s=>s.subActivityType===type);if(!sub)continue;
-   const child=add(row.id+':'+type,label,sub.openTime||event.startTime,sub.closeTime||event.endTime);if(child.status!=='进行中'){child.progress='—';continue;}
-   await capture(child,async()=>{const pass=await ask('BattlePass',{type:passType});if(!valid(pass.score)||!Array.isArray(pass.got))throw Error('活动战令进度未完整返回');
-    const tiers=rows(config,table);child.progress='战令第 '+Math.max(0,...tiers.filter(t=>pass.score>=t.reqScore).map(t=>t.rwdId))+' 档 · 积分 '+text(pass.score);
+  const edict=event.subActivity?.find(s=>s.subActivityType===29);
+  if(edict){
+   const child=add(row.id+':29','酆都法旨',edict.openTime||event.startTime,edict.closeTime||event.endTime);if(child.status!=='进行中'){child.progress='—';continue;}
+   await capture(child,async()=>{const pass=await ask('BattlePass',{type:11});if(!valid(pass.score)||!Array.isArray(pass.got))throw Error('活动战令进度未完整返回');
+    const tiers=rows(config,'LinkageLSREdictBattlePassCfg');child.progress='战令第 '+Math.max(0,...tiers.filter(t=>pass.score>=t.reqScore).map(t=>t.rwdId))+' 档 · 积分 '+text(pass.score);
     child.rewards=activityRewardState(tiers,t=>pass.score>=t.reqScore,t=>{const g=pass.got.find(g=>g.id===t.rwdId);return (!t.freeReward?.length||g?.freeGot)&&(!pass.activePay||!t.payReward?.length||g?.payGot);});
-    if(type===27){const snow=await ask('SnowballDetail');const counts=Array.isArray(snow.giftBuy)?new Map(snow.giftBuy.map(t=>[t.packId,t.bought])):null;child.welfare=counts?rows(config,'SnowBallGiftCfg').filter(t=>t.price===0||t.price===-1).map(t=>(t.price===0?'免费':'广告')+((counts.get(t.packId)??0)>=t.limitCount?'已领':'未领')).join(' · '):'助力状态未同步';child.rewards+=' · 积分奖励 '+activityRewardState(rows(config,'SnowBallScoreRewardCfg'),t=>snow.totalScore>=t.score,t=>snow.claimedTier>=t.id);child.rankKey='activity:'+exactAutomationId(event.activityId)+':6';child.rank=ranking((await ask('ActivityRank',{activityId:automationWireId(exactAutomationId(event.activityId)),type:6,page:1})).myItem?.rank);}
    });
   }
  }

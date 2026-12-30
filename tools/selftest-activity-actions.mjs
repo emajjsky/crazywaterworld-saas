@@ -315,6 +315,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-activity-actions-'));
   const rows = activityEntries(client);
   assert.equal(rows.length, 1, '独立走江活动也有唯一玩法入口');
   assert.equal(rows[0].taskKey, 'riverScore');
+  assert.equal(rows[0].kind, 'weekly');
+  assert(!rows[0].group);
   assert.deepEqual(rows[0].taskKeys, ['riverScore', 'riverPass', 'riverHelp', 'snowballFree']);
   const riverConfig = { tables: {
     SnowBallScoreRewardCfg: { data: [{ id: 1, score: 10 }] },
@@ -342,6 +344,24 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-activity-actions-'));
   }
   await runActivity(client, riverConfig, { activityId: rows[0].id, taskKey: 'riverScore', ledger });
   assert.equal(calls.filter(([name]) => name === 'SnowballClaimRewardRequest').length, 1, '已领取积分不能重复发送');
+  client.festivals = [];
+  client.riverWindow = { period: 2, startTime: initialTime - 10, endTime: initialTime + 100 };
+  const [period] = activityEntries(client);
+  gift = 0;
+  await runActivity(client, riverConfig, { activityId: period.id, taskKey: 'riverHelp', ledger });
+  assert.equal(gift, 1, '新版期次沿用领奖服务并使用独立账本');
+  assert(!calls.some(([name]) => name === 'WeekInfoRequest'));
+  const before = calls.length;
+  await runActivity(client, { tables: {} }, { activityId: period.id, taskKey: 'riverScore', ledger });
+  assert.equal(calls.length, before, '不把战令档位当作独立积分奖励');
+  client.request = async name => {
+    calls.push([name]);
+    client.riverWindow = { ...client.riverWindow, period: 3 };
+    return { giftBuy: [] };
+  };
+  await runActivity(client, riverConfig, { activityId: period.id, taskKey: 'riverHelp', ledger });
+  assert.deepEqual(calls.slice(before), [['SnowballDetailRequest']], '回读期间换期不提交旧领奖');
+  await assert.rejects(runActivity(client, riverConfig, { activityId: period.id, taskKey: 'riverHelp', ledger }), /已结束/);
 }
 process.env.CW_DATA_DIR = dir;
 process.env.CW_CONFIG_PACK = path.join(dir, 'config.json');

@@ -12,9 +12,9 @@ export const retiredAutomationTasks = new Set(['equipmentCollect', 'equipmentCra
 
 export const automationTasks = [
   ['armsRaceRewards', '自动领奖', '周期活动', false],
-  ['riverScore', '走江踏浪积分奖励', '限时活动', false],
-  ['riverPass', '走江战令已达成奖励', '限时活动', false],
-  ['riverHelp', '走江助力免费及免广告礼包', '限时活动', false],
+  ['riverScore', '走江踏浪积分奖励', '周期活动', false],
+  ['riverPass', '走江战令已达成奖励', '周期活动', false],
+  ['riverHelp', '走江助力免费及广告礼包', '周期活动', false],
   ['edictPass', '酆都法旨战令已达成奖励', '限时活动', false],
   ['compassDaily', '龙王罗盘每日免费礼包', '限时活动', false],
   ['compassAdGift', '龙王罗盘每日广告礼包', '限时活动', false],
@@ -50,7 +50,7 @@ export const automationTasks = [
   ['festivalFreeGift', '酆都诡事每日免费特惠', '限时活动', false],
   ['festivalActive', '联动活动活跃档位奖励', '限时活动', false],
   ['festivalGifts', '联动活动每日免费礼包', '限时活动', false],
-  ['snowballFree', '走江踏浪免费礼包与通行证奖励', '限时活动', false],
+  ['snowballFree', '走江踏浪旧版免费领奖', '周期活动', false],
   ['weekLotterySpin', '周抽奖使用周转盘币（每轮最多 10 次）', '周期活动', false],
   ['weekCharge', '累计充值已达标奖励', '周期活动', false],
   ['weekChipFree', '芯片活动免费礼包', '周期活动', false],

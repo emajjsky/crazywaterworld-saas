@@ -1,3 +1,5 @@
+import { isRiverId, riverTasks } from './river-period.mjs';
+
 // Activity gates preserve the saved action switches across periods.
 export const activityAutomationFields = [
   { key: 'merchant.enabled', label: '海商王', taskKeys: ['merchantTrade', 'merchantRewards', 'tradeTasks'] },
@@ -15,7 +17,12 @@ export const activityAutomationFields = [
   { key: 'activityAutomation.evilExpel', label: '驱邪除祟', taskKeys: ['evilExpel'] },
   { key: 'activityAutomation.festivalDaily', label: '每日签到与活跃', taskKeys: ['festivalSign', 'festivalActive', 'festivalActiveRewards'] },
   { key: 'activityAutomation.festivalGifts', label: '每日免费礼包', taskKeys: ['festivalGifts', 'festivalFreeGift', 'compassDaily', 'compassAdGift'] },
-  { key: 'activityAutomation.river', label: '走江踏浪', taskKeys: ['riverScore', 'riverPass', 'riverHelp', 'snowballFree'] },
+  { key: 'activityAutomation.river', label: '走江踏浪', taskKeys: riverTasks, fields: [
+    { key: 'schedule.riverPass', label: '领取达标战令奖励', taskKeys: ['riverPass'], help: '系统只领取已解锁档位，不会购买战令。' },
+    { key: 'schedule.riverHelp', label: '领取免费及广告助力', taskKeys: ['riverHelp'], help: '系统只领取本期开放的免费和可用广告礼包，不购买体力。' },
+    { key: 'schedule.riverScore', label: '领取独立积分奖励', taskKeys: ['riverScore'], help: '仅在本期存在独立积分奖励表时生效，战令另行领取。' },
+    { key: 'schedule.snowballFree', label: '兼容旧版免费领奖', taskKeys: ['snowballFree', 'riverHelp', 'riverScore'], help: '此旧开关仅用于保留历史选择。关闭后，系统按上方的细项执行。' },
+  ] },
   { key: 'activityAutomation.newbie', label: '新手七日登录', taskKeys: ['newbieLogin'] },
   { key: 'activityAutomation.beauty', label: '海上风采大赛', taskKeys: ['beautyVotes', 'beautyGift'], fields: [
     { key: 'schedule.beautyVotes', label: '每天投给当前最高票选手', taskKeys: ['beautyVotes'],
@@ -43,13 +50,14 @@ const weeklyControls = {
 };
 const linkageControls = {
   6: 'activityAutomation.festivalGifts', 10: 'activityAutomation.festivalGifts', 11: 'activityAutomation.festivalDaily',
-  27: 'activityAutomation.river', 28: 'activityAutomation.compass', 29: 'activityAutomation.edict', 30: 'activityAutomation.evilExpel',
+  28: 'activityAutomation.compass', 29: 'activityAutomation.edict', 30: 'activityAutomation.evilExpel',
 };
 
 export function activityAutomationControl(row) {
   if (!row || typeof row !== 'object') return null;
   const source = row.sourceId ?? row.id;
   const id = typeof source === 'string' ? source : '';
+  if (isRiverId(id)) return controls.get('activityAutomation.river');
   if (id === 'merchant') return controls.get('merchant.enabled');
   if (id === 'guildShip') return controls.get('guildShip.enabled');
   if (id === 'hero-raid' || id.startsWith('hero-raid:') || row.type === 'heroRaid') return controls.get('heroRaid.enabled');

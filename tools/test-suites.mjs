@@ -97,6 +97,7 @@ const core = [
   'tools/selftest-activity-automation.mjs',
   ...weeklyActivity,
   'tools/selftest-activity-catalog.mjs',
+  'tools/selftest-river-planner.mjs',
   'tools/selftest-activity-availability.mjs',
   'tools/selftest-holiday.mjs',
   'tools/selftest-activity-config-ui.mjs',

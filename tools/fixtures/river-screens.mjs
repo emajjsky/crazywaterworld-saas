@@ -1,0 +1,33 @@
+// 三张用户截图的可见数值。坐标是本夹具自定的行优先、零起点，不代表真实协议编号。
+// 未击杀目标的初始血量在截图中不可见，使用测试值，不据此声称已还原线上分数。
+export function riverScreens() {
+  const ally = (index, kind, power) => ({ index, name: kind + '伙伴', level: Math.log2(power) + 1 });
+  const enemy = (index, hp, maxHp = 18) => ({ index, name: '邪祟', hp, maxHp });
+  const boss = (index, hp) => ({ index, name: '大型邪祟', hp, maxHp: 35 });
+  const scroll = index => ({ index, name: '追远密卷' });
+  const fixed = [ally(2,'男',2), ally(3,'女',2), ally(5,'男',4), ally(8,'男',2)];
+  const left = ally(0,'女',2), center = ally(7,'女',2), right = ally(9,'男',4);
+  const rest = [ally(0,'男',1), ally(1,'女',1)];
+  return [
+    { round: 1, score: 3953, frozen: false, rest: [],
+      partner: [...fixed, left, center, ally(1,'男',2), ally(9,'男',2)],
+      battlefield: [enemy(0,18), { index: 2, name: '血瓷瓶' }, boss(4,29), enemy(5,18), scroll(12), enemy(13,11), enemy(15,12), enemy(27,2)] },
+    { round: 2, score: 4011, frozen: false, rest,
+      partner: [...fixed, left, center, right],
+      battlefield: [enemy(0,20,20), scroll(1), enemy(5,16), boss(9,23), enemy(10,16), enemy(18,7), enemy(20,6)] },
+    { round: 3, score: 4069, frozen: false, rest,
+      partner: [...fixed, ally(0,'女',4), right],
+      battlefield: [enemy(2,20,20), enemy(5,16,20), scroll(6), enemy(10,12), boss(14,17), enemy(15,10), enemy(23,3)] },
+  ];
+}
+
+export const riverTestConfig = { tables: {
+  SnowBallItemCfg: { data: [
+    { itemId: '打雪仗冰冻符', maxUsePerGame: 5, maxUsePerRound: 1 },
+    { itemId: '打雪仗火焰符', maxUsePerGame: 5, maxUsePerRound: -1 },
+  ] },
+  SnowBallParamCfg: { data: [{ actionCostStamina: 1, actionScore: 40 }] },
+  SnowBallPartnerCfg: { data: ['男伙伴','女伙伴'].flatMap(partnerId =>
+    Array.from({ length: 10 }, (_, i) => ({ partnerId, level: i + 1, power: 2 ** i,
+      bulletCount: partnerId === '女伙伴' || i === 0 ? 1 : i < 3 ? 2 : 4 }))) },
+} };

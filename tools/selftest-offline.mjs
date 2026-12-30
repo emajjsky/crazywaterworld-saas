@@ -87,6 +87,7 @@ const cases = [
   // they remain in test:weekly-activity, which is included by test:core.
   ['selftest-activity-config-http.mjs'],
   ['selftest-activity-catalog.mjs'],
+  ['selftest-river-planner.mjs'],
   ['selftest-activity-availability.mjs'],
   ['selftest-holiday.mjs'],
   ['selftest-progression-budgets.mjs'],

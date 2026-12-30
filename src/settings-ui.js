@@ -6,6 +6,7 @@ bindConsoleObject('configuration', configEditor, ['owner', 'data', 'draft', 'bas
 const configCategories = { base: '基地', world: '世界', heroes: '英雄', antique: '藏品', equipment: '装备', daily: '日常' };
 const activityOwnedSettings = new Set(['weekOrder.enabled', 'schedule.weekOrderSubmit', 'weekOrder.allowDiamonds', 'schedule.weekOrderFinal',
   'schedule.beautyVotes', 'schedule.beautyGift',
+  'schedule.riverPass', 'schedule.riverHelp', 'schedule.riverScore', 'schedule.snowballFree',
   'heroRaid.enabled', 'heroRaid.challenge', 'heroRaid.retryTimes', 'heroRaid.orders', 'heroRaid.lottery', 'heroRaid.rewards']);
 const baseFamilies = [
   { id: 'construction', title: '建筑', groups: ['building'] },
@@ -293,8 +294,6 @@ const configGroups = [
     configField('schedule.adSpeedUpMuseum','博物馆展柜广告加速','switch',{help:'与建筑升级共用每天3次，优先剩余时间更长的目标，到期后自动提交展柜完工。尚未经真实账号验证，回读确认不到次数变化时不重复提交。无免广告权益时按设置的等待时间领取。'}),
   ]},
   {id:'river-series',title:'限时 · 联动系列',category:'daily',fields:[
-    configField('schedule.riverScore','走江踏浪 · 积分奖励'),configField('schedule.riverPass','走江踏浪 · 走江战令'),
-    configField('schedule.riverHelp','走江助力 · 免费和广告礼包','switch',{help:'广告档要求当前渠道支持，无免广告权益时按“广告奖励”中的等待时间领取。'}),
     configField('schedule.festivalSign','酆都诡事 · 每日签到'),configField('schedule.festivalFreeGift','酆都诡事 · 免费特惠'),
     configField('schedule.festivalActiveRewards','酆都诡事 · 活跃奖励'),configField('schedule.edict','酆都法旨 · 解符'),configField('schedule.evilExpel','驱邪除祟 · 累计奖励'),
     configField('schedule.edictPass','酆都法旨 · 法旨战令','switch',{help:'默认关闭。只领取积分已达标的档位，不消耗贡品；已购通行证时一并领取对应奖励。'}),
@@ -3151,7 +3150,7 @@ async function configPreview() {
         data.usage=plan.usage;
         data.checkedAt=plan.checkedAt;
       }
-      const activityNames={'weekly-activities':['军备竞赛'],'river-series':['走江踏浪','龙王罗盘','酆都法旨']};
+      const activityNames={'weekly-activities':['军备竞赛'],'river-series':['龙王罗盘','酆都法旨']};
       if(activityNames[selected.id]){
         const stats=await call('/api/activity-statistics?refresh=1');
         data.moduleActivities=stats.items.filter(r=>activityNames[selected.id].includes(r.name));

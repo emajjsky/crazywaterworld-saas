@@ -1,23 +1,26 @@
+import { riverTasks, openRiverPeriod } from './river-period.mjs';
 import { holidayKeys, holidaySub, isHoliday, sockId, seedId } from './holiday-tasks.mjs';
 // 官方 2026-11-04 活动预告：联动执行活动截至 11-11，满减商店另至 11-13。
 // https://game.xiaomi.com/viewpoint/1672495402_1793764138459_100
 // 只管理配置可见性和实际调度，不删除任务或修改用户保存的历史开关。
 export const activityRetirements = [{
   id: 'linkage-lsr-202611',
-  label: '酆都诡事、龙王罗盘与走江踏浪',
+  label: '酆都诡事与龙王罗盘',
   retiredAt: Date.parse('2026-11-12T00:00:00+08:00'),
   // 每组是同一期活动内需要同时开放的子活动；组与组之间为任选其一。
   tasks: {
-    riverScore: [[27]], riverPass: [[27]], riverHelp: [[27]],
     edictPass: [[29]], compassDaily: [[28, 10]], compassAdGift: [[28, 10]],
     compassSpin: [[28]], festivalSign: [[11]], festivalFreeGift: [[6]],
-    festivalActive: [[11]], festivalGifts: [[6], [10]], snowballFree: [[27]],
+    festivalActive: [[11]], festivalGifts: [[6], [10]],
     festivalActiveRewards: [[11]], evilExpel: [[30]], edict: [[29]], compassReward: [[28]],
   },
 }];
 
 const taskRules = new Map(activityRetirements.flatMap(rule =>
   Object.entries(rule.tasks).map(([key, alternatives]) => [key, { retiredAt: rule.retiredAt, alternatives }])));
+
+// 旧联动兼容路径只看实时子活动，不再依赖首期下线日期。
+for (const key of riverTasks) taskRules.set(key, { retiredAt: 0, alternatives: [[27]] });
 
 // 时间戳通常是 number；也接收协议解码留下的 int64，拒绝失真或无效数值。
 function integer(value) {
@@ -95,6 +98,7 @@ export function isActivityTaskAvailable(taskKey, client = null) {
   if (!rule) return true;
   const offset = Number.isFinite(client?.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
   const now = Date.now() + offset;
+  if (riverTasks.includes(taskKey) && client?.riverWindow) return !!openRiverPeriod(client, now / 1000);
   return !client && now < rule.retiredAt || hasOpenFestival(client, taskKey, rule.alternatives, now / 1000);
 }
 
@@ -104,6 +108,7 @@ const weeklyTasks = {
   6: ['weekChipFree', 'weekSupplyFree'], 7: ['weekUniqueFree', 'weekSupplyFree'], 8: ['weekSupplyFree'],
 };
 const timedTasks = {
+  riverWindow: riverTasks,
   tradeWindow: ['merchantTrade', 'merchantRewards', 'tradeTasks'],
   beautyWindow: ['beautyGift', 'beautyVotes'],
 };
@@ -132,7 +137,7 @@ export function nextActivityBoundary(client, enabled = () => true, after = Date.
       }
     }
     for (const [key, rule] of taskRules) {
-      if (!enabled(key)) continue;
+      if (!enabled(key) || (client?.riverWindow && riverTasks.includes(key))) continue;
       const types = new Set(rule.alternatives.flat());
       for (const sub of subs) {
         if (!types.has(integer(sub?.subActivityType))) continue;

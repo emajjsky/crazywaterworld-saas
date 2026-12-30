@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isRiverId, riverPeriod } from './river-period.mjs';
 import fs from 'node:fs';
 import { merchantWindowPush } from './merchant-window.mjs';
 import { createHash } from 'node:crypto';
@@ -49,7 +50,13 @@ function keepActivity(row, cutoff, fallback) {
 
 function savedEntries(file) {
   return savedActivities(file).filter(row => typeof row?.id === 'string' && typeof row.instanceId === 'string' && typeof row.name === 'string'
-    && isCatalogActivity(row)).map(row => periodicSources.has(row.id.split(':')[0]) ? { ...row, kind: 'weekly' } : row);
+    && isCatalogActivity(row)).map(row => {
+      if (isRiverId(row.id)) {
+        const { group, ...river } = row;
+        return { ...river, kind: 'weekly' };
+      }
+      return periodicSources.has(row.id.split(':')[0]) ? { ...row, kind: 'weekly' } : row;
+    });
 }
 
 export function pruneActivityCatalog(directory, now = Date.now()) {
@@ -128,6 +135,7 @@ export function rememberActivityPush(client, name, body) {
   const trade = merchantWindowPush(name, body);
   if (trade !== undefined) client.tradeWindow = trade;
   if (name === 'SCAllActivity') {
+    client.riverWindow = riverPeriod(body.snowball);
     client.activityCatalogWindows = {
       guildShip: client.activityCatalogWindows?.guildShip,
       raid: body.raid ?? [],

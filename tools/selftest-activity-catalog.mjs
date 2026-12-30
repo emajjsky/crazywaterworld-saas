@@ -1,3 +1,4 @@
+import { riverScreens, riverTestConfig } from './fixtures/river-screens.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -435,6 +436,73 @@ try {
     game.request = async name => { calls.push(name); throw Error(name); };
     await assert.rejects(runActivity(game, { tables: {} }, { activityId: 'linkage:9:30', taskKey: 'evilExpel' }), /活动已结束或尚未开放/);
     assert.equal(calls.length, 0);
+  });
+
+  await test('独立走江推送使用真实协议，目录和累计榜只读，缺失时清空并兼容旧联动', async () => {
+    const { loadProtocol } = await import('../src/proto.mjs');
+    const { BUNDLED_PROTOCOL } = await import('../src/protocol-source.mjs');
+    const { activityRankCatalog } = await import('../src/activity-rankings.mjs');
+    const { readActivityStatistics } = await import('../src/activity-statistics.mjs');
+    const p = loadProtocol(BUNDLED_PROTOCOL), game = client(), calls = [];
+    const push = snowball => rememberActivityPush(game, 'SCAllActivity', p.SCAllActivity.decode(p.SCAllActivity.encode({ snowball }).finish()));
+    const period = { period: 12, ...window() };
+    push(period);
+    assert.deepEqual(game.riverWindow, period);
+    game.festivals = [{ activityId: 88, type: '走江活动', ...window(), subActivity: [{ subActivityType: 27 }] }];
+    const rows = activityEntries(game), id = 'river:12:' + period.startTime;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, id); assert.equal(rows[0].kind, 'weekly'); assert(!rows[0].group);
+    const config = { tables: { ...riverTestConfig.tables,
+      SnowBallBattlePassCfg: { data: [{ rwdId: 1, reqScore: 200, freeReward: [['木材', 1]] }, { rwdId: 2, reqScore: 400 }] } } };
+    const player = { level: 1 };
+    const tabs = activityRankCatalog(game, config, player).filter(t => t.label.includes('走江'));
+    assert.equal(tabs.length, 1); assert.equal(tabs[0].type, p.ActivityRankType.AR_PERIOD_SNOWBALL);
+    game.request = async (name, body) => {
+      calls.push(name);
+      if (name === 'WeekInfoRequest') return { activityTime: [] };
+      if (name === 'SnowballDetailRequest') return { totalScore: 320, bestScore: 280, todayScore: 60, giftBuy: [],
+        session: { multiplier: 10, snapshot: { ...riverScreens()[2], round: 11, score: 200, itemUse: [{ itemId: '打雪仗冰冻符', usedCount: 2 }], unused: true } } };
+      if (name === 'AllResourceRequest') return { list: [{ res: p.Resource.SNOWBALL_STAMINA, amount: 29 }] };
+      if (name === 'AllItemRequest') return { items: [{ itemId: '打雪仗冰冻符', num: 6 }, { itemId: '其他物品', num: 12 }] };
+      if (name === 'BattlePassRequest') return { score: 320, got: [], endTime: period.endTime };
+      if (name === 'ActivityRankRequest' && body.type === 9) return { item: [{ rank: 1, score: 1200 }], myItem: { rank: 12, score: 320 } };
+      throw Error('其他统计项不在本夹具范围内');
+    };
+    const view = await activityView(game, game.festivals, config, player);
+    const status = view.status[id], lines = status.lines.join(' ');
+    assert.match(lines, /累计 320 分.*第 12 名.*可行动 2 次.*800 分.*还差 80 分/);
+    assert.match(lines, /超过当前榜首还需 881 分.*至少 81 分击杀奖励/);
+    assert.equal(status.ready, true); assert.equal(status.hasScoreTiers, false);
+    assert.equal(status.boardInput.round, 11); assert.equal(status.boardInput.multiplier, 10);
+    assert.equal(status.boardInput.battlefield.length, 7); assert.equal(status.boardInput.stamina, 29);
+    assert(!('unused' in status.boardInput));
+    assert.deepEqual(status.boardInput.items.ice, { count: 6, used: 2, limit: 5 });
+    assert.deepEqual(status.boardInput.items.fire, { count: 0, used: 0, limit: 5 });
+    assert(!JSON.stringify(status.boardInput).includes('其他物品'));
+    assert.equal(calls.filter(name => name === 'AllItemRequest').length, 1);
+    const stats = await readActivityStatistics(game, config, player);
+    assert.equal(stats.items.filter(row => row.name === '走江踏浪').length, 1);
+    assert(!stats.items.some(row => row.name === '酆都诡事'));
+    assert.equal(stats.items.find(row => row.id === id).rankKey, tabs[0].key);
+    assert(!calls.some(name => /Claim|GotReward|Snowball(Start|Op|Buy|Use)/.test(name)));
+    const read = game.request;
+    game.request = async (name, body) => {
+      if (name === 'ActivityRankRequest') throw Error('榜单尚未同步');
+      if (name === 'AllItemRequest') throw Error('背包尚未同步');
+      return read(name, body);
+    };
+    const fallback = (await activityView(game, game.festivals, config, player)).status[id];
+    assert.match(fallback.lines.join(' '), /累计 320 分.*累计榜 未同步/);
+    assert(!fallback.lines.join(' ').includes('超过当前榜首'));
+    assert.equal(fallback.boardInput.items.ice.count, null);
+    push({ ...period, period: 0 }); assert.equal(game.riverWindow, null);
+    assert.equal(activityEntries(game)[0].id, 'linkage:88:27');
+    push(period); push(undefined); assert.equal(game.riverWindow, null);
+    game.festivals = []; assert.deepEqual(activityEntries(game), []);
+    writeLegacyCatalog('old-river', [{ ...catalogEntry({ id: 'linkage:88:27', kind: 'limited', group: '酆都诡事',
+      name: '走江踏浪', ...window(now - 300, now - 10) }, now) }]);
+    const [old] = readActivityCatalog('old-river', now);
+    assert.equal(old.kind, 'weekly'); assert(!old.group); assert.equal(old.lifecycle, 'ended');
   });
 
   await test('父活动已结束而展示期仍在时，目录不再查询子玩法进度', async () => {

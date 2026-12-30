@@ -1,3 +1,5 @@
+import { isRiverId, riverId, riverPeriod, riverTasks } from './river-period.mjs';
+import { riverProgress } from './river-progress.mjs';
 import { holidayKeys, isHoliday } from './holiday-tasks.mjs';
 import { holidayView, runHoliday } from './holiday.mjs';
 import { createHash } from 'node:crypto';
@@ -15,7 +17,7 @@ import { activityTimestamp, catalogEntry, pushedActivityEntries } from './activi
 import { weekChipPlan, checkWeekChipFactory, openWeekChipRound } from './week-chip.mjs';
 import { festivalTaskWindow } from './activity-availability.mjs';
 import { watchHeroRaidPushes } from './hero-raid-automation.mjs';
-import { claimFestivalRewards, claimWeeklyRewards, claimVipDaily, festivalRewardKeys, weeklyRewardKeys, festivalRewardState, snowballState,
+import { claimFestivalRewards, claimWeeklyRewards, claimVipDaily, festivalRewardKeys, weeklyRewardKeys, festivalRewardState,
   compassState, weekChargeState, weekHeroStarState, weekFreePackState, syncFestivalDay } from './free-rewards.mjs';
 
 const weekNames = { 1: '勇士战令', 2: '累计充值', 3: '英雄升星', 4: '幸运转盘', 5: '不差钱商人', 6: '硅晶达标', 7: '周翻牌', 8: '补给达标' };
@@ -28,7 +30,7 @@ const festivalEntries = {
   11: { name: '每日签到与活跃', taskKeys: ['festivalSign', 'festivalActive'] },
   6: { name: '每日免费礼包', taskKeys: ['festivalGifts'] },
   10: { name: '每日免费礼包', taskKeys: ['festivalGifts'], unless: 6 },
-  27: { name: '走江踏浪', taskKeys: ['riverScore', 'riverPass', 'riverHelp', 'snowballFree'], taskKey: 'riverScore' },
+  27: { name: '走江踏浪', taskKeys: riverTasks, taskKey: 'riverScore' },
 };
 const weekTasks = { 1: ['weekPass'], 2: ['weekCharge'], 3: ['weekHeroStar'], 4: ['weekGift', 'weekTimes', 'weekLotterySpin'],
   5: ['weekOrderFinal', 'weekOrderSubmit'], 6: ['weekChipFree'], 7: ['weekUniqueFree'], 8: ['weekSupplyFree'] };
@@ -191,6 +193,11 @@ export function activityEntries(client, week = [], festivals = client.festivals 
     id: weeklyId(row), kind: 'weekly', weekType: row.type, taskKeys: weekTasks[row.type] ?? [],
     name: weekNames[row.type] ?? '周活动 ' + row.type, startTime: row.startTime, endTime: row.endTime,
   }));
+  const period = riverPeriod(client.riverWindow);
+  if (period && (includeInactive || open(period, time))) {
+    activities.push({ ...period, id: riverId(period), name: '走江踏浪', kind: 'weekly',
+      taskKey: 'riverPass', taskKeys: ['riverPass', 'riverHelp', 'riverScore'] });
+  }
   for (const row of festivals) {
     const before = activities.length;
     if (isHoliday(row)) {
@@ -213,17 +220,20 @@ export function activityEntries(client, week = [], festivals = client.festivals 
     }
     const subs = row.subActivity ?? [];
     for (const sub of subs) {
+      if (period && sub.subActivityType === 27) continue;
       const entry = festivalEntries[sub.subActivityType];
       if (!entry || !includeInactive && !playable(row, sub, time)) continue;
       if (!linkage.length && row.type !== '捞尸人联动活动' && sub.subActivityType !== 27) continue;
       if (entry.unless && subs.some(other => other.subActivityType === entry.unless && (includeInactive
         ? JSON.stringify(festivalDisplayWindow(row, other)) === JSON.stringify(festivalDisplayWindow(row, sub))
         : playable(row, other, time)))) continue;
-      activities.push({ id: linkageId(row, sub), kind: 'limited', group: '酆都诡事', name: entry.name,
+      const category = sub.subActivityType === 27 ? { kind: 'weekly' } : { kind: 'limited', group: '酆都诡事' };
+      activities.push({ id: linkageId(row, sub), ...category, name: entry.name,
         taskKeys: entry.taskKeys, ...(entry.taskKey ? { taskKey: entry.taskKey } : {}),
         ...festivalDisplayWindow(row, sub) });
     }
-    if ((includeInactive || open(row, time)) && activities.length === before) activities.push({
+    if ((includeInactive || open(row, time)) && activities.length === before
+      && !(period && subs.some(sub => sub.subActivityType === 27))) activities.push({
       id: 'festival:' + exactAutomationId(row.activityId), kind: 'limited', taskKeys: [],
       name: linkage.length || row.type === '捞尸人联动活动' ? '酆都诡事（捞尸人联动）'
         : row.type || ({ 1: '五一活动', 2: '端午活动', 3: '人鱼活动' })[row.festival] || '节日活动 ' + row.activityId,
@@ -264,7 +274,7 @@ export async function runActivity(client, config, { activityId, taskKey, enabled
     : activityEntries(client, week).find(row => row.id === activityId);
   if (!activity) throw new Error('活动已结束或尚未开放，请刷新活动');
   if (!activity.taskKeys.includes(taskKey)) throw new Error('该活动不支持所选操作');
-  if (activity.kind === 'weekly' && week.filter(row => row.type === activity.weekType).length !== 1) {
+  if (activity.weekType != null && week.filter(row => row.type === activity.weekType).length !== 1) {
     throw new Error('当前周活动期次不唯一，请刷新后再试');
   }
   const allowed = key => key === taskKey && enabled() && (['fish', 'vip', 'pirates', 'openrank'].includes(activityId)
@@ -311,6 +321,11 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
     try { await work(); } catch (error) { put(id, ['状态读取失败：' + error.message], false); }
   };
   syncFestivalDay(client);
+  const rivers = activities.filter(item => isRiverId(item.id));
+  for (const item of rivers) await safely(item.id, async () => {
+    if (rivers.length !== 1) throw Error('走江期次不唯一，暂不读取进度');
+    status[item.id] = await riverProgress(client, config, item, null, readInventory);
+  });
   for (const row of client.festivals ?? []) {
     if (isHoliday(row)) {
       const key = 'festival:' + exactAutomationId(row.activityId);
@@ -332,13 +347,6 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
       const entry = activities.find(item => item.id === id(6) || item.id === id(10));
       if (entry) put(entry.id, state.gifts.map(gift => gift.cfg.name + '：' + (gift.done ? '今日已领' : '可领 ' + text(config, gift.cfg.rewards ?? gift.cfg.fixedRewards))), state.gifts.some(gift => !gift.done));
     }
-    if (state.snowball && activities.some(item => item.id === id(27))) await safely(id(27), async () => {
-      const view = await snowballState(client, config);
-      put(id(27), [
-        ...view.packs.map(pack => pack.cfg.name + '：' + (pack.done ? '已领' : '可领 ' + text(config, pack.cfg.fixedRewards))),
-        '累计 ' + view.score + ' 分 · 通行证已领至第 ' + view.claimed + ' 档' + (view.next ? ' · 下一档 ' + view.next.reqScore + ' 分' + (view.ready ? '（可领取）' : '') : ' · 全部领完'),
-      ], view.ready || view.packs.some(pack => !pack.done));
-    });
     if (state.compass && activities.some(item => item.id === id(28))) await safely(id(28), async () => {
       const view = await compassState(client, row);
       put(id(28), [view.usable ? '抽奖券 ' + view.tickets + ' 张 · 每次消耗 ' + view.cost.num + ' 张 · 当前积分 ' + (view.info.score ?? 0) : '抽奖消耗不是抽奖券，不会自动抽奖'], view.spins > 0, '可抽');

@@ -1,3 +1,4 @@
+import {openRiverPeriod,riverRank} from './river-period.mjs';
 // 活动排行榜只读查询；请求白名单不包含领奖、挑战或购买。
 import {rewardData} from './missing-rewards.mjs';
 import {exactAutomationId,automationWireId} from './automation-policy.mjs';
@@ -68,11 +69,14 @@ export function activityRankCatalog(client,config,player){
  const unlocked=module=>{const level=config?.tables?.ModuleOpenCfg?.data?.find(r=>r.moduleId===module)?.playerLevel;return Number.isSafeInteger(level)&&player?.level>=level;};
  const active=new Set(openRankWindows(client).map(row=>row.type));
  const result=definitions.filter(d=>unlocked(d.module)&&(d.kind!=='open'||active.has(d.type))&&(d.kind!=='cross'||crossRankOpen(client,config,player))).map(d=>({...d}));
+ const river=openRiverPeriod(client,now(client));
+ if(river)result.push(riverRank(river));
  for(const event of client.festivals??[]){
   const id=exactAutomationId(event.activityId);if(!id||!(event.startTime<=now(client)&&now(client)<event.endTime))continue;
   for(const [subType,type,label]of [[27,6,'走江踏浪榜'],[28,7,'龙王罗盘榜']]){
+   if(subType===27&&client.riverWindow)continue;
    const sub=event.subActivity?.find(s=>s.subActivityType===subType);if(!sub||(sub.openTime&&now(client)<sub.openTime)||(sub.closeTime&&now(client)>=sub.closeTime))continue;
-   result.push({key:'activity:'+id+':'+type,label:(event.type?event.type.replace(/活动$/,'')+' · ':'')+label,kind:'festival',activityId:id,type,scoreLabel:'积分'});
+   result.push({key:'activity:'+id+':'+type,label:(subType!==27&&event.type?event.type.replace(/活动$/,'')+' · ':'')+label,kind:'festival',activityId:id,type,scoreLabel:'积分'});
   }
  }
  return result;

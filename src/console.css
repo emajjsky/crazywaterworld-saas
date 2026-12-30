@@ -843,6 +843,24 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
   .merchant-tier { padding:10px }
   .merchant-facts { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
+.river-planner { display:grid; gap:12px; padding:16px; margin:14px 0; border:1px solid var(--border); border-radius:12px; font-variant-numeric:tabular-nums }
+.river-planner p { margin:0; line-height:1.6 }
+.river-planner > button { justify-self:start }
+.river-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+.river-bar label { display:grid; gap:4px; font-size:12px; color:var(--muted-foreground) }
+.river-bar select { padding:6px; color:var(--foreground); background:var(--card); border-radius:6px; border:1px solid var(--border) }
+.river-board { display:grid; gap:4px; grid-template-columns:repeat(5,minmax(0,1fr)); width:min(100%,440px); margin:auto }
+.river-board > * { display:grid; place-items:center; min-height:34px; background:var(--muted); border-radius:5px; color:var(--muted-foreground); font-size:13px }
+.river-board .river-target { color:var(--foreground); border:1px solid var(--border); cursor:pointer; background:color-mix(in srgb,#e58c41 16%,var(--card)); overflow-wrap:anywhere }
+.river-board .river-ally { color:var(--foreground); background:color-mix(in srgb,#459cda 16%,var(--card)) }
+.river-board .river-gift { color:var(--foreground); background:color-mix(in srgb,#d5b02c 22%,var(--card)) }
+.river-board > :nth-child(n+31):nth-child(-n+35) { margin-top:8px }
+.river-advice { line-height:1.6; border-left:3px solid var(--ring); padding-left:12px }
+.river-review { font-size:13px; padding:8px 12px; background:var(--muted); border-radius:6px }
+.river-review:empty,.river-advice:empty { display:none }
+.activity-guide { margin:12px 0; padding:10px 12px; border:1px solid var(--border); border-radius:8px }
+.activity-guide summary { cursor:pointer; font-weight:500 }
+.activity-guide p { margin:8px 0 0; line-height:1.65 }
 .activity-task { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:24px; align-items:center; padding:16px 0; border-top:1px solid var(--border) }
 .activity-task:first-child { border-top:0; padding-top:0 }
 .week-chip-panel {

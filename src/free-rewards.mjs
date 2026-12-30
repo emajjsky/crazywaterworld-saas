@@ -90,7 +90,7 @@ export function festivalRewardState(client, row, config, time = clock(client)) {
     ...(select ? freePacks(tableRows(config, tables.select)).map(cfg => ({ request: 'ClaimFreeSelectGiftRequest', cfg, sub: select,
       done: (select.dailySelectGift?.boughtTimes?.[cfg.packId] ?? 0) >= 1 })) : []),
   ];
-  state.snowball = sub(SNOWBALL) ?? null;
+  state.snowball = client.riverWindow ? null : sub(SNOWBALL) ?? null;
   state.compass = sub(COMPASS) ?? null;
   return state;
 }

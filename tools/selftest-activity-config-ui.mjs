@@ -107,10 +107,10 @@ await test('海商王全部参数与三个任务开关集中到活动页，动�
   }
 });
 
-await test('复开后全部入口和参数恢复，原配置定义未被过滤污染', () => {
+await test('复开后仅恢复联动配置，走江开关统一在活动详情中编辑', () => {
   const hidden = renderGroups(dataFor());
   const reopened = renderGroups(dataFor([])), keys = new Set(keysOf(reopened));
-  for (const key of hiddenFields) assert(keys.has(key), key);
+  for (const key of hiddenFields) assert.equal(keys.has(key), !/^schedule\.(river|snowball)/.test(key), key);
   assert(reopened.some(group => group.id === 'river-series'));
   assert(!hidden.some(group => group.id === 'river-series'));
 });

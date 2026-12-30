@@ -1,3 +1,5 @@
+import { openRiverPeriod, riverId } from './river-period.mjs';
+import { festivalTaskWindow } from './activity-availability.mjs';
 import { claimOnce } from './extra-free-rewards.mjs';
 import { exactAutomationId } from './automation-policy.mjs';
 import { adAccess, takeAdSlot, prepareAd, coolAd, isAdNotFinished, AD_PACED_REASON, AD_NOT_FINISHED_REASON, AD_PAUSED_REASON } from './ad-shop.mjs';
@@ -213,9 +215,17 @@ export async function edictPassActivity(client, config, ctx) {
 }
 
 export async function riverActivity(client, config, ctx) {
-  const event = liveSeries(client, 27);
+  const current = () => {
+    if (client.riverWindow) {
+      const period = openRiverPeriod(client, clock(client));
+      return period && { id: riverId(period) };
+    }
+    const legacy = liveSeries(client, 27);
+    return legacy && windowOpen(festivalTaskWindow(legacy.row, legacy.sub), clock(client)) ? legacy : null;
+  };
+  const event = current();
   if (!event) return waiting(ctx, '走江踏浪当前未开放');
-  const allowed = () => ctx.enabled() && liveSeries(client, 27)?.id === event.id;
+  const allowed = () => ctx.enabled() && current()?.id === event.id;
   if (ctx.key === 'riverHelp') return snowGift(client, config, ctx, event, allowed);
   if (ctx.key === 'riverPass')
     return claimPass(client, ctx, {
@@ -224,8 +234,10 @@ export async function riverActivity(client, config, ctx) {
       scope: event.id,
       allowed
     });
+  const tiers = table(config, 'SnowBallScoreRewardCfg');
+  if (!tiers.length) return waiting(ctx, '本期未提供独立积分奖励表，战令奖励请单独领取');
   const state = await read(client, 'SnowballDetail');
-  const next = table(config, 'SnowBallScoreRewardCfg').filter(
+  const next = tiers.filter(
     (t) => t.id > state.claimedTier && t.score <= state.totalScore
   );
   if (!natural(state.claimedTier) || !natural(state.totalScore) || !next.length)

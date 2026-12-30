@@ -1,3 +1,5 @@
+import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
+import { riverScreens, riverTestConfig } from './fixtures/river-screens.mjs';
 import { newStateFunction } from './fixtures/console-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -283,6 +285,7 @@ function fixture() {
       throw Error('未声明前端测试请求 ' + request.route);
     },
   };
+  context.createRiverPlanner = createRiverPlanner;
   vm.createContext(context);
   const multiselect = configScript.slice(configScript.indexOf('function configMultiselect('), configScript.indexOf('function configPriorityEditor('));
   const api = vm.runInContext(multiselect + '\n' + script + `\n({
@@ -1293,6 +1296,117 @@ function lotteryFixture() {
   f.selectLottery = () => f.api.select('weekly:4:1001:1');
   return f;
 }
+
+await test('走江可离线预设，复开后复用设置，不重复显示开关或无配置的积分档', async () => {
+  const f = fixture(), now = f.activities.serverNow;
+  f.context.snapshot.connected = false;
+  await f.api.refresh(); f.api.select('river');
+  assert.equal(f.node('activity-kind').textContent, '周期');
+  assert.equal(f.automationControls().length, 4);
+  await f.clickAutomation('schedule.riverPass');
+  await f.clickAutomation('activityAutomation.river');
+  assert(f.automationSaved.get('merchant-a').settings['schedule.riverPass']);
+  assert(!f.automationSaved.get('merchant-b').settings['schedule.riverPass']);
+  f.context.snapshot.connected = true;
+  const id = 'river:2:' + (now-10);
+  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100,
+    taskKeys: ['riverPass','riverScore','riverHelp'], automation: { key: 'activityAutomation.river', enabled: true } }];
+  f.activities.eventTasks = f.activities.activities[0].taskKeys.map(key => ({ key, label: key, enabled: true }));
+  f.activities.status = { [id]: { lines: ['累计 320 分'], hasScoreTiers: false } };
+  await f.api.refresh(); f.api.select(id);
+  assert.equal(f.api.rows().filter(row => row.name === '走江踏浪').length, 1);
+  assert.equal(f.automationInput('schedule.riverPass').getAttribute('aria-checked'), 'true');
+  const box = f.node('activities-list');
+  assert.match(box.textContent, /走江冲分建议/); assert.match(box.textContent, /累计 320 分/);
+  assert.equal(box.querySelectorAll('[data-activity-run]').length, 2);
+  assert.equal(box.querySelectorAll('[data-auto-task]').length, 0);
+  assert(!f.state.calls.some(call => call.route === '/api/activities/run'));
+});
+
+await test('走江面板核对棋盘后本地推演，刷新后不沿用上一步的建议', async () => {
+  const f = fixture(), now = f.activities.serverNow;
+  const id = 'river:3:' + (now - 10);
+  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100,
+    taskKeys: [], automation: { key: 'activityAutomation.river', enabled: false } }];
+  const input = riverPlannerInput(riverScreens()[2], riverTestConfig, 0, 1);
+  f.activities.status = { [id]: { lines: [], boardInput: input } };
+  await f.api.refresh(); f.api.select(id);
+  const box = f.node('activities-list');
+  const advise = () => box.querySelector('.river-advice').textContent;
+  const calculate = () => box.querySelector('.river-planner').querySelectorAll('button').find(b => b.textContent.includes('推演下一步'));
+  assert.equal(box.querySelector('.river-board').children.length, 40);
+  assert.equal(advise(), '');
+  const before = f.state.calls.length;
+  const boss = () => box.querySelectorAll('.river-target').find(b => b.textContent.includes('17'));
+  boss().onclick(); assert.equal(boss().textContent,'←17');
+  calculate().onclick();
+  assert.match(advise(), /仅预演.*李追远.*第2列.*49 种/);
+  boss().onclick(); assert.equal(advise(), '');
+  calculate().onclick(); assert.equal(f.state.calls.length, before, '试算不调用游戏或后台');
+  input.stamina = 1;
+  input.battlefield.push({ name: '邪祟', hp: 6, maxHp: 20, index: 27 });
+  await f.api.refresh();
+  assert.equal(advise(), '');
+  calculate().onclick();
+  assert.match(advise(), /建议：.*第3列/);
+  assert(!f.state.calls.some(call => call.method === 'POST'));
+});
+
+await test('走江相邻回合复核后重算；移动大型目标、错误血量和跨账号刷新都有独立处理', async () => {
+  const f = fixture(), now = f.activities.serverNow, id = 'river:6:' + (now-5);
+  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-5, endTime: now+90,
+    taskKeys: [], automation: { key: 'activityAutomation.river', enabled: false } }];
+  const [a,b,c] = riverScreens();
+  const update = async snap => {
+    const stock = new Map([['打雪仗火焰符', 1], ['打雪仗冰冻符', 6]]);
+    const boardInput = riverPlannerInput({ itemUse: [], ...snap }, riverTestConfig, 2, 1, stock);
+    f.activities.status = { [id]: { lines: [], boardInput } };
+    await f.api.refresh(); f.api.select(id);
+  };
+  const box = f.node('activities-list');
+  const advice = () => box.querySelector('.river-advice').textContent;
+  const review = () => box.querySelector('.river-review').textContent;
+  const calculate = () => box.querySelector('.river-planner').querySelectorAll('button').find(b => b.textContent.includes('推演下一步')).onclick();
+  await update(a);
+  box.querySelectorAll('.river-target').find(btn => btn.textContent === '29').onclick();
+  calculate();
+  await update(a);
+  assert.match(review(), /回合尚未推进/);
+  await update(b);
+  assert.match(review(), /复核相符.*58 分.*第2列前排.*闪电优先/);
+  assert.match(advice(), /建议：/);
+  assert.match(box.textContent, /←23/);
+  let file, saved;
+  f.context.Blob = Blob;
+  f.context.URL = { createObjectURL(blob) { file = blob; return 'blob:test'; }, revokeObjectURL() {} };
+  f.context.document.body = f.node('body');
+  f.context.document.createElement = tag => Object.assign(f.node(tag), { click() { saved = this.download; } });
+  box.querySelectorAll('button').find(btn => btn.textContent === '导出两回合回放').onclick();
+  assert.match(saved, /走江回放-1-2/);
+  const json = await file.text();
+  assert.doesNotMatch(json, /merchant-a|account|scope|token|playerId|session|login/);
+  const { frames } = JSON.parse(json);
+  const model = createRiverPlanner();
+  const [first, second] = frames.map(frame => model.decode(frame.input, frame.options));
+  assert.equal(model.compare(first, second).gain, 58);
+  await update(c);
+  assert.match(review(), /复核相符.*第3列后排/);
+  assert.match(box.textContent, /←17/);
+  assert.match(advice(), /49 种/);
+  await update(a); calculate();
+  await update(b);
+  assert.match(review(), /血量/);
+  assert.equal(advice(), '', '未设置占列不能误确认上一轮结果');
+  const threat = { ...c, battlefield: [{ index: 29, name: '邪祟', hp: 200, maxHp: 200 }] };
+  await update(threat); calculate();
+  assert.match(advice(), /对第5列使用火焰符.*1 张/);
+  assert.match(box.textContent, /冰冻符 6 张/);
+  f.context.current = 'merchant-b';
+  await update(threat);
+  assert.equal(review(), ''); assert.equal(advice(), '');
+  assert.match(box.textContent, /导出当前战场/);
+  assert(!f.state.calls.some(call => call.method === 'POST'));
+});
 
 await test('普通活动每期复用一个总开关，保存只修改所选活动且保留细项', async () => {
   const f = lotteryFixture();

@@ -1449,10 +1449,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         }))));
       }
       if (session.client === instance && activityCatalogPushNames.has(name)) {
-        const previousTrade = instance.tradeWindow;
+        const previousTrade = instance.tradeWindow, previousRiver = instance.riverWindow;
         rememberActivityPush(instance, name, body);
         const trade = instance.tradeWindow;
-        if (previousTrade?.period !== trade?.period || previousTrade?.startTime !== trade?.startTime
+        const river = instance.riverWindow;
+        if (previousRiver?.period !== river?.period || previousRiver?.startTime !== river?.startTime
+          || previousRiver?.endTime !== river?.endTime || previousTrade?.period !== trade?.period || previousTrade?.startTime !== trade?.startTime
           || previousTrade?.endTime !== trade?.endTime) {
           const event = `event: activities-changed\ndata: ${JSON.stringify({ account: session.id })}\n\n`;
           for (const stream of streams) if (stream.allAccounts || stream.account === session.id) writeStream(stream, event);
