@@ -300,7 +300,7 @@ try {
     assert.equal(view.settings['heroRaid.enabled'], false);
     assert.equal(view.settings['guildShip.enabled'], false);
     for (const { key } of activityAutomationSettingFields.filter(control => !['heroRaid.enabled', 'guildShip.enabled'].includes(control.key))) {
-      assert.equal(view.settings[key], false, key);
+      assert.equal(view.settings[key], key === 'river.multiplier' ? 1 : key === 'river.reserve' ? 0 : false, key);
     }
     const legacy = ok(await api('activities/settings', null, 'activity-legacy'));
     assert.equal(legacy.revision, 4);
@@ -324,8 +324,8 @@ try {
     const other = ok(await api('settings', null, 'activity-default'));
     const expected = structuredClone(before.settings);
     let current = ok(await api('activities/settings', null, account));
-    for (const { key } of activityAutomationSettingFields) {
-      for (const value of [false, true]) {
+    for (const { key, kind } of activityAutomationSettingFields) {
+      for (const value of kind === 'multiplier' ? [1, 10] : kind === 'number' ? [0, 15] : [false, true]) {
         const saved = ok(await api('activities/settings', {
           key, value, revision: current.revision, baseRevision: current.baseRevision, confirm: true,
         }, account));
@@ -381,6 +381,9 @@ try {
     const payload = { key: 'merchant.enabled', value: false, revision: before.revision, baseRevision: before.baseRevision, confirm: true };
     for (const invalid of [[], { ...payload, key: '__proto__' }, { ...payload, key: 'activityAutomation.__proto__' },
       { ...payload, key: 'resources.allowDiamonds' }, { ...payload, key: 'schedule.merchantTrade' },
+      { ...payload, key: 'river.multiplier', value: 2 }, { ...payload, key: 'river.multiplier', value: '10' },
+      { ...payload, key: 'river.reserve', value: -1 }, { ...payload, key: 'river.reserve', value: 1.5 },
+      { ...payload, key: 'river.reserve', value: true }, { ...payload, key: 'river.enabled', value: 1 },
       { ...payload, key: 'schedule.beautyUnknown' }, { ...payload, key: 'schedule.beautyVotes', value: 'true' },
       { ...payload, key: 'activityAutomation.unknown' }, { ...payload, value: 'false' }, { ...payload, value: 0 },
       { ...payload, value: null }, { ...payload, value: undefined }, { ...payload, confirm: false },

@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { defaultSettings, hasExtraWork, migrateSettingsVersion } from '../src/automation-settings.mjs';
+import { runLoop } from '../src/loop.mjs';
+import { runRiverAuto } from '../src/river-auto.mjs';
+import { loadRiverAuto } from '../src/river-batch.mjs';
+import { riverOpening, riverMidgame, riverTestConfig } from './fixtures/river-screens.mjs';
+
+const directory = mkdtempSync(join(tmpdir(), 'river-auto-'));
+const oldDirectory = process.env.CW_DATA_DIR;
+process.env.CW_DATA_DIR = directory;
+const config = structuredClone(riverTestConfig);
+config.tables.SnowBallParamCfg.data[0].tenfoldCostScore = 4000;
+let sequence = 0;
+const create = (snapshot = riverOpening()[0]) => {
+  const settings = defaultSettings(), owner = 'test-' + ++sequence;
+  settings.river.enabled = true;
+  const client = new EventEmitter();
+  client.setMaxListeners(30);
+  const time = Math.floor(Date.now() / 1000);
+  const detail = { bestScore: 0, totalScore: 0, todayScore: 0, session: snapshot && { multiplier: 1, snapshot } };
+  const calls = [], writes = [];
+  Object.assign(client, { connected: true, riverWindow: { period: 1, startTime: time - 5, endTime: time + 3600 },
+    stamina: 20, items: [], async request(name, body, response, timeout, beforeSend) {
+      calls.push(name);
+      if (name === 'AllResourceRequest') return { list: [{ res: 7, amount: client.stamina }] };
+      if (name === 'SnowballDetailRequest') return detail;
+      if (name === 'AllItemRequest') return { items: client.items };
+      client.before?.();
+      beforeSend();
+      writes.push([name, body]);
+      return client.write(name, body);
+    }, write: () => ({ snapshot: detail.session?.snapshot }) });
+  const run = () => runRiverAuto(client, config, { owner, enabled: () => true, getSettings: () => settings });
+  return { client, settings, detail, owner, calls, writes, run };
+};
+const originalNow = Date.now;
+try {
+  const old = defaultSettings();
+  delete old.river;
+  old.activityAutomation.river = true;
+  assert.deepEqual(migrateSettingsVersion(old, 86).river, defaultSettings().river);
+  const off = create();
+  off.settings.river.enabled = false;
+  off.settings.activityAutomation.river = true;
+  await off.run();
+  off.settings.river.enabled = true;
+  assert(hasExtraWork(off.settings));
+  off.client.riverWindow.endTime -= 3601;
+  await off.run();
+  assert.deepEqual(off.calls, []);
+  for (const change of [g => { g.settings.river.enabled = false; }, g => { g.client.connected = false; },
+    g => { g.settings.river.reserve = 50; }, g => { g.client.riverWindow.period++; }]) {
+    const g = create();
+    g.client.before = () => change(g);
+    await assert.rejects(g.run, /变化/);
+    assert.equal(g.writes.length, 0);
+    assert.equal(loadRiverAuto(g.owner), null);
+  }
+  const ten = create(null);
+  Object.assign(ten.settings.river, { multiplier: 10, reserve: 11 });
+  ten.detail.bestScore = 4000;
+  await ten.run();
+  assert.equal(ten.writes.length, 0);
+  ten.client.stamina++;
+  ten.client.write = (_, { multiplier }) => ({ session: ten.detail.session = { multiplier, snapshot: riverOpening()[0] } });
+  await ten.run();
+  assert.deepEqual(ten.writes, [['SnowballStartRequest', { multiplier: 10 }]]);
+  ten.settings.river.multiplier = 1;
+  await ten.run();
+  assert.equal(ten.writes.length, 1);
+  const last = create(riverOpening()[2]);
+  last.client.riverWindow.endTime = Math.floor(Date.now() / 1000) + 3;
+  await last.run();
+  assert.equal(last.writes[0][1].toIndex, 1, '结束前最后一步优先拿击杀分，不再追求新伙伴');
+  const stale = create();
+  stale.client.write = () => { throw Error('timeout'); };
+  await assert.rejects(stale.run, /timeout/);
+  stale.client.stamina++;
+  assert.match((await stale.run()).reason, /核对/);
+  assert.equal(stale.writes.length, 1);
+  stale.detail.session.snapshot = riverOpening()[1];
+  stale.client.write = () => ({ snapshot: riverOpening()[2], scoreGain: 41 });
+  await stale.run();
+  assert.deepEqual(stale.writes[1][1], riverOpening()[1].operation);
+  const danger = { ...riverOpening()[1], battlefield: [{ index: 29, name: '小怪', hp: 50, maxHp: 50 }] };
+  const g = create(danger);
+  g.settings.river.stopBeforeLoss = true;
+  assert.match((await g.run()).reason, /失守/);
+  assert.equal(g.writes.length, 0);
+  g.settings.river.stopBeforeLoss = false;
+  g.client.write = () => ({ failed: true, scoreGain: 40 });
+  await g.run();
+  g.detail.session = null;
+  g.client.write = () => ({ session: { multiplier: 1, snapshot: riverOpening()[0] } });
+  await g.run();
+  assert.deepEqual(g.writes.map(w => w[0]), ['SnowballOpRequest', 'SnowballStartRequest']);
+  for (const [kind, itemId, column] of [['ice', '打雪仗冰冻符', 0], ['fire', '打雪仗火焰符', 4]]) {
+    const t = create(danger);
+    Object.assign(t.settings.river, { allowItems: true, stopBeforeLoss: true, [kind]: true });
+    await t.run();
+    assert.equal(t.writes.length, 0);
+    t.client.items = [{ itemId, num: 1 }];
+    await t.run();
+    await t.run();
+    assert.deepEqual(t.writes, [['SnowballUseItemRequest', { itemName: itemId, column }]]);
+  }
+  const denied = create(danger);
+  Object.assign(denied.settings.river, { allowItems: true, fire: true });
+  denied.client.items = [{ itemId: '打雪仗火焰符', num: 1 }];
+  denied.client.write = () => { throw Object.assign(Error('拒绝'), { prompt: {} }); };
+  await assert.rejects(denied.run, /拒绝/);
+  denied.client.write = () => ({ failed: true, scoreGain: 40 });
+  await denied.run();
+  assert.deepEqual(denied.writes.map(w => w[0]), ['SnowballUseItemRequest', 'SnowballOpRequest']);
+  for (const frames of [riverOpening(), riverMidgame()]) {
+    const r = create(frames[0]);
+    for (const [i, frame] of frames.slice(0, -1).entries()) {
+      const next = frames[i + 1];
+      r.client.write = () => ({ snapshot: r.detail.session.snapshot = next, scoreGain: next.score - frame.score });
+      await r.run();
+      // 第12回合同时考虑大怪向左跨列；新走法在两种顺序下仍能拿到5分，和旧换位的站位不同。
+      const expected = frame.round === 12 ? { fromZone: 2, fromIndex: 0, toIndex: 5 } : frame.operation;
+      assert.deepEqual(r.writes.at(-1), ['SnowballOpRequest', expected], '回放第 ' + frame.round + ' 回合');
+    }
+    assert(loadRiverAuto(r.owner).frames.every(frame => frame.scoreMatched));
+  }
+  // 真实挂机入口：不打开网页、不启用任何领奖任务。模拟时间，让调度器跨过五步与饮料恢复点。
+  const loop = create(null), stop = new AbortController();
+  const frames = riverOpening();
+  loop.client.stamina = 6;
+  let clock = Date.now(), queued = false, sleeps = 0, restored = false;
+  Date.now = () => clock;
+  loop.client.write = name => {
+    assert(queued);
+    if (name === 'SnowballStartRequest') return { session: loop.detail.session = { multiplier: 1, snapshot: frames[0] } };
+    assert.equal(name, 'SnowballOpRequest');
+    const round = loop.detail.session.snapshot.round;
+    const next = frames[round] ?? { ...frames.at(-1), round: round + 1, score: 204 + 40 * (round - 5) };
+    loop.client.stamina--;
+    return { snapshot: loop.detail.session.snapshot = next, scoreGain: 40 };
+  };
+  await runLoop(loop.client, {}, { config, player: { level: 40, worldId: 1, playerId: 9991 }, riverOwner: loop.owner,
+    rounds: 0, allowMutate: true, stop: stop.signal, everyMs: 120000, getSettings: () => loop.settings, isEnabled: () => false,
+    schedule: async work => { assert(!queued); queued = true; try { return await work(); } finally { queued = false; } },
+    sleep: async ms => {
+      assert(!queued && ++sleeps < 20);
+      if (loop.client.stamina === 0 && ms >= 50000) { restored = true; loop.client.stamina++; }
+      clock += ms;
+    }, onStep(entry) {
+      if (entry.taskKey !== 'river.enabled') return;
+      if (entry.error) throw Error(entry.error);
+      if (loop.writes.length === 8) stop.abort();
+    } });
+  assert(restored);
+  assert.equal(loop.writes.length, 8);
+  assert.equal(loadRiverAuto(loop.owner).frames.length, 7);
+  console.log('走江后台测试通过：旧配置、暂停与换期、倍率与保留量、掉线核对、道具、失败重开、10 步回放及无人值守调度。');
+} finally {
+  Date.now = originalNow;
+  if (oldDirectory === undefined) delete process.env.CW_DATA_DIR; else process.env.CW_DATA_DIR = oldDirectory;
+  rmSync(directory, { recursive: true, force: true });
+}

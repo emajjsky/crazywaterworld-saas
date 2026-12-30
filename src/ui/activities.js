@@ -323,6 +323,17 @@ function renderActivityDetail() {
   if (isRiverActivity(row)) {
     const input = active && activitiesData.status?.[row.id]?.boardInput;
     const running = riverBatch?.account === current && riverBatch.id === row.id;
+    const auto = activityAutomationOwner === current && activityAutomationData?.settings?.['river.enabled'];
+    const debug = el('details', 'activity-guide');
+    debug.appendChild(el('summary', null, '手动推演与校准（仅供排查）'));
+    if (auto && active) {
+      const state = activitiesData.status?.[row.id];
+      const bar = el('div', 'river-bar river-review'), refresh = smallButton('刷新战场');
+      refresh.onclick = refreshActivities;
+      bar.append(el('span', null, state?.riverRunning ? ('后台自动走江 · ' + (state.riverStatus || '等待调度'))
+        : '自动走江已配置，账号开始挂机后执行。'), refresh);
+      box.appendChild(bar);
+    }
     if (running) {
       const run = riverBatch, bar = el('div', 'river-bar river-review');
       const stop = smallButton(run.stop ? '正在停止…' : '停止校准', true);
@@ -331,7 +342,9 @@ function renderActivityDetail() {
       bar.setAttribute('role', 'status');
       bar.append(el('span', null, run.message), stop);
       box.appendChild(bar);
-    } else if (input) renderRiverPlanner(box, input, row);
+    } else if (auto) {
+      riverReview = null;
+    } else if (input) renderRiverPlanner(debug, input, row);
     else if (active) {
       riverReview = null;
       const calibration = activitiesData.status?.[row.id]?.calibration;
@@ -344,14 +357,13 @@ function renderActivityDetail() {
         section.append(el('p', null, '当前角色没有进行中的对局。你可以在网页上开启 1 倍对局，不需要在电脑上打开游戏。'),
           riverCalibrationButton(row, calibration));
       } else section.appendChild(el('p', 'dim', calibration?.reason || '尚未读取到完整战场，请刷新活动并核对下方的进度提示。'));
-      box.appendChild(section);
-    } else if (activitiesData?.catalogOnly || row.settingsOnly) {
-      box.appendChild(el('p', 'dim', '走江网页校准需要连接所选角色并同步当前期次。'));
+      debug.appendChild(section);
     }
+    if (active && !running && !auto) box.appendChild(debug);
     const replays = running ? [] : (activitiesData?.status?.[row.id]?.replays ?? []);
     for (const replay of replays) {
       const owner = current, bar = el('div', 'river-bar river-review');
-      const name = replay.mode === 'batch' ? '自动校准' : '单步校准';
+      const name = replay.mode === 'auto' ? '后台挂机' : replay.mode === 'batch' ? '自动校准' : '单步校准';
       const save = smallButton('导出' + name + '回放');
       save.onclick = () => {
         if (owner === current && selectedActivity === row.id && activitiesData?.status?.[row.id]?.replays?.includes(replay)) {
@@ -371,7 +383,7 @@ function renderActivityDetail() {
       '你可以在开局时用李追远击破密卷和血瓷瓶，并在休息区留出空位。李追远升到二级、四级时，每轮的符纸数量分别增至两张、四张。',
       '秦璃的闪电能攻击整列敌人。你可以优先让她防守敌人密集的列，合成前要确认原来的列仍有人防守。',
       '单列即将失守时，火焰符可以清空整列；多列同时告急时，冰冻符可以为全队争取一轮输出。十倍模式也会消耗十倍的饮料和道具。',
-      '自动挂机只领取奖励，不会开局、购买体力或使用道具。',
+      '后台会根据每一步的实际结果重新选择走法。自动领奖与自动走江互不影响，系统不会用钻石购买饮料。',
     ]) guide.appendChild(el('p', 'dim', tip));
     box.appendChild(guide);
   }
@@ -951,18 +963,52 @@ function renderActivityAutomation(box, row) {
     return;
   }
   const controls = activityAutomationData.controls.filter(control => control.key === row.automation?.key
+    || (isRiverActivity(row) && control.key === 'activityAutomation.river')
     || control.taskKeys.some(key => row.taskKeys?.includes(key)));
   if (!controls.length) return;
   const section = el('div', 'activity-settings');
   for (const control of controls) {
-    const mainLabel = controls.length === 1 ? '开启自动挂机' : control.label + ' · 开启自动挂机';
+    const river = control.key === 'activityAutomation.river';
+    const mainLabel = river ? '自动领奖' : controls.length === 1 ? '开启自动挂机' : control.label + ' · 开启自动挂机';
+    const awards = river && el('div', 'river-subsettings');
+    const play = river && el('div', 'river-subsettings');
     for (const setting of [{ ...control, label: mainLabel }, ...(control.fields ?? [])]) {
       if (setting.key === 'schedule.riverScore' && activitiesData?.status?.[row.id]?.hasScoreTiers === false
         && !activityAutomationData.settings[setting.key]) continue;
       if (setting.key === 'schedule.snowballFree' && !activityAutomationData.settings[setting.key]) continue;
       const field = el('label', 'activity-auto');
-      const toggle = component('ui-event-switch');
+      const target = !river || [control.key, 'river.enabled'].includes(setting.key) ? section
+        : setting.key.startsWith('schedule.') ? awards : play;
       const enabled = activityAutomationData.settings[setting.key];
+      if (setting.kind === 'number' || setting.kind === 'multiplier') {
+        const multiple = setting.kind === 'multiplier';
+        const input = el(multiple ? 'select' : 'input', 'river-reserve');
+        if (multiple) {
+          for (const value of [1, 10]) {
+            const option = el('option', null, value + ' 倍');
+            option.value = String(value);
+            input.appendChild(option);
+          }
+        } else {
+          input.type = 'number'; input.min = '0'; input.max = '9999'; input.step = '1';
+        }
+        input.value = String(enabled);
+        input.dataset.activityAutomation = setting.key;
+        input.setAttribute('aria-label', setting.label);
+        input.disabled = savingActivityAutomation.has(account);
+        input.onchange = () => {
+          const value = Number(input.value);
+          if (account !== current || input.disabled || value === enabled || !input.value || !Number.isSafeInteger(value)
+            || value < 0 || value > 9999) { input.value = String(enabled); return; }
+          return saveActivityAutomation(setting.key, value);
+        };
+        field.append(el('span', null, setting.label), input);
+        if (!multiple) field.appendChild(el('span', null, '瓶'));
+        field.appendChild(makeHelpTip(setting.label, setting.help));
+        target.appendChild(field);
+        continue;
+      }
+      const toggle = component('ui-event-switch');
       toggle.dataset.activityAutomation = setting.key;
       toggle.setAttribute('aria-label', setting.label);
       setTaskSwitch(toggle, enabled);
@@ -972,7 +1018,19 @@ function renderActivityAutomation(box, row) {
       };
       field.append(toggle, el('span', null, setting.label));
       if (setting.help) field.appendChild(makeHelpTip(setting.label, setting.help));
-      section.appendChild(field);
+      target.appendChild(field);
+      if (river && setting.key === control.key) section.appendChild(awards);
+      if (setting.key === 'river.enabled') section.appendChild(play);
+    }
+    if (river) {
+      const values = activityAutomationData.settings;
+      if (values[control.key] && !control.taskKeys.some(key => values['schedule.' + key])) {
+        awards.appendChild(el('p', 'dim', '你尚未选择要领取的奖励，后台暂不执行领奖。'));
+      }
+      if (values['river.allowItems'] && !values['river.ice'] && !values['river.fire']) {
+        play.appendChild(el('p', 'dim', '你尚未选择允许使用的道具，后台不会消耗符纸。'));
+      }
+      play.appendChild(el('p', 'dim', '后台每步都会重读战场。饮料不足时，系统会等待恢复，不用钻石补购。'));
     }
   }
   const status = el('p', 'dim', savingActivityAutomation.has(account) ? '正在保存…' : activityAutomationStatus);

@@ -271,7 +271,7 @@ function fixture() {
           assert.equal(payload.baseRevision, previous.baseRevision);
           assert.equal(payload.confirm, true);
           assert(activityAutomationSettingFields.some(field => field.key === payload.key));
-          assert.equal(typeof payload.value, 'boolean');
+          assert.equal(typeof payload.value, typeof previous.settings[payload.key]);
           const next = clone(previous);
           next.settings[payload.key] = payload.value;
           next.revision++;
@@ -1302,7 +1302,17 @@ await test('走江可离线预设，复开后复用设置，不重复显示开�
   f.context.snapshot.connected = false;
   await f.api.refresh(); f.api.select('river');
   assert.equal(f.node('activity-kind').textContent, '周期');
-  assert.equal(f.automationControls().length, 4);
+  assert.equal(f.automationControls().length, 11);
+  assert.equal(f.automationInput('activityAutomation.river').getAttribute('aria-label'), '自动领奖');
+  for (const [key, value] of [['river.multiplier', 10], ['river.reserve', 7]]) {
+    const input = f.automationInput(key);
+    input.value = String(value);
+    await input.onchange();
+    assert.equal(f.automationSaved.get('merchant-a').settings[key], value);
+  }
+  await f.clickAutomation('river.enabled');
+  assert.equal(f.automationSaved.get('merchant-a').settings['activityAutomation.river'], false);
+  assert.equal(f.state.confirmations.length, 0);
   await f.clickAutomation('schedule.riverPass');
   await f.clickAutomation('activityAutomation.river');
   assert(f.automationSaved.get('merchant-a').settings['schedule.riverPass']);
@@ -1318,6 +1328,8 @@ await test('走江可离线预设，复开后复用设置，不重复显示开�
   assert.equal(f.automationInput('schedule.riverPass').getAttribute('aria-checked'), 'true');
   const box = f.node('activities-list');
   assert.match(box.textContent, /走江冲分建议/); assert.match(box.textContent, /累计 320 分/);
+  assert.doesNotMatch(box.textContent, /网页校准|确认开局/);
+  assert.match(box.textContent, /自动走江已配置/);
   assert.equal(box.querySelectorAll('[data-activity-run]').length, 2);
   assert.equal(box.querySelectorAll('[data-auto-task]').length, 0);
   assert(!f.state.calls.some(call => call.route === '/api/activities/run'));

@@ -1,0 +1,173 @@
+import { rewardData } from './missing-rewards.mjs';
+import { openRiverPeriod, riverId } from './river-period.mjs';
+import { createRiverPlanner, riverPlannerInput } from './river-planner.mjs';
+import { loadRiverAuto, saveRiverAuto } from './river-batch.mjs';
+
+const planner = createRiverPlanner();
+const valid = n => Number.isSafeInteger(n) && n >= 0;
+const names = { ice: '打雪仗冰冻符', fire: '打雪仗火焰符' };
+const wait = (reason, delay = 60000) => ({ skipped: true, reason, delay });
+
+// 大怪没有占列字段。对单格和左右延伸的合理排法做保守比较，不能盖住另一目标。
+function layouts(board) {
+  const variants = [board];
+  for (const side of [-1, 1]) {
+    const occupied = new Set(board.cells.map(c => c.index));
+    const cells = board.cells.map(c => c.name === '大怪' && c.x + side >= 0 && c.x + side < 5
+      && !occupied.has(c.index + side) ? { ...c, side } : c);
+    if (cells.some(c => c.side)) variants.push({ ...board, cells });
+  }
+  return variants;
+}
+
+// 下一次调度先回读真实战场再决策。连接更换、自然恢复、积分跨日都不是重发同一步的理由。
+function advanced(pending, session) {
+  if (pending.action === 'start') return !!session?.snapshot;
+  if (!session) return pending.action === 'step';
+  const current = session.snapshot;
+  if (!valid(current.round) || !valid(current.score)) return false;
+  if (current.round > pending.round) return true;
+  if (current.round < pending.round) return false;
+  if (pending.action === 'step') return false;
+  return (pending.action === 'ice' && current.frozen) || current.itemUse?.some(item =>
+    item.itemId === names[pending.action] && item.usedCount > pending.used);
+}
+
+export async function runRiverAuto(client, config, { owner, enabled, getSettings }) {
+  const now = () => (Date.now() + (client.serverClockOffsetMs || 0)) / 1000;
+  const period = openRiverPeriod(client, now());
+  const pref = getSettings()?.river;
+  if (!owner || !period || !enabled() || !client.connected || pref?.enabled !== true) return wait('自动走江未启用或活动未开放');
+  const id = riverId(period), original = JSON.stringify(pref);
+  const check = () => {
+    const active = openRiverPeriod(client, now());
+    if (!client.connected || !active || riverId(active) !== id || !enabled() || JSON.stringify(getSettings()?.river) !== original) {
+      throw Object.assign(Error('走江期次、连接或挂机设置已变化'), { notSent: true });
+    }
+  };
+  const ask = async (name, body = {}, beforeSend = check) => {
+    check();
+    return rewardData(await client.request(name + 'Request', body, name + 'Response', 15000, beforeSend));
+  };
+  const params = config?.tables?.SnowBallParamCfg?.data?.[0];
+  if (!valid(pref.reserve) || ![1, 10].includes(pref.multiplier) || params?.actionCostStamina !== 1
+    || params.actionScore !== 40 || !config.tables.SnowBallPartnerCfg?.data?.length) return wait('走江消耗或伙伴配置不完整');
+  const resources = await ask('AllResource');
+  const amounts = resources?.list?.filter(r => r.res === 7);
+  const stamina = amounts?.length === 1 ? amounts[0].amount : null;
+  if (!valid(stamina)) return wait('能量饮料尚未同步');
+  const detail = await ask('SnowballDetail');
+  check();
+  const session = detail?.session;
+  if (![detail?.bestScore, detail?.totalScore, detail?.todayScore].every(valid) || (session && !session.snapshot)) {
+    return wait('本期走江进度尚未同步');
+  }
+  const previous = loadRiverAuto(owner);
+  const record = previous?.activityId === id ? previous : { activityId: id, frames: [], mode: 'auto', format: 'river-replay-v1' };
+  if (record.pending) {
+    if (!advanced(record.pending, session)) return wait('上次走江操作尚未反映在战场中，后台会继续核对', 15000);
+    const last = record.frames.at(-1);
+    if (last) {
+      last.readback = { round: session?.snapshot.round, score: session?.snapshot.score, stamina };
+      last.verified = !!last.executed && (session ? last.executed.round === last.readback.round
+        && last.executed.score === last.readback.score : last.executed.failed);
+    }
+    delete record.pending;
+    saveRiverAuto(owner, record);
+  }
+  if (record.rejected && (!session || record.rejected.round !== session.snapshot.round)) delete record.rejected;
+  const tenfold = pref.multiplier === 10 && valid(params.tenfoldCostScore) && params.tenfoldCostScore > 0
+    && detail.bestScore >= params.tenfoldCostScore;
+  const multiplier = session ? session.multiplier : tenfold ? 10 : 1;
+  if (![1, 10].includes(multiplier) || multiplier > pref.multiplier) return wait('当前对局倍率超出设置，系统不会超额消耗饮料');
+  if (stamina - pref.reserve < multiplier) return wait(`现有 ${stamina} 瓶，保留 ${pref.reserve} 瓶，等待饮料恢复`);
+
+  let request = 'SnowballStart', body = { multiplier }, action = 'start', label = `开启 ${multiplier} 倍对局`;
+  let frame, input, used;
+  if (session) {
+    const snapshot = session.snapshot;
+    input = riverPlannerInput(snapshot, config, stamina, multiplier);
+    if (!input || !valid(input.round) || !valid(input.score) || input.partner.length > 10 || input.battlefield.length > 30
+      || !Array.isArray(snapshot.itemUse) || typeof snapshot.frozen !== 'boolean'
+      || input.battlefield.some(c => !['小怪', '大怪', '男信物', '女信物'].includes(c.name))) return wait('战场数据不完整或出现未知目标');
+    const unlocked = valid(params.secondRestUnlockScore) && Math.max(input.score, detail.bestScore) >= params.secondRestUnlockScore;
+    const options = { field: 0, team: 0, capacity: Math.max(input.rest.length, unlocked ? 2 : 1), spans: {} };
+    const board = planner.decode(input, options);
+    // 只剩一次行动且活动结束前无法自然恢复下一步时，不再为将来的伙伴牺牲眼前击杀分。
+    const seconds = period.endTime - now();
+    const turns = Math.floor((stamina - pref.reserve) / multiplier);
+    const possibleRecovery = Math.ceil(seconds / 1800);
+    const finalStep = seconds < 5 || (turns === 1 && stamina - pref.reserve + possibleRecovery < multiplier * 2);
+    const search = { variants: layouts(board), finalStep };
+    let plan = planner.choose(board, search);
+    if (!plan.best && plan.checked && pref.allowItems === true && (pref.ice || pref.fire)) {
+      const bag = await ask('AllItem');
+      check();
+      const stock = new Map();
+      for (const [kind, itemId] of Object.entries(names)) {
+        const rows = bag?.items?.filter(r => r.itemId === itemId);
+        if (pref[kind] === true && !record.rejected?.items.includes(kind) && rows?.length === 1 && valid(rows[0].num)) {
+          stock.set(itemId, rows[0].num);
+        }
+      }
+      input = riverPlannerInput(snapshot, config, stamina, multiplier, stock);
+      board.items = input.items;
+      plan = planner.choose(board, search);
+    }
+    if (plan.rescue) {
+      const item = plan.rescue;
+      action = item.kind;
+      used = input.items[action].used;
+      label = item.action;
+      request = 'SnowballUseItem';
+      body = { itemName: names[action], column: item.column };
+    } else {
+      if (!plan.checked) return wait('当前战场没有可执行的合法操作');
+      if (!plan.best && pref.stopBeforeLoss) return wait('预计防线将失守，系统按设置暂停本局并定时重新推演');
+      const choice = plan.best ?? plan.fallback;
+      request = 'SnowballOp';
+      action = 'step';
+      label = choice.action;
+      body = planner.operation(input, options, choice.move);
+      frame = { predicted: { gain: (input.base + choice.score) * multiplier, safe: !!plan.best, safeNext: choice.safeNext, checked: plan.checked } };
+    }
+    frame = { ...frame, input, options, action: label, operation: body };
+  }
+
+  // 在客户端真正取得发送权时落盘；排队期间关闭、被顶号或跨期都不会发出旧动作。
+  const beforeSend = () => {
+    check();
+    if (action === 'start') record.frames = [];
+    if (frame) record.frames = [...record.frames.slice(-11), frame];
+    record.pending = { action, round: input?.round, used };
+    record.message = `${label}，等待战场回读`;
+    saveRiverAuto(owner, record);
+  };
+  let reply;
+  try { reply = await ask(request, body, beforeSend); }
+  catch (error) {
+    if (error.prompt && record.pending) {
+      // 已明确拒绝的道具在本回合不再申请，下一次可改用其他道具或执行保分走法。
+      if (action === 'ice' || action === 'fire') {
+        record.rejected ??= { round: input.round, items: [] };
+        record.rejected.items.push(action);
+      }
+      delete record.pending;
+      record.message = '游戏拒绝本次操作，后台稍后重新读取战场';
+      saveRiverAuto(owner, record);
+    }
+    throw error;
+  }
+  const actual = action === 'start' ? reply?.session?.snapshot : reply?.snapshot;
+  if (!actual && !(action === 'step' && reply?.failed)) return wait('走江回包不完整，后台将重新读取战场', 10000);
+  const gain = valid(reply.scoreGain) ? reply.scoreGain : null;
+  if (frame) {
+    frame.executed = { gain, failed: !!reply.failed, round: actual?.round, score: actual?.score };
+    if (frame.predicted) frame.scoreMatched = frame.predicted.gain === gain;
+  }
+  const note = (input ? `第 ${input.round} 回合，` : '') + label + (gain === null ? '' : `，增加 ${gain} 分`)
+    + (reply.failed ? '，本局结束' : valid(actual?.score) ? `，本局 ${actual.score} 分` : '');
+  record.message = note;
+  saveRiverAuto(owner, record);
+  return { ok: true, note, delay: 2000 };
+}

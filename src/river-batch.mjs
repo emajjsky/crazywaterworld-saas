@@ -15,8 +15,11 @@ const file = (owner, mode) => path.join(dataDirectory(), 'river-replays',
   createHash('sha256').update(owner).digest('hex') + '-' + mode + '.json');
 const save = (owner, record) => atomicJson(file(owner, record.mode), record, 0);
 
+export const loadRiverAuto = owner => readJson(file(owner, 'auto'), null);
+export const saveRiverAuto = (owner, record) => atomicJson(file(owner, 'auto'), record, 0);
+
 export function riverReplays(owner, activityId) {
-  return ['batch', 'single'].map(mode => readJson(file(owner, mode), null))
+  return ['auto', 'batch', 'single'].map(mode => readJson(file(owner, mode), null))
     .filter(r => r?.format === 'river-replay-v1' && r.activityId === activityId && r.frames?.length);
 }
 

@@ -18,6 +18,13 @@ export const activityAutomationFields = [
   { key: 'activityAutomation.festivalDaily', label: '每日签到与活跃', taskKeys: ['festivalSign', 'festivalActive', 'festivalActiveRewards'] },
   { key: 'activityAutomation.festivalGifts', label: '每日免费礼包', taskKeys: ['festivalGifts', 'festivalFreeGift', 'compassDaily', 'compassAdGift'] },
   { key: 'activityAutomation.river', label: '走江踏浪', taskKeys: riverTasks, fields: [
+    { key: 'river.enabled', label: '自动走江活动', taskKeys: [], help: '与领奖独立。账号挂机期间，后台会自动开局、续局和逐步推演；关闭网页不影响运行。' },
+    { key: 'river.multiplier', label: '使用倍率', kind: 'multiplier', taskKeys: [], help: '新局按所选倍率开启。未达十倍门槛时先用一倍；已有一倍局继续完成，不会自动接管超出所选倍率的对局。' },
+    { key: 'river.reserve', label: '保留能量饮料', kind: 'number', taskKeys: [], help: '系统只使用超出保留量的饮料，余量不足一步时会等待恢复。' },
+    { key: 'river.allowItems', label: '允许使用走江道具', taskKeys: [], help: '只有普通走法都无法守住防线时，系统才会尝试下方选中的道具。' },
+    { key: 'river.ice', label: '冰冻符', taskKeys: [] },
+    { key: 'river.fire', label: '火焰符', taskKeys: [] },
+    { key: 'river.stopBeforeLoss', label: '失败前自动停止', taskKeys: [], help: '开启后，系统在没有安全解时保留当前对局；关闭后，系统会尽量多拿击杀分，结算后再开新局。' },
     { key: 'schedule.riverPass', label: '领取达标战令奖励', taskKeys: ['riverPass'], help: '系统只领取已解锁档位，不会购买战令。' },
     { key: 'schedule.riverHelp', label: '领取免费及广告助力', taskKeys: ['riverHelp'], help: '系统只领取本期开放的免费和可用广告礼包，不购买体力。' },
     { key: 'schedule.riverScore', label: '领取独立积分奖励', taskKeys: ['riverScore'], help: '仅在本期存在独立积分奖励表时生效，战令另行领取。' },

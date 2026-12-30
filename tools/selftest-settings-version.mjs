@@ -857,6 +857,7 @@ try {
       expected.resourceFields.autoUpgrade = false;
       expected.schedule.expedition = false;
       expected.expedition = defaultSettings().expedition;
+      expected.river = defaultSettings().river;
       expected.schedule.onlineRewards = false;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       Object.assign(expected.farm, { plantingEnabled: false, plantMode: 'demand', seedFactory: false, speedUpSources: [] });
@@ -1004,7 +1005,7 @@ try {
     assert.equal(importAutomationSettings(exportAutomationSettings(migrated)).homeland.useBottlesForSpace, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 86);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 87);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

@@ -166,55 +166,72 @@ export function createRiverPlanner() {
     if (move.upgrade) return `将${from}的${who}拖到${to}，合成为${move.upgrade.power}`;
     return `将${from}的${who}${move.kind}到${to}`;
   }
-  function normalMoves(board) {
-    let best = null, checked = 0;
+  // 自动对局会把大怪的可能占列和两种攻击顺序一起比较。每轮只兑现第一步，
+  // 新刷目标不进入估值；下一步拿到真实快照后重新搜索，不执行旧预测的后续动作。
+  function normalMoves(board, variants, finalStep) {
+    let best = null, fallback = null, checked = 0;
+    const replies = new Map();
+    function continuation(next) {
+      // 前排、后排与休息区都参与去重；顺序相同的输出不重复展开整棵子树。
+      const key = [lineup(next), bench(next), next.cells.map(c => [c.index, c.side, c.hp].join(':')).join(',')].join('|');
+      if (replies.has(key)) return replies.get(key);
+      let follow = -Infinity;
+      for (const reply of moves(next)) {
+        const a = step(next, reply), b = step(next, reply, true);
+        if (!a.breaches.length && !b.breaches.length) follow = Math.max(follow, Math.min(evaluate(a), evaluate(b)));
+      }
+      replies.set(key, follow);
+      return follow;
+    }
     for (const move of moves(board)) {
       checked++;
-      const outcomes = [step(board, move), step(board, move, true)];
-      if (outcomes.some(result => result.breaches.length)) continue;
+      const outcomes = variants.flatMap(v => [step(v, move), step(v, move, true)]);
+      const score = Math.min(...outcomes.map(o => o.score));
+      const safe = outcomes.filter(o => !o.breaches.length).length;
+      if (safe !== outcomes.length) {
+        // 不提前停局时，先争取存活机会，再最大化本步保底击杀分。
+        if (!fallback || safe > fallback.safe || (safe === fallback.safe && score > fallback.score)) {
+          fallback = { move, safe, score, action: describe(move), safeNext: false };
+        }
+        continue;
+      }
       let utility = Infinity, safeNext = true;
       for (const first of outcomes) {
-        let follow = -Infinity;
-        for (const reply of moves(first.next)) {
-          const a = step(first.next, reply), b = step(first.next, reply, true);
-          if (a.breaches.length || b.breaches.length) continue;
-          follow = Math.max(follow, Math.min(evaluate(a), evaluate(b)));
-        }
+        const follow = finalStep ? 0 : continuation(first.next);
         if (!Number.isFinite(follow)) safeNext = false;
-        utility = Math.min(utility, evaluate(first) + (Number.isFinite(follow) ? 0.75 * follow : 0));
+        utility = Math.min(utility, finalStep ? first.score : evaluate(first) + (Number.isFinite(follow) ? 0.75 * follow : 0));
       }
       if (!best || (safeNext !== best.safeNext ? safeNext : utility > best.utility)) {
-        best = { move, utility, safeNext, action: describe(move),
-          kills: Math.min(...outcomes.map(o => o.kills)), recruits: Math.min(...outcomes.map(o => o.recruits)),
-          score: Math.min(...outcomes.map(o => o.score)) };
+        best = { move, utility, safeNext, action: describe(move), score,
+          kills: Math.min(...outcomes.map(o => o.kills)), recruits: Math.min(...outcomes.map(o => o.recruits)) };
       }
     }
-    return { checked, best };
+    return { checked, best, fallback };
   }
   // 只有普通操作全部失守时才试算单张道具。道具不是普通行动，不能把效果和下一步绑定提交。
-  function rescue(board) {
+  function rescue(board, variants, finalStep) {
     const { items, multiplier, cost, stamina } = board;
     if (!positive(stamina) || !positive(cost) || !positive(multiplier) || stamina < multiplier * cost) return null;
     const available = item => item && Number.isSafeInteger(item.count) && item.count >= multiplier
       && Number.isSafeInteger(item.used) && item.used >= 0 && item.used < item.limit;
     const candidates = [];
     if (available(items?.ice) && !board.frozen) {
-      candidates.push({ kind: 'ice', action: '使用冰冻符', board: { ...board, frozen: true } });
+      candidates.push({ kind: 'ice', action: '使用冰冻符', column: 0, apply: v => ({ ...v, frozen: true }) });
     }
     if (available(items?.fire)) {
       // 只尝试覆盖底线威胁的列。跨列目标只移除一次，不假定火焰符会奖励击杀分。
       const danger = new Set(board.cells.filter(c => !c.gift && c.y === rows - 1).flatMap(c => [c.x, c.x + c.side]));
       for (const x of danger) {
-        const cells = board.cells.filter(c => c.gift || (c.x !== x && c.x + c.side !== x));
-        candidates.push({ kind: 'fire', action: `对第${x+1}列使用火焰符`, board: { ...board, cells } });
+        candidates.push({ kind: 'fire', column: x, action: `对第${x+1}列使用火焰符`,
+          apply: v => ({ ...v, cells: v.cells.filter(c => c.gift || (c.x !== x && c.x + c.side !== x)) }) });
       }
     }
     let best = null;
     for (const candidate of candidates) {
-      const after = normalMoves(candidate.board).best;
+      const after = normalMoves(candidate.apply(board), variants.map(candidate.apply), finalStep).best;
       if (!after) continue;
       if (!best || (after.safeNext !== best.safeNext ? after.safeNext : after.utility > best.utility)) {
-        best = { kind: candidate.kind, action: candidate.action, cost: multiplier, safeNext: after.safeNext, utility: after.utility };
+        best = { kind: candidate.kind, column: candidate.column, action: candidate.action, cost: multiplier, safeNext: after.safeNext, utility: after.utility };
       }
     }
     return best;
@@ -272,9 +289,9 @@ export function createRiverPlanner() {
       action: matches.every(m => m.action === matches[0].action) ? matches[0].action : null,
       order: matches.every(m => m.arrowsFirst === matches[0].arrowsFirst) ? (matches[0].arrowsFirst ? '符纸优先' : '闪电优先') : null };
   }
-  function choose(board) {
-    const result = normalMoves(board);
-    if (!result.best && result.checked) result.rescue = rescue(board);
+  function choose(board, { variants = [board], finalStep = false } = {}) {
+    const result = normalMoves(board, variants, finalStep);
+    if (!result.best && result.checked) result.rescue = rescue(board, variants, finalStep);
     return result;
   }
   // 将模型格还原为本局的真实编号。休息区数组顺序不一定等于协议索引。

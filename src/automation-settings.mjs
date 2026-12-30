@@ -27,7 +27,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 86;
+export const SETTINGS_SCHEMA_VERSION = 87;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS = {
   discountShop: { rules: [], fallbackCheapest: false },
   eventActions: { compassThreshold: 10, compassDrawCount: 10 },
   activityAutomation: activityAutomationDefaults,
+  river: { enabled: false, multiplier: 1, reserve: 0, allowItems: false, ice: false, fire: false, stopBeforeLoss: false },
   weeklyActivity: WEEKLY_ACTIVITY_DEFAULTS,
   weekOrder: { enabled: false, allowDiamonds: false },
   merchant: { enabled: false, fullCargoRoutes: false, autoShareIntel: false, quoteMaxAgeSeconds: 300, estimateDiscountPercent: 0, refreshWaitSeconds: 120, liquidationMinutes: 120,
@@ -141,6 +142,7 @@ const constraints = {
   'login.quietIntervalSeconds': int(86400, 1), 'login.maxRetries': int(10000, 1),
   'login.quietStart': { kind: 'time' }, 'login.quietEnd': { kind: 'time' },
   'eventActions.compassThreshold':int(999999,1), 'eventActions.compassDrawCount':int(50,1),
+  'river.multiplier': { kind: 'choice', values: [1, 10] }, 'river.reserve': int(9999),
   'merchant.quoteMaxAgeSeconds': int(86400, 1), 'merchant.estimateDiscountPercent': int(100),
   'merchant.minPurchaseReturnPercent': int(100),
   'merchant.refreshWaitSeconds': int(3600), 'merchant.liquidationMinutes': int(1440), 'merchant.maxLossPercent': int(100),
@@ -347,7 +349,7 @@ export function nativeTaskValues(settings, current) {
 
 export function hasExtraWork(settings) {
   if (homelandEnabled(settings)) return true;
-  if (settings?.seasonMerit?.enabled) return true;
+  if (settings?.seasonMerit?.enabled || settings?.river?.enabled) return true;
   if (settings?.radar?.runEnabled && (settings.radar.enabled || settings.radar.repairIdle)) return true;
   if (settings?.weeklyActivity?.enabled && ['farm', 'pet', 'antique', 'order', 'forge', 'hero'].some(kind => settings.weeklyActivity[kind + 'Enabled'])) return true;
   if (fleetSpeedEnabled(settings) || settings?.appointments?.enabled || settings?.alliance?.enabled || settings?.guildShip?.enabled || settings?.heroRaid?.enabled || settings?.silicon?.enabled || settings?.resourceFields?.enabled) return true;
@@ -935,6 +937,9 @@ function migrateVersion85Settings(settings) {
   return { ...settings, homeland: { ...settings.homeland, cardAutomation: 'script' } };
 }
 settingsMigrations.set(85, migrateVersion85Settings);
+// 旧账号的领奖权限不包含消耗饮料进行对局的权限。
+settingsMigrations.set(86, settings => plain(settings) && !Object.hasOwn(settings, 'river')
+  ? { ...settings, river: copy(DEFAULT_SETTINGS.river) } : settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

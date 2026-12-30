@@ -2706,12 +2706,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (route === 'POST /api/activities/settings') {
         const payload = jsonBody();
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-          || typeof payload.key !== 'string' || typeof payload.value !== 'boolean'
+          || typeof payload.key !== 'string'
           || Object.keys(payload).some(key => !['key', 'value', 'revision', 'baseRevision', 'confirm'].includes(key))) {
           throw new SettingsError({ settings: '请选择有效的活动自动挂机开关' });
         }
         const control = activityAutomationSettingFields.find(field => field.key === payload.key);
-        if (!control) throw new SettingsError({ settings: '请选择有效的活动自动挂机开关' });
+        if (!control || (control.kind ? !Number.isSafeInteger(payload.value) : typeof payload.value !== 'boolean')) {
+          throw new SettingsError({ settings: '请选择有效的活动自动挂机开关或参数' });
+        }
         needConfirm(payload);
         const { session } = scoped_(parsed);
         const current = settingsView(session);
@@ -4657,6 +4659,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             { canMerge: session.loop.tasks.holidayMerge === true });
           for (const [id, status] of Object.entries(view.status)) {
             if (id.startsWith('river:')) {
+              status.riverRunning = session.loop.running && !session.paused;
+              status.riverStatus = session.loop.controlStatus?.get('river.enabled')?.text;
               try { status.replays = riverReplays(session.id, id); }
               catch { status.lines.push('上次校准回放读取失败。'); }
             }
@@ -4705,9 +4709,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const jobKey = [route, payload.mode, payload.key, payload.ticket].join(':');
         const result = await progressionJob(session, account, jobKey, label, async (client, enabled) => {
           try {
+            if (session.preferences?.river?.enabled) throw Error('后台自动走江已开启，不重复执行网页校准');
             const run = recorded ? riverRecordedStep : runRiverCalibration;
             const result = await run(client, loadConfigSafe(), session.id, payload,
-              () => enabled() && !closing && !res.destroyed && accountQuotaAccess(session.id).valid);
+              () => enabled() && !session.preferences?.river?.enabled && !closing && !res.destroyed && accountQuotaAccess(session.id).valid);
             emit(session, 'info', result.message);
             return result;
           } finally { session.activityStatistics = null; }
@@ -5962,7 +5967,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const completedBefore = loop.completed;
         const { appId, channelId, originVersion } = currentAccount.login?.eworldClientInfo ?? {};
         await runLoop(client, protocolFor(client), { config: loadConfigSafe(), refreshConfig: loadConfigSafe, player: session.player,
-          materialRestock: session.materialRestock,
+          riverOwner: session.id, materialRestock: session.materialRestock,
           adChannel: { clientInfo: { appId, channelId, originVersion }, language: currentAccount.login?.language },
           rounds: rounds === 0 ? 0 : rounds - completedBefore, everyMs: loop.everyMs, allowMutate: true, stop: attemptController.signal,
           schedule: work => enqueue(session, work),

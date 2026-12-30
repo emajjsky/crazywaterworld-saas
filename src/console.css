@@ -843,6 +843,8 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
   .merchant-tier { padding:10px }
   .merchant-facts { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
+.river-subsettings { display:grid; gap:12px; margin-left:18px; padding-left:16px; border-left:2px solid var(--border) }
+.river-subsettings p { margin:0; line-height:1.6 }
 .river-planner { display:grid; gap:12px; padding:16px; margin:14px 0; border:1px solid var(--border); border-radius:12px; font-variant-numeric:tabular-nums }
 .river-planner p { margin:0; line-height:1.6 }
 .river-planner > button { justify-self:start }

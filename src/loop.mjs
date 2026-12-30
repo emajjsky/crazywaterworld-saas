@@ -1,3 +1,5 @@
+import { runRiverAuto } from './river-auto.mjs';
+import { riverPeriod, riverId } from './river-period.mjs';
 import { holidayKeys, holidayBoardKeys } from './holiday-tasks.mjs';
 import { runHoliday } from './holiday.mjs';
 import {checkFleetSettlement} from './fleet-settlement.mjs';
@@ -117,7 +119,7 @@ export async function runLoop(client, protocol, {
   isStageBusy = () => false,
   isTrialBusy = () => false, isPirateBusy = () => false,
   challengeRun = createChallengeRun(),
-  materialRestock = {},
+  riverOwner = null, materialRestock = {},
   getSettings = () => null, getHeroSettings = getSettings, getBlockedCollectionTypes, onFishBookComplete,
   getAfkSettings = getSettings, getAfkClaimHours = () => getAfkSettings()?.afk?.claimIntervalHours,
   usageLedger = null, heroUsageLedger = usageLedger,
@@ -219,6 +221,14 @@ export async function runLoop(client, protocol, {
   const worldOnlineNext = () => {
     if (!isEnabled?.('worldOnlineRewards')) return Infinity;
     return (rewards.scheduledAt('worldOnlineRewards') ?? 0) * 1000 - (client.serverClockOffsetMs || 0);
+  };
+  let riverAt = 0, riverScope = '';
+  const riverNext = () => {
+    if (!riverOwner || stop.aborted || !client.connected || !getSettings()?.river?.enabled) return Infinity;
+    const period = riverPeriod(client.riverWindow);
+    if (!period || period.endTime <= serverNowSeconds()) return Infinity;
+    const start = period.startTime * 1000 - (client.serverClockOffsetMs || 0);
+    return Math.max(start, riverScope === riverId(period) ? riverAt : 0);
   };
   let merchantRunAfter = 0;
   const merchantNext = () => merchantSelected()
@@ -370,7 +380,7 @@ export async function runLoop(client, protocol, {
     rewards.syncPreference('weekSupplyFree', [settings.schedule?.weekSupplyFree, settings.activityAutomation?.weekLottery, settings.activityAutomation?.weekChip, settings.activityAutomation?.weekUnique]);
   }
   const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; siliconVersion++;
-    meritCheckAt = 0; homelandAt = 0;
+    meritCheckAt = 0; homelandAt = 0; riverAt = 0;
     const settings = getSettings();
     syncDailyPreferences(settings);
     dispatchSettingsPending = Boolean((cityWarState && !cityWarEnabled(settings)) || watchFleetMaintenance(client).held().length);
@@ -477,6 +487,22 @@ export async function runLoop(client, protocol, {
       return scheduledAfkHours === getSettings()?.afk?.claimIntervalHours ? afkDeadline : 0;
     };
     const logReward = (entry, category = '领奖') => stepLog('tasks')({ title: entry.label, ...entry, taskKey:entry.taskKey||entry.key, category });
+    async function checkRiver() {
+      if (riverNext() > Date.now()) return;
+      riverScope = riverId(client.riverWindow);
+      riverAt = Date.now() + 30000;
+      const pref = getSettings().river;
+      const label = '自动走江';
+      try {
+        const result = await runRiverAuto(client, config, { owner: riverOwner, getSettings,
+          enabled: () => !stop.aborted && client.connected && runtimeActive() });
+        if (getSettings()?.river === pref) riverAt = Date.now() + result.delay;
+        const entry = { ...result, label, taskKey: 'river.enabled' };
+        summary.tasks.results.push(entry);
+        if (!entry.skipped) summary.tasks.planned++;
+        logReward(entry, '活动');
+      } catch (error) { phaseFailure('tasks', label, error, 'river.enabled'); }
+    }
     async function checkMeritDue() {
       if (meritNext() > Date.now()) return;
       meritCheckAt = serverNowSeconds() + 15;
@@ -1665,8 +1691,9 @@ export async function runLoop(client, protocol, {
       if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(), holidayTicketsNext()),
+      nextAt: () => Math.min(riverNext(), guildShipNext(), mainScanNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(), holidayTicketsNext()),
       runPending: async () => {
+        await checkRiver();
         await checkGuildShip();
         await checkMeritDue();
         if (mainScanNext() <= Date.now()) await checkDispatch();
@@ -1702,7 +1729,7 @@ export async function runLoop(client, protocol, {
             latest?.pirate?.enabled ? dailyWindowAt(latest.pirate.windows, roundStartedMs) : Infinity,
             latest?.worldBoss?.enabled || latest?.schedule?.worldBossRewards ? dailyWindowAt(latest.worldBoss?.windows, roundStartedMs) : Infinity,
           );
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(),
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, worldActivityAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), riverNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineNext(), meritNext(), homelandNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
             antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck(), holidayTicketsNext());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
@@ -1726,6 +1753,7 @@ export async function runLoop(client, protocol, {
               isEnabled && enabled('upgrade') ? upgradeAt : Infinity), () => checkFactoryDue({ checkUpgrade }));
             if (checkUpgrade) upgradeAt = Date.now() + 30_000;
           }
+          await scheduler.runDue('river', riverNext, checkRiver);
           await scheduler.runDue('merchant', merchantNext, checkMerchant);
           await scheduler.runDue('extended', extendedNext, checkExtended);
           await scheduler.runDue('appointments', appointmentNext, checkAppointments);
