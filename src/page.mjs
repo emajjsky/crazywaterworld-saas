@@ -3522,6 +3522,7 @@ function activateConsolePage(button, resource = selectedResource) {
     }
     if(target==='giftcodes')void refreshGiftCodes();
     if (target === 'activities') refreshActivities();
+    else if (riverBatch) riverBatch.stop = true;
     if (button.dataset.tab === 'stages') {refreshStages();void refreshSavedLineups();}
 }
 document.querySelectorAll('#tabs button').forEach(button => { button.onclick = () => activateConsolePage(button); });

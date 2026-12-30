@@ -226,7 +226,7 @@ export function createRiverPlanner() {
   const cellKey = c => JSON.stringify([c.x, c.y, c.name, c.hp ?? 0, c.maxHp ?? 0]);
   const targets = cells => cells.map(cellKey).sort().join(';');
   // 只对照相邻的两份真实快照。预演之后用户可以自行改走其他步，不假定用户照做。
-  function compare(previous, actual) {
+  function compare(previous, actual, executedMove = null) {
     const stop = reason => ({ matched: false, reason });
     if (!Number.isSafeInteger(previous.round) || actual.round !== previous.round + 1) return stop('两份战场不是相邻回合');
     if (!positive(previous.multiplier) || previous.multiplier !== actual.multiplier || !positive(previous.base)
@@ -243,7 +243,8 @@ export function createRiverPlanner() {
     const matches = [];
     let differences = ['上阵伙伴位置或等级不符'];
     let closest = Infinity;
-    for (const move of moves(previous)) {
+    // 自动校准必须复核实际提交的那一步，不能用另一种碰巧相符的走法代替。
+    for (const move of executedMove ? [executedMove] : moves(previous)) {
       for (const arrowsFirst of [false, true]) {
         const result = step(previous, move, arrowsFirst), predicted = result.next;
         if (result.breaches.length || lineup(predicted) !== front) continue;
@@ -289,5 +290,24 @@ export function createRiverPlanner() {
       || toIndex === undefined) throw Error('伙伴编号不明确，请先导出当前战场。');
     return { fromZone: rest ? 1 : 2, fromIndex, toIndex };
   }
-  return { decode, moves, step, choose, compare, operation };
+  // 首批校准仅使用已有实战样本覆盖的规则。网页与服务端共用门槛，单步仍可验证新机制。
+  function batchBlock(input, options, best) {
+    if (input.multiplier !== 1 || input.cost !== 1 || input.base !== 40) return '仅支持 1 倍、每步 1 瓶和 40 基础分';
+    if (options.field !== 0 || options.team !== 0 || options.capacity !== 1 || Object.values(options.spans ?? {}).some(Boolean)) {
+      return '仅支持默认编号、单休息位和单列目标';
+    }
+    if (input.frozen || ['ice', 'fire'].some(k => input.items?.[k]?.used !== 0)) return '本局道具状态尚未验证';
+    if (input.rest.length > 1 || input.rest.some(p => p.index !== 0)
+      || [...input.partner, ...input.rest].some(p => p.name !== '男伙伴' || p.level !== 1)) return '仅验证过一级男伙伴和首个休息位';
+    for (const cell of input.battlefield) {
+      if (cell.name === '男信物' && cell.hp === 0 && cell.maxHp === 0) continue;
+      if (cell.name !== '小怪') return `尚未验证目标「${cell.name}」`;
+      if (cell.maxHp !== 1 || cell.hp !== 1) return `尚未验证 ${cell.maxHp} 血小怪的伤害与计分`;
+    }
+    if (!best || !best.safeNext) return '未找到连续两回合都能守住防线的走法';
+    if (!['放置', '移动'].includes(best.move.kind)) return `尚未验证${best.move.kind}操作`;
+    if (best.move.unit.power !== 1 || best.move.unit.bullets !== 1) return '伙伴伤害配置已变化';
+    return '';
+  }
+  return { decode, moves, step, choose, compare, operation, batchBlock };
 }

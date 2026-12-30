@@ -1,5 +1,5 @@
 import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig, riverTokenRounds } from './fixtures/river-screens.mjs';
+import { riverScreens, riverTestConfig, riverTokenRounds, riverOpening } from './fixtures/river-screens.mjs';
 import { newStateFunction } from './fixtures/console-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1359,6 +1359,47 @@ await test('走江未开局也显示网页校准，开局与走一步分开确�
   assert.equal(writes().length, 2); assert.equal(writes()[1].body.key, 'second');
   assert(writes()[1].body.suggestion);
   assert(btn('导出两回合回放'));
+});
+
+await test('走江五步校准需单独确认，支持保留饮料、提前停止、切号停止和新机制拦截', async () => {
+  for (const scenario of ['five','stop','switch','unknown']) {
+    const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
+    f.context.accounts = [{ id: 'merchant-a', title: '测试角色甲' }];
+    f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
+    const boardInput = riverPlannerInput(riverOpening()[scenario === 'unknown' ? 5 : 0], riverTestConfig, 50, 1);
+    f.activities.status = { [id]: { lines: [], boardInput, calibration: { action: 'step', initialCapacity: 1, key: 'first' } } };
+    await f.api.refresh(); f.api.select(id);
+    const box = f.node('activities-list');
+    const btn = text => box.querySelectorAll('button').find(item => item.textContent.includes(text));
+    let steps = 0;
+    f.state.respond = req => {
+      if (req.route !== '/api/activities/river/calibrate') return;
+      assert.equal(req.account, 'merchant-a'); assert.equal(req.body.mode, 'batch'); assert.equal(req.body.confirm, true);
+      if (steps === 0) assert.equal(req.body.reserve, 10);
+      else assert.equal(req.body.ticket, 't' + steps);
+      steps++;
+      return { message: '已复核 ' + steps, steps, next: { ticket: 't' + steps, key: 'k' + steps } };
+    };
+    btn('推演下一步').onclick();
+    const batch = btn('自动校准（最多 5 步）');
+    if (scenario === 'unknown') {
+      assert(batch.disabled); assert.match(box.textContent, /尚未验证 2 血小怪/);
+      assert(!btn('只走一步').disabled); assert.equal(steps, 0); continue;
+    }
+    assert(!batch.disabled); batch.onclick(); assert.equal(steps, 0);
+    const modal = f.state.confirmations.at(-1);
+    assert.match(modal.title, /自动校准/);
+    modal.details.find(n => n.tagName === 'LABEL').querySelector('input').value = '10';
+    const originalTimer = f.context.setTimeout;
+    f.context.setTimeout = (task, ms) => {
+      if (ms !== 1200) return originalTimer(task, ms);
+      if (scenario === 'stop') btn('停止校准').onclick();
+      if (scenario === 'switch') f.context.current = 'merchant-b';
+      task();
+    };
+    await modal.accept();
+    assert.equal(steps, scenario === 'five' ? 5 : 1);
+  }
 });
 
 await test('走江第 3 回合零血男信物正常显示并参与推演，不自动发送操作', async () => {

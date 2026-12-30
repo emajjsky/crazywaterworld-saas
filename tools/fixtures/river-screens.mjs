@@ -32,6 +32,23 @@ export function riverTokenRounds() {
   ];
 }
 
+// 按连续五步回放还原，饮料由测试单独模拟；不保存登录信息和无关库存。
+export function riverOpening() {
+  const mob = (index, hp = 1) => ({ index, name: '小怪', hp, maxHp: hp });
+  const token = index => ({ index, name: '男信物', hp: 0, maxHp: 0 });
+  const ally = index => ({ index, name: '男伙伴', level: 1 });
+  const op = (fromZone, fromIndex, toIndex) => ({ fromZone, fromIndex, toIndex });
+  return [
+    [0, [], true, [mob(1)], op(1,0,1)],
+    [41, [1], false, [mob(4)], op(2,1,4)],
+    [82, [4], false, [mob(1), token(2)], op(2,4,2)],
+    [122, [2], true, [mob(0), mob(6)], op(1,0,1)],
+    [163, [1,2], false, [mob(1), token(4), mob(5)], op(2,2,4)],
+    [204, [1,4], true, [mob(4,2), mob(10)]],
+  ].map(([score, indices, reserve, battlefield, operation], i) => ({ round: i+1, score, partner: indices.map(ally),
+    rest: reserve ? [ally(0)] : [], battlefield, itemUse: [], frozen: false, operation }));
+}
+
 export const riverTestConfig = { tables: {
   SnowBallItemCfg: { data: [
     { itemId: '打雪仗冰冻符', maxUsePerGame: 5, maxUsePerRound: 1 },

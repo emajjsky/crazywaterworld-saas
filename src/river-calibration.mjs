@@ -1,11 +1,11 @@
-// 此入口仅由用户确认的单次操作调用，挂机、活动刷新和积分统计均不调用它。
+// 每次请求至多执行一个动作。挂机、活动刷新和积分统计均不调用它。
 import { rewardData } from './missing-rewards.mjs';
 import { openRiverPeriod, riverId } from './river-period.mjs';
 import { riverPreview } from './river-progress.mjs';
 import { createRiverPlanner, riverPlannerInput } from './river-planner.mjs';
 
 const submitted = new WeakMap();
-export async function runRiverCalibration(client, config, owner, payload, enabled) {
+export async function runRiverCalibration(client, config, owner, payload, enabled, recording = null) {
   const { activityId, action, key, options } = payload;
   if (payload.confirm !== true || !['start', 'step'].includes(action) || typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) {
     throw Error('请先刷新走江战场并确认本次操作');
@@ -34,10 +34,12 @@ export async function runRiverCalibration(client, config, owner, payload, enable
     if (!options || ![input.round, input.score].every(n => Number.isSafeInteger(n) && n >= 0)
         || input.partner.length > 10 || input.battlefield.length > 30) throw Error('战场数据无效，请刷新后重新推演');
     const planner = createRiverPlanner();
-    const { best } = planner.choose(planner.decode(input, options));
+    const board = planner.decode(input, options);
+    const { best } = planner.choose(board);
     if (!best || best.action !== payload.suggestion) throw Error('当前没有与预览一致的安全走法，请重新推演');
     // 客户端只确认建议，不接受自定义指令、倍率、道具或购买参数。
     operation = planner.operation(input, options, best.move);
+    recording?.prepare({ input, board, best, operation, preview });
   }
   check();
   submitted.set(client, key);
@@ -51,6 +53,7 @@ export async function runRiverCalibration(client, config, owner, payload, enable
     if (!result || (!result.failed && !result.snapshot)) throw Error('走棋回包不完整');
     const gain = Number.isSafeInteger(result.scoreGain) ? result.scoreGain : null;
     const message = '走江已执行一步' + (gain === null ? '' : `，本步增加 ${gain} 分`) + (result.failed ? '，本局已结束。' : '。');
+    if (recording) recording.reply = riverPlannerInput(result.snapshot, config, undefined, 1);
     return { message, operation, gain, failed: !!result.failed };
   } catch (error) {
     if (error.notSent || error.prompt) { submitted.delete(client); throw error; }

@@ -10,6 +10,7 @@ let discoveryVersion = 0;
 // 只在当前页面暂存相邻两份快照；切号、换期、对局结束均不可继承。
 let riverReview = null;
 let riverNotice = null;
+let riverBatch = null;
 const activitySelections = new Map();
 const pendingActivities = new Set();
 const activityTaskEdits = new Map();
@@ -259,6 +260,7 @@ setInterval(() => {
 }, 30000);
 
 function selectActivity(id, focus = false) {
+  if (riverBatch && riverBatch.id !== id) riverBatch.stop = true;
   const row = activityRows().find(item => item.id === id);
   const state = row && activityLifecycle(row);
   if (state && state !== 'active') {
@@ -320,7 +322,16 @@ function renderActivityDetail() {
   }
   if (isRiverActivity(row)) {
     const input = active && activitiesData.status?.[row.id]?.boardInput;
-    if (input) renderRiverPlanner(box, input, row);
+    const running = riverBatch?.account === current && riverBatch.id === row.id;
+    if (running) {
+      const run = riverBatch, bar = el('div', 'river-bar river-review');
+      const stop = smallButton(run.stop ? '正在停止…' : '停止校准', true);
+      stop.disabled = run.stop;
+      stop.onclick = () => { run.stop = true; stop.disabled = true; stop.textContent = '正在停止…'; };
+      bar.setAttribute('role', 'status');
+      bar.append(el('span', null, run.message), stop);
+      box.appendChild(bar);
+    } else if (input) renderRiverPlanner(box, input, row);
     else if (active) {
       riverReview = null;
       const calibration = activitiesData.status?.[row.id]?.calibration;
@@ -337,7 +348,20 @@ function renderActivityDetail() {
     } else if (activitiesData?.catalogOnly || row.settingsOnly) {
       box.appendChild(el('p', 'dim', '走江网页校准需要连接所选角色并同步当前期次。'));
     }
-    if (active && riverNotice?.account === current && riverNotice.id === row.id) {
+    const replays = running ? [] : (activitiesData?.status?.[row.id]?.replays ?? []);
+    for (const replay of replays) {
+      const owner = current, bar = el('div', 'river-bar river-review');
+      const name = replay.mode === 'batch' ? '自动校准' : '单步校准';
+      const save = smallButton('导出' + name + '回放');
+      save.onclick = () => {
+        if (owner === current && selectedActivity === row.id && activitiesData?.status?.[row.id]?.replays?.includes(replay)) {
+          downloadRiverReplay(replay, name);
+        }
+      };
+      bar.append(el('span', null, `最近${name} · 第 ${replay.frames[0].input.round} 回合起 · ${replay.message}`), save);
+      box.appendChild(bar);
+    }
+    if (active && riverNotice?.account === current && riverNotice.id === row.id && !replays.some(r => r.message === riverNotice.message)) {
       box.appendChild(el('p', 'river-review', riverNotice.message));
     }
     const guide = el('details', 'activity-guide');
@@ -390,34 +414,66 @@ function renderActivityDetail() {
 }
 
 // 每次确认只作用于弹窗打开时的角色和战场。只读推演与提交操作严格分离。
-function riverCalibrationButton(row, calibration, session, best) {
+function riverCalibrationButton(row, calibration, session, best, batch = false) {
   const account = current, key = 'river:' + account;
   const start = calibration.action === 'start';
-  const button = smallButton(start ? '1 倍开局' : '只走一步（1 瓶）', false, true);
+  const button = smallButton(start ? '1 倍开局' : batch ? '自动校准（最多 5 步）' : '只走一步（1 瓶）', false, !batch);
   const options = start ? null : JSON.stringify(session.options);
   const unavailable = () => current !== account || activitiesAccount !== account || selectedActivity !== row.id
-    || !account || snapshot.connected !== true || snapshot.paused || disconnected.has(account)
+    || !account || snapshot.connected !== true || snapshot.paused || disconnected.has(account) || !!riverBatch || $('tab-activities').classList.contains('hidden')
     || activitiesData?.catalogOnly || activityLifecycle(row) !== 'active' || pendingActivities.has(key)
     || activitiesData?.status?.[row.id]?.calibration !== calibration
     || (!start && (riverReview !== session || session.result?.best !== best || JSON.stringify(session.options) !== options));
   button.disabled = unavailable();
   button.onclick = () => {
-    if (unavailable()) return;
+    if (button.disabled || unavailable()) return;
     const label = accounts.find(item => item.id === account)?.title || account;
     const details = [el('p', null, '当前角色：' + label), el('p', null, start
       ? '系统将为这个角色开启真实的 1 倍对局，不会自动走棋、购买饮料或使用道具。'
       : `第 ${session.input.round} 回合：${best.action}。本次消耗 1 瓶饮料。坐标和伤害仍在校准中，实际结果可能与预测不同，甚至可能失守。`)];
-    openConfirm(start ? '确认开启走江对局？' : '确认按建议走一步？', details, async () => {
+    let reserve;
+    if (batch) {
+      const field = el('label', 'river-bar', '至少保留饮料（瓶）');
+      reserve = Object.assign(el('input', 'river-reserve'), { type: 'number', min: '0', max: '50', step: '1', value: '0' });
+      field.appendChild(reserve);
+      details[1].textContent = `从第 ${session.input.round} 回合开始，第一步：${best.action}。本次最多走 5 步，最多使用 5 瓶饮料。每步重新推演，遇到未验证机制或预测不符即停。`;
+      details.push(field, el('p', 'dim', '不会使用道具、购买饮料或另开一局。你可以随时停止后续步骤；已提交的动作无法撤销。'));
+    }
+    if (!start) details.push(el('p', 'dim', '服务器按角色保存最近 5 个连续单步和最近一轮自动校准回放，不包含登录信息。'));
+    openConfirm(start ? '确认开启走江对局？' : batch ? '确认自动校准？' : '确认按建议走一步？', details, async () => {
       if (unavailable()) throw Error('角色或走江战场已变化，请刷新后重新确认');
+      const keep = batch ? reserve.valueAsNumber : 0;
+      if (batch && (!Number.isSafeInteger(keep) || keep < 0 || keep > 50 || keep >= session.input.stamina)) {
+        throw Error('保留量必须是 0 至 50 之间的整数，且低于当前饮料数量');
+      }
+      const run = batch ? { account, id: row.id, stop: false, message: '正在核对第 1 步…' } : null;
+      if (run) riverBatch = run;
       pendingActivities.add(key);
       riverNotice = null;
-      renderActivityDetail();
       try {
+        renderActivityDetail();
         const payload = { activityId: row.id, key: calibration.key, action: calibration.action, confirm: true };
-        if (!start) Object.assign(payload, { options: JSON.parse(options), suggestion: best.action });
-        const result = await call('/api/activities/river/calibrate?account=' + encodeURIComponent(account), {
-          method: 'POST', body: JSON.stringify(payload),
+        if (!start) Object.assign(payload, { options: JSON.parse(options), suggestion: best.action, mode: batch ? 'batch' : 'single', reserve: keep });
+        const submit = body => call('/api/activities/river/calibrate?account=' + encodeURIComponent(account), {
+          method: 'POST', body: JSON.stringify(body),
         });
+        let result = await submit(payload);
+        if (run) {
+          const canContinue = () => !run.stop && current === account && activitiesAccount === account && selectedActivity === row.id
+            && !snapshot.paused && snapshot.connected === true && !disconnected.has(account) && activityLifecycle(row) === 'active'
+            && !activitiesData?.catalogOnly && !$('tab-activities').classList.contains('hidden');
+          for (let step = 1; step < 5 && result.next && result.steps === step; step++) {
+            if (!canContinue()) break;
+            run.message = result.message + ' 即将核对下一步…';
+            renderActivityDetail();
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            if (!canContinue()) break;
+            result = await submit({ activityId: row.id, action: 'step', mode: 'batch', confirm: true,
+              key: result.next.key, ticket: result.next.ticket });
+          }
+          if (result.next) result.message += ' 已停止后续校准。';
+          if (riverReview === session) riverReview = null;
+        }
         if (account !== current) return;
         riverNotice = { account, id: row.id, message: result.message };
         if (!start && session === riverReview) session.executed = { operation: result.operation, gain: result.gain };
@@ -425,12 +481,23 @@ function riverCalibrationButton(row, calibration, session, best) {
         if (account === current) riverNotice = { account, id: row.id, message: error.message };
         throw error;
       } finally {
+        if (run && riverBatch === run) riverBatch = null;
         pendingActivities.delete(key);
         if (account === current) await refreshActivities();
       }
-    }, start ? '确认开局' : '确认消耗 1 瓶');
+    }, start ? '确认开局' : batch ? '确认最多 5 步' : '确认消耗 1 瓶');
   };
   return button;
+}
+
+function downloadRiverReplay(replay, name = '') {
+  const { frames } = replay;
+  const file = new Blob([JSON.stringify(replay, null, 2)], { type: 'application/json;charset=utf-8' });
+  const link = document.createElement('a'), url = URL.createObjectURL(file);
+  link.href = url;
+  link.download = `走江${name}回放-${frames[0].input.round}-${frames.at(-1).input.round}.json`;
+  document.body.appendChild(link);
+  try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
 
 // 每份新快照都要重新核对棋盘。这里只在本地推演，不把预测状态写回活动数据。
@@ -502,12 +569,7 @@ function renderRiverPlanner(box, input, row) {
   save.onclick = () => {
     if (riverReview !== session || activitiesData?.status?.[row.id]?.boardInput !== input || activitiesData?.catalogOnly) return;
     const frames = [...(session.before ? [session.before] : []), { input, options }];
-    const file = new Blob([JSON.stringify({ format: 'river-replay-v1', frames }, null, 2)], { type: 'application/json;charset=utf-8' });
-    const link = document.createElement('a'), url = URL.createObjectURL(file);
-    link.href = url;
-    link.download = `走江回放-${frames[0].input.round}-${input.round}.json`;
-    document.body.appendChild(link);
-    try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    downloadRiverReplay({ format: 'river-replay-v1', frames });
   };
   header.appendChild(save);
   function resetPreview() {
@@ -587,7 +649,13 @@ function renderRiverPlanner(box, input, row) {
       if (Number.isSafeInteger(gain) && gain > 0) output.appendChild(el('p', 'dim', `两种模拟中较低的本步收益为 ${gain} 分，不含未来回合。`));
       const calibration = activitiesData.status[row.id].calibration;
       if (!waiting && input.multiplier === 1 && cost === 1 && calibration?.action === 'step') {
-        output.appendChild(riverCalibrationButton(row, calibration, session, best));
+        const actions = el('div', 'river-actions');
+        const batch = riverCalibrationButton(row, calibration, session, best, true);
+        const reason = planner.batchBlock(input, options, best) || (calibration.initialCapacity !== 1 ? '休息位解锁状态待核对' : '');
+        batch.disabled ||= !!reason;
+        actions.append(riverCalibrationButton(row, calibration, session, best), batch);
+        output.appendChild(actions);
+        if (reason) output.appendChild(el('p', 'dim', '自动校准暂停：' + reason + '。你可以单步确认，系统会保存回放。'));
       }
       if (!best.safeNext) output.appendChild(el('p', null, '下一回合仍有失守风险，请提前检查救场道具。'));
     };
@@ -597,7 +665,7 @@ function renderRiverPlanner(box, input, row) {
   if (reason) tools.textContent += ' · ' + reason;
   panel.append(header, el('p', 'dim', '你可以先导出当前战场，或在网页上推演下一步。敌人显示剩余血量，男、女后面的数字表示攻击力。点击大型敌人可切换相邻占列，箭头表示额外覆盖的方向。'),
     review, controls, grid, reserve, tools, calculate, output,
-    el('p', 'dim', '推演不消耗饮料。你单独确认走一步后，网页会自动刷新并核对相邻回合，随后可以导出两回合回放。系统不会连续走棋。'));
+    el('p', 'dim', '推演不消耗饮料。只有你确认自动校准后，网页才会逐步执行并复核，最多 5 步。切换角色或离开活动页会停止后续步骤。'));
   box.appendChild(panel);
   preview();
 }
@@ -1457,6 +1525,7 @@ function confirmWeekOrderAction(action, payload = {}) {
 }
 
 async function refreshActivities() {
+  if (riverBatch) riverBatch.stop = true;
   const version = ++activitiesVersion, account = current;
   clearTimeout(activityExpiryTimer);
   ++discoveryVersion;

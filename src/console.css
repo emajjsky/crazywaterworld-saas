@@ -855,6 +855,8 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .river-board .river-ally { color:var(--foreground); background:color-mix(in srgb,#459cda 16%,var(--card)) }
 .river-board .river-gift { color:var(--foreground); background:color-mix(in srgb,#d5b02c 22%,var(--card)) }
 .river-board > :nth-child(n+31):nth-child(-n+35) { margin-top:8px }
+.river-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:10px 0 4px }
+.river-reserve { width:84px; padding:6px; border:1px solid var(--border); border-radius:6px; background:var(--card); color:var(--foreground) }
 .river-advice { line-height:1.6; border-left:3px solid var(--ring); padding-left:12px }
 .river-review { font-size:13px; padding:8px 12px; background:var(--muted); border-radius:6px }
 .river-review:empty,.river-advice:empty { display:none }
