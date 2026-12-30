@@ -1,5 +1,5 @@
 import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig, riverTokenRounds, riverOpening } from './fixtures/river-screens.mjs';
+import { riverScreens, riverTestConfig, riverTokenRounds, riverOpening, riverMidgame } from './fixtures/river-screens.mjs';
 import { newStateFunction } from './fixtures/console-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1366,7 +1366,7 @@ await test('走江五步校准需单独确认，支持保留饮料、提前停�
     const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
     f.context.accounts = [{ id: 'merchant-a', title: '测试角色甲' }];
     f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
-    const boardInput = riverPlannerInput(riverOpening()[scenario === 'unknown' ? 5 : 0], riverTestConfig, 50, 1);
+    const boardInput = riverPlannerInput(scenario === 'unknown' ? riverMidgame()[0] : scenario === 'five' ? riverMidgame()[5] : riverOpening()[5], riverTestConfig, 50, 1);
     f.activities.status = { [id]: { lines: [], boardInput, calibration: { action: 'step', initialCapacity: 1, key: 'first' } } };
     await f.api.refresh(); f.api.select(id);
     const box = f.node('activities-list');
@@ -1383,7 +1383,7 @@ await test('走江五步校准需单独确认，支持保留饮料、提前停�
     btn('推演下一步').onclick();
     const batch = btn('自动校准（最多 5 步）');
     if (scenario === 'unknown') {
-      assert(batch.disabled); assert.match(box.textContent, /尚未验证 2 血小怪/);
+      assert(batch.disabled); assert.match(box.textContent, /大怪的跨列判定尚未确认/);
       assert(!btn('只走一步').disabled); assert.equal(steps, 0); continue;
     }
     assert(!batch.disabled); batch.onclick(); assert.equal(steps, 0);

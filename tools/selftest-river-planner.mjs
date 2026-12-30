@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig, riverTokenRounds } from './fixtures/river-screens.mjs';
+import { riverScreens, riverTestConfig, riverTokenRounds, riverMidgame } from './fixtures/river-screens.mjs';
 
 const planner = createRiverPlanner();
 const screens = riverScreens();
@@ -53,6 +53,40 @@ for (let team = 0; team < 8; team++) {
   assert.equal(planner.step(second, planner.choose(second).best.move).next.rest[0].kind, '女');
   after.battlefield[1].name = '未知信物';
   assert.throws(() => planner.decode(input(after), options), /初始血量/);
+}
+{
+  const rounds = riverMidgame(), options = { field: 0, team: 0, capacity: 1, spans: {} };
+  const samples = rounds.map((r, i) => input(r, 42 - i));
+  const decoded = samples.map(s => planner.decode(s, options));
+  for (const [i, current] of decoded.entries()) {
+    const { best } = planner.choose(current);
+    const blocked = planner.batchBlock(samples[i], options, best);
+    if (!i) assert.match(blocked, /大怪/);
+    else assert.equal(blocked, '', '第 ' + current.round + ' 回合可进入自动校准');
+    if (i === 5) {
+      assert.deepEqual(planner.operation(samples[i], options, best.move), { fromZone: 2, fromIndex: 0, toIndex: 1 });
+      assert.equal(current.score + current.base + best.score, 712);
+      break;
+    }
+    assert.deepEqual(planner.operation(samples[i], options, best.move), rounds[i].operation);
+    const result = planner.compare(current, decoded[i+1], best.move);
+    assert.equal(result.matched, true);
+    assert.equal(result.gain, [45,42,47,42,40][i]);
+    assert.equal(result.gain, current.base + best.score);
+  }
+  const best = planner.choose(decoded[2]).best;
+  const block = change => {
+    const s = structuredClone(samples[2]); change(s);
+    return planner.batchBlock(s, options, best);
+  };
+  assert.match(block(s => { s.battlefield[0].maxHp = 5; }), /5 血/);
+  assert.match(block(s => { s.partner[0].level = 2; }), /一级秦璃/);
+  assert.match(block(s => { s.partner[2].level = 3; }), /李追远/);
+  assert.match(block(s => { s.tiers.find(t => t.partnerId === '男伙伴' && t.level === 2).bulletCount = 1; }), /伤害配置/);
+  assert.match(block(s => { s.battlefield.push({ ...s.battlefield[0], index: 2 }); }), /秦璃同列/);
+  assert.match(block(s => { s.battlefield[0].name = '女信物'; }), /女信物/);
+  assert.match(block(s => { s.partner.push({ ...s.partner[1], index: 5 }); }), /前后排/);
+  assert.match(planner.batchBlock(samples[2], options, { ...best, move: { ...best.move, kind: '合成' } }), /合成/);
 }
 const snapshot = structuredClone(boards[2]);
 const choice = planner.choose(boards[2]);

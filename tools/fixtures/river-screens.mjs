@@ -49,6 +49,25 @@ export function riverOpening() {
     rest: reserve ? [ally(0)] : [], battlefield, itemUse: [], frozen: false, operation }));
 }
 
+// 第 12～17 回合实战中的敌人、伙伴与动作；保留原始格号及初始血量，省略角色和期次。
+export function riverMidgame() {
+  const mob = (index, hp, maxHp = hp) => ({ index, name: '小怪', hp, maxHp });
+  const man = (index, level = 1) => ({ index, name: '男伙伴', level });
+  const woman = index => ({ index, name: '女伙伴', level: 1 });
+  const op = (fromIndex, toIndex, fromZone = 2) => ({ fromZone, fromIndex, toIndex });
+  const boss = { index: 13, name: '大怪', hp: 2, maxHp: 5 };
+  const token = { index: 0, name: '男信物', hp: 0, maxHp: 0 };
+  return [
+    [454, [woman(2),man(0),man(3,2)], [mob(2,3),mob(5,2),boss], op(0,2)],
+    [499, [woman(0),man(2),man(3,2)], [mob(4,4),mob(7,2,3),mob(10,1,2)], op(3,4)],
+    [541, [woman(0),man(2),man(4,2)], [mob(0,2),mob(9,2,4),mob(12,1,3)], op(0,2)],
+    [588, [woman(2),man(0),man(4,2)], [token,mob(3,3),mob(5,1,2)], op(0,4)],
+    [630, [woman(2),man(0,2),man(4)], [mob(1,2),mob(8,3)], op(0,3,1)],
+    [670, [woman(2),man(0,2),man(3),man(4)], [mob(3,3),mob(6,2),mob(13,2,3)]],
+  ].map(([score, partner, battlefield, operation], i) => ({ round: 12+i, score, partner, battlefield, operation,
+    rest: i === 4 ? [man(0)] : [], itemUse: [], frozen: false }));
+}
+
 export const riverTestConfig = { tables: {
   SnowBallItemCfg: { data: [
     { itemId: '打雪仗冰冻符', maxUsePerGame: 5, maxUsePerRound: 1 },

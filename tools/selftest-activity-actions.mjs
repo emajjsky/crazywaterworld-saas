@@ -499,7 +499,7 @@ try {
     assert.equal((await send(step)).status, 400);
     assert.equal(writes.length, 2);
     // 从真实的五次操作检查单次授权边界。模拟服务器只接受对应走法，绝不连接游戏。
-    const { riverOpening } = await import('./fixtures/river-screens.mjs');
+    const { riverOpening, riverMidgame } = await import('./fixtures/river-screens.mjs');
     const rounds = riverOpening();
     const originalRequest = game.request;
     let turn = 0;
@@ -541,8 +541,44 @@ try {
     const highHp = await read();
     const probe = { ...firstBatch, key: highHp.calibration.key,
       suggestion: planner.choose(planner.decode(highHp.boardInput, opts)).best.action };
-    assert.equal((await send(probe)).status, 400, '未验证的高血量小怪不能进入自动校准');
+    const mid = riverMidgame();
+    detail.session.snapshot = mid[0];
+    const boss = await read();
+    const rejected = await send({ ...firstBatch, key: boss.calibration.key,
+      suggestion: planner.choose(planner.decode(boss.boardInput, opts)).best.action });
+    assert.equal(rejected.status, 400);
+    assert.match(rejected.data.error, /大怪/);
     assert.equal(turn, 5);
+    // 第 13～17 回合的四步必须经 HTTP 逐步重新推演，且不能延用首步建议。
+    let roundIndex = 1;
+    detail.session.snapshot = mid[roundIndex];
+    stamina = 41;
+    game.request = async (name, body, response, timeout, beforeSend) => {
+      if (name !== 'SnowballOpRequest') return originalRequest(name, body, response, timeout, beforeSend);
+      beforeSend();
+      const prev = mid[roundIndex];
+      assert.deepEqual(body, prev.operation);
+      detail.session.snapshot = mid[++roundIndex];
+      stamina--;
+      return { scoreGain: mid[roundIndex].score - prev.score, snapshot: mid[roundIndex] };
+    };
+    const startMid = await read();
+    let current = { ...firstBatch, key: startMid.calibration.key, reserve: 37,
+      suggestion: planner.choose(planner.decode(startMid.boardInput, opts)).best.action };
+    for (let i = 1; i <= 4; i++) {
+      const result = await send(current);
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      assert.equal(result.data.steps, i);
+      if (i === 4) {
+        assert(!result.data.next); assert.match(result.data.message, /保留量/);
+      } else {
+        assert(result.data.next);
+        current = { activityId, action: 'step', confirm: true, mode: 'batch', ...result.data.next };
+      }
+    }
+    const midReplay = (await read()).replays[0];
+    assert.deepEqual(midReplay.frames.map(f => f.input.score), [499, 541, 588, 630, 670]);
+    assert(midReplay.frames.slice(0, 4).every(frame => frame.verified));
     const { riverRecordedStep, riverReplays } = await import('../src/river-batch.mjs');
     const { riverPreview } = await import('../src/river-progress.mjs');
     for (const scenario of ['gain', 'unknown', 'moved', 'reply', 'reserve', 'readback', 'lost', 'single', 'changed', 'cancel']) {

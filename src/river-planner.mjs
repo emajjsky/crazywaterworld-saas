@@ -290,23 +290,40 @@ export function createRiverPlanner() {
       || toIndex === undefined) throw Error('伙伴编号不明确，请先导出当前战场。');
     return { fromZone: rest ? 1 : 2, fromIndex, toIndex };
   }
-  // 首批校准仅使用已有实战样本覆盖的规则。网页与服务端共用门槛，单步仍可验证新机制。
+  // 网页与服务端共用实战校准范围。已有二级伙伴不等于已经验证了合成操作。
   function batchBlock(input, options, best) {
     if (input.multiplier !== 1 || input.cost !== 1 || input.base !== 40) return '仅支持 1 倍、每步 1 瓶和 40 基础分';
     if (options.field !== 0 || options.team !== 0 || options.capacity !== 1 || Object.values(options.spans ?? {}).some(Boolean)) {
       return '仅支持默认编号、单休息位和单列目标';
     }
     if (input.frozen || ['ice', 'fire'].some(k => input.items?.[k]?.used !== 0)) return '本局道具状态尚未验证';
-    if (input.rest.length > 1 || input.rest.some(p => p.index !== 0)
-      || [...input.partner, ...input.rest].some(p => p.name !== '男伙伴' || p.level !== 1)) return '仅验证过一级男伙伴和首个休息位';
+    if (input.rest.length > 1 || input.rest.some(p => p.index !== 0 || p.name !== '男伙伴' || p.level !== 1)) {
+      return '休息区仅验证过首位的一级李追远';
+    }
+    for (const p of [...input.partner, ...input.rest]) {
+      const supported = p.name === '男伙伴' ? [1, 2].includes(p.level) : p.name === '女伙伴' && p.level === 1;
+      if (!supported) return '上阵伙伴仅验证过一、二级李追远和一级秦璃';
+      const tiers = input.tiers.filter(t => t.partnerId === p.name && t.level === p.level);
+      if (tiers.length !== 1 || tiers[0].power !== p.level || tiers[0].bulletCount !== p.level) return '伙伴伤害配置已变化';
+    }
     for (const cell of input.battlefield) {
       if (cell.name === '男信物' && cell.hp === 0 && cell.maxHp === 0) continue;
+      if (cell.name === '大怪') return '大怪的跨列判定尚未确认';
       if (cell.name !== '小怪') return `尚未验证目标「${cell.name}」`;
-      if (cell.maxHp !== 1 || cell.hp !== 1) return `尚未验证 ${cell.maxHp} 血小怪的伤害与计分`;
+      if (!positive(cell.maxHp) || cell.maxHp > 4 || !positive(cell.hp) || cell.hp > cell.maxHp) {
+        return `尚未验证 ${cell.maxHp} 血小怪的伤害与计分`;
+      }
     }
     if (!best || !best.safeNext) return '未找到连续两回合都能守住防线的走法';
-    if (!['放置', '移动'].includes(best.move.kind)) return `尚未验证${best.move.kind}操作`;
-    if (best.move.unit.power !== 1 || best.move.unit.bullets !== 1) return '伙伴伤害配置已变化';
+    if (!['放置', '移动', '交换'].includes(best.move.kind)) return `尚未验证${best.move.kind}操作`;
+    // 第 12～17 回合只验证了秦璃攻击单个敌人。检查换位后的实际攻击列，而非她的原列。
+    const { allies } = step(decode(input, options), best.move).next;
+    for (let x = 0; x < cols; x++) {
+      if (allies[x] && allies[x + cols]) return '同列前后排伙伴的攻击顺序尚未确认';
+      if ((allies[x] ?? allies[x + cols])?.kind !== '女') continue;
+      const targets = input.battlefield.filter(cell => cell.index % cols === x);
+      if (targets.length > 1 || targets.some(cell => cell.name !== '小怪')) return '秦璃同列多目标或信物结算尚未确认';
+    }
     return '';
   }
   return { decode, moves, step, choose, compare, operation, batchBlock };
