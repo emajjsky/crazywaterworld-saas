@@ -543,7 +543,8 @@ function renderRiverPlanner(box, input, row) {
     for (let i = 0; i < 30; i++) {
       const cell = cells.get(i);
       if (!cell || cell.gift) {
-        grid.appendChild(el('span', cell ? 'river-gift' : '', !cell ? '·' : cell.gift === '男' ? '密卷' : '瓷瓶'));
+        const text = !cell ? '·' : cell.name.endsWith('信物') ? cell.name : cell.gift === '男' ? '密卷' : '瓷瓶';
+        grid.appendChild(el('span', cell ? 'river-gift' : '', text));
         continue;
       }
       const btn = el('button', 'river-target', (cell.side === -1 ? '←' : '') + cell.hp + (cell.side === 1 ? '→' : ''));

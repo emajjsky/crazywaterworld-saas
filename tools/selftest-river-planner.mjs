@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig } from './fixtures/river-screens.mjs';
+import { riverScreens, riverTestConfig, riverTokenRounds } from './fixtures/river-screens.mjs';
 
 const planner = createRiverPlanner();
 const screens = riverScreens();
@@ -32,6 +32,27 @@ for (let team = 0; team < 8; team++) {
   assert.equal(op.fromZone, 2);
   const after = planner.decode({ ...raw, partner: raw.partner.map(p => p.index === op.fromIndex ? { ...p, index: op.toIndex } : p) }, { team });
   assert.deepEqual(after.allies, planner.step(board, move).next.allies);
+}
+{
+  const [before, after] = riverTokenRounds();
+  const options = { capacity: 1 };
+  const prev = planner.decode(input(before, 49), options), now = planner.decode(input(after, 48), options);
+  const match = planner.compare(prev, now);
+  assert.equal(match.matched, true);
+  assert.equal(match.gain, 41);
+  assert.equal(now.cells[1].gift, '男');
+  const { best } = planner.choose(now);
+  assert.deepEqual(planner.operation(input(after), options, best.move), { fromZone: 2, fromIndex: 4, toIndex: 2 });
+  for (const order of [true, false]) {
+    const hit = planner.step(now, best.move, order);
+    assert.deepEqual([hit.recruits, hit.kills, hit.score, hit.next.rest[0].kind], [1, 0, 0, '男']);
+    assert.deepEqual(visible(hit.next), [[1, 1, 1]]);
+  }
+  after.battlefield[1].name = '女信物';
+  const second = planner.decode(input(after), options);
+  assert.equal(planner.step(second, planner.choose(second).best.move).next.rest[0].kind, '女');
+  after.battlefield[1].name = '未知信物';
+  assert.throws(() => planner.decode(input(after), options), /初始血量/);
 }
 const snapshot = structuredClone(boards[2]);
 const choice = planner.choose(boards[2]);

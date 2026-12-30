@@ -19,7 +19,10 @@ export function riverPreview(owner, id, detail, config, stamina) {
   if (params?.actionCostStamina !== 1 || !config.tables.SnowBallPartnerCfg?.data?.length) return { reason: '无法确认单步消耗或伙伴配置，暂不能操作。' };
   if (!valid(stamina) || stamina < 1) return { reason: '能量饮料不足或未同步，请稍后刷新。' };
   const key = createHash('sha256').update(JSON.stringify([owner, id, detail.totalScore, detail.todayScore, detail.bestScore, input])).digest('hex');
-  const initialCapacity = current && detail.totalScore === 0 && input.score === 0 && params.secondRestUnlockScore > 0 && input.rest.length <= 1 ? 1 : undefined;
+  // 重新加载网页时，首局已拿分但仍低于解锁线，不能直接假定已有两个休息位。
+  const threshold = params.secondRestUnlockScore;
+  const initialCapacity = current && valid(threshold) && valid(input.score) && input.rest.length <= 1
+    && Math.max(detail.totalScore, detail.bestScore, input.score) < threshold ? 1 : undefined;
   return { key, initialCapacity, action: current ? 'step' : 'start' };
 }
 

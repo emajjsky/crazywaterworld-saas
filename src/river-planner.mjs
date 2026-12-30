@@ -64,7 +64,9 @@ export function createRiverPlanner() {
       const i = slot(cell.index, rows, field), x = i % cols, y = Math.floor(i / cols);
       if (occupied.has(i)) throw Error('战场格重复，请刷新活动。');
       occupied.add(i);
-      const gift = /密卷/.test(cell.name) ? '男' : /瓷瓶/.test(cell.name) ? '女' : null;
+      // 走江回包用信物名而非画面名称，信物的 hp 和 maxHp 均可为 0。未知零血目标仍停止推演。
+      const gift = cell.name === '男信物' || /密卷/.test(cell.name) ? '男'
+        : cell.name === '女信物' || /瓷瓶/.test(cell.name) ? '女' : null;
       if (gift && !types.has(gift + 1)) throw Error('缺少新伙伴的属性配置。');
       if (!gift && (!cell.name || !positive(cell.hp) || !positive(cell.maxHp) || cell.maxHp < cell.hp)) {
         throw Error('战场目标或初始血量无法确认，本轮不推演。');

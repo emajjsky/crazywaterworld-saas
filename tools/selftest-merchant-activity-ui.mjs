@@ -1,5 +1,5 @@
 import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig } from './fixtures/river-screens.mjs';
+import { riverScreens, riverTestConfig, riverTokenRounds } from './fixtures/river-screens.mjs';
 import { newStateFunction } from './fixtures/console-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1359,6 +1359,22 @@ await test('走江未开局也显示网页校准，开局与走一步分开确�
   assert.equal(writes().length, 2); assert.equal(writes()[1].body.key, 'second');
   assert(writes()[1].body.suggestion);
   assert(btn('导出两回合回放'));
+});
+
+await test('走江第 3 回合零血男信物正常显示并参与推演，不自动发送操作', async () => {
+  const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
+  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
+  const box = f.node('activities-list');
+  for (const snap of riverTokenRounds()) {
+    const boardInput = riverPlannerInput(snap, riverTestConfig, 51 - snap.round, 1);
+    f.activities.status = { [id]: { lines: [], boardInput, calibration: { action: 'step', initialCapacity: 1, key: 'round-' + snap.round } } };
+    await f.api.refresh(); f.api.select(id);
+    if (snap.round === 2) box.querySelectorAll('button').find(b => b.textContent === '推演下一步').onclick();
+  }
+  assert.equal(box.querySelector('.river-gift').textContent, '男信物');
+  assert.match(box.querySelector('.river-review').textContent, /复核相符.*41 分/);
+  assert.match(box.querySelector('.river-advice').textContent, /第5列前排.*第3列前排.*获得 1 名伙伴.*40 分.*只走一步/);
+  assert(!f.state.calls.some(req => req.method === 'POST'));
 });
 
 await test('走江面板核对棋盘后本地推演，刷新后不沿用上一步的建议', async () => {

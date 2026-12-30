@@ -21,12 +21,23 @@ export function riverScreens() {
   ];
 }
 
+// 网页回放第 2→3 回合的必要字段。真实信物不是 1 血怪物，不应计入击杀分。
+export function riverTokenRounds() {
+  const ally = index => ({ index, name: '男伙伴', level: 1 });
+  const mob = index => ({ index, name: '小怪', hp: 1, maxHp: 1 });
+  const token = { index: 2, name: '男信物', hp: 0, maxHp: 0 };
+  return [
+    { round: 2, score: 41, partner: [ally(1)], rest: [], battlefield: [mob(4)] },
+    { round: 3, score: 82, partner: [ally(4)], rest: [], battlefield: [mob(1), token] },
+  ];
+}
+
 export const riverTestConfig = { tables: {
   SnowBallItemCfg: { data: [
     { itemId: '打雪仗冰冻符', maxUsePerGame: 5, maxUsePerRound: 1 },
     { itemId: '打雪仗火焰符', maxUsePerGame: 5, maxUsePerRound: -1 },
   ] },
-  SnowBallParamCfg: { data: [{ actionCostStamina: 1, actionScore: 40 }] },
+  SnowBallParamCfg: { data: [{ actionCostStamina: 1, actionScore: 40, secondRestUnlockScore: 1000 }] },
   SnowBallPartnerCfg: { data: ['男伙伴','女伙伴'].flatMap(partnerId =>
     Array.from({ length: 10 }, (_, i) => ({ partnerId, level: i + 1, power: 2 ** i,
       bulletCount: partnerId === '女伙伴' || i === 0 ? 1 : i < 3 ? 2 : 4 }))) },

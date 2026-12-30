@@ -476,6 +476,11 @@ try {
     const empty = p.SnowballDetailResponse.decode(p.SnowballDetailResponse.encode({}).finish());
     const preview = await activityView({ ...game, request: async (name, body) => name === 'SnowballDetailRequest' ? empty : game.request(name, body) }, game.festivals, config, player, '扫码角色');
     assert.equal(preview.status[id].calibration.action, 'start', '真实协议默认零分且无对局时显示开局入口');
+    const { riverPreview } = await import('../src/river-progress.mjs');
+    const session = { multiplier: 1, snapshot: { round: 3, score: 82, rest: [], partner: [], battlefield: [] } };
+    const capacity = score => riverPreview('role', id, { session, totalScore: score, bestScore: score, todayScore: score }, config, 48).initialCapacity;
+    assert.equal(capacity(82), 1, '网页重载后低分局仍按一个休息位推演');
+    assert.equal(capacity(1000), undefined, '达到解锁线时不再强制单休息位');
     assert.equal(status.boardInput.round, 11); assert.equal(status.boardInput.multiplier, 10);
     assert.equal(status.boardInput.battlefield.length, 7); assert.equal(status.boardInput.stamina, 29);
     assert(!('unused' in status.boardInput));
