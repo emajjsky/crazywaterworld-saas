@@ -104,8 +104,7 @@ import { dailyCardKeys } from './daily-card-rewards.mjs';
 import { newbieView } from './collections.mjs';
 import { normalize } from './worlds.mjs';
 import { pirateTracker, pirateHuntOptions, startPirateHunt } from './pirates.mjs';
-import { riverRecordedStep, riverReplays } from './river-batch.mjs';
-import { runRiverCalibration } from './river-calibration.mjs';
+import { riverLive } from './river-live.mjs';
 import { activityEntries, activityView, runActivity, runWeekOrder, runWeekChip } from './activities.mjs';
 import { updateChipFactoryScore } from './week-chip.mjs';
 import { activityCatalogPushNames, readActivityCatalog, rememberActivityCatalog, rememberActivityPush } from './activity-catalog.mjs';
@@ -4658,12 +4657,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           const view = await activityView(client, client.festivals, config, session.player, session.id, usageFor(session),
             { canMerge: session.loop.tasks.holidayMerge === true });
           for (const [id, status] of Object.entries(view.status)) {
-            if (id.startsWith('river:')) {
-              status.riverRunning = session.loop.running && !session.paused;
-              status.riverStatus = session.loop.controlStatus?.get('river.enabled')?.text;
-              try { status.replays = riverReplays(session.id, id); }
-              catch { status.lines.push('上次校准回放读取失败。'); }
-            }
+            if (id.startsWith('river:')) status.river = riverLive(session, id);
             for (const item of status.chip?.statistics?.inventory ?? []) item.thumbnail = itemIcon(item.id)?.thumb;
           }
           view.newbie = newbieView(client);
@@ -4699,25 +4693,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         }, { read: true }));
         return;
       }
-      if (route === 'POST /api/activities/river/calibrate') {
-        const payload = jsonBody();
-        needConfirm(payload);
-        if (!parsed.searchParams.get('account')) throw Error('请先选择走江校准角色');
-        const { account, session } = scoped_(parsed);
-        const recorded = payload.mode !== undefined;
-        const label = payload.mode === 'batch' ? '走江自动校准' : '走江单步校准';
-        const jobKey = [route, payload.mode, payload.key, payload.ticket].join(':');
-        const result = await progressionJob(session, account, jobKey, label, async (client, enabled) => {
-          try {
-            if (session.preferences?.river?.enabled) throw Error('后台自动走江已开启，不重复执行网页校准');
-            const run = recorded ? riverRecordedStep : runRiverCalibration;
-            const result = await run(client, loadConfigSafe(), session.id, payload,
-              () => enabled() && !session.preferences?.river?.enabled && !closing && !res.destroyed && accountQuotaAccess(session.id).valid);
-            emit(session, 'info', result.message);
-            return result;
-          } finally { session.activityStatistics = null; }
-        });
-        json(result); return;
+      if (route === 'GET /api/activities/river') {
+        const { session } = scoped_(parsed);
+        json({ river: riverLive(session, parsed.searchParams.get('id')) });
+        return;
       }
       if (route === 'POST /api/activities/week-chip/open') {
         const payload = jsonBody();

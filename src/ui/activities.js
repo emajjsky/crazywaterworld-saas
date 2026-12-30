@@ -7,10 +7,6 @@ let activitiesReceivedAt = 0;
 let selectedActivity = null;
 let activityGroupSignature = '';
 let discoveryVersion = 0;
-// 只在当前页面暂存相邻两份快照；切号、换期、对局结束均不可继承。
-let riverReview = null;
-let riverNotice = null;
-let riverBatch = null;
 const activitySelections = new Map();
 const pendingActivities = new Set();
 const activityTaskEdits = new Map();
@@ -260,7 +256,6 @@ setInterval(() => {
 }, 30000);
 
 function selectActivity(id, focus = false) {
-  if (riverBatch && riverBatch.id !== id) riverBatch.stop = true;
   const row = activityRows().find(item => item.id === id);
   const state = row && activityLifecycle(row);
   if (state && state !== 'active') {
@@ -320,72 +315,11 @@ function renderActivityDetail() {
       });
     };
   }
-  if (isRiverActivity(row)) {
-    const input = active && activitiesData.status?.[row.id]?.boardInput;
-    const running = riverBatch?.account === current && riverBatch.id === row.id;
-    const auto = activityAutomationOwner === current && activityAutomationData?.settings?.['river.enabled'];
-    const debug = el('details', 'activity-guide');
-    debug.appendChild(el('summary', null, '手动推演与校准（仅供排查）'));
-    if (auto && active) {
-      const state = activitiesData.status?.[row.id];
-      const bar = el('div', 'river-bar river-review'), refresh = smallButton('刷新战场');
-      refresh.onclick = refreshActivities;
-      bar.append(el('span', null, state?.riverRunning ? ('后台自动走江 · ' + (state.riverStatus || '等待调度'))
-        : '自动走江已配置，账号开始挂机后执行。'), refresh);
-      box.appendChild(bar);
-    }
-    if (running) {
-      const run = riverBatch, bar = el('div', 'river-bar river-review');
-      const stop = smallButton(run.stop ? '正在停止…' : '停止校准', true);
-      stop.disabled = run.stop;
-      stop.onclick = () => { run.stop = true; stop.disabled = true; stop.textContent = '正在停止…'; };
-      bar.setAttribute('role', 'status');
-      bar.append(el('span', null, run.message), stop);
-      box.appendChild(bar);
-    } else if (auto) {
-      riverReview = null;
-    } else if (input) renderRiverPlanner(debug, input, row);
-    else if (active) {
-      riverReview = null;
-      const calibration = activitiesData.status?.[row.id]?.calibration;
-      const section = el('section', 'river-planner'), header = el('div', 'river-bar');
-      const refresh = smallButton('刷新战场');
-      refresh.onclick = refreshActivities;
-      header.append(el('strong', null, '走江网页校准'), refresh);
-      section.appendChild(header);
-      if (calibration?.action === 'start') {
-        section.append(el('p', null, '当前角色没有进行中的对局。你可以在网页上开启 1 倍对局，不需要在电脑上打开游戏。'),
-          riverCalibrationButton(row, calibration));
-      } else section.appendChild(el('p', 'dim', calibration?.reason || '尚未读取到完整战场，请刷新活动并核对下方的进度提示。'));
-      debug.appendChild(section);
-    }
-    if (active && !running && !auto) box.appendChild(debug);
-    const replays = running ? [] : (activitiesData?.status?.[row.id]?.replays ?? []);
-    for (const replay of replays) {
-      const owner = current, bar = el('div', 'river-bar river-review');
-      const name = replay.mode === 'auto' ? '后台挂机' : replay.mode === 'batch' ? '自动校准' : '单步校准';
-      const save = smallButton('导出' + name + '回放');
-      save.onclick = () => {
-        if (owner === current && selectedActivity === row.id && activitiesData?.status?.[row.id]?.replays?.includes(replay)) {
-          downloadRiverReplay(replay, name);
-        }
-      };
-      bar.append(el('span', null, `最近${name} · 第 ${replay.frames[0].input.round} 回合起 · ${replay.message}`), save);
-      box.appendChild(bar);
-    }
-    if (active && riverNotice?.account === current && riverNotice.id === row.id && !replays.some(r => r.message === riverNotice.message)) {
-      box.appendChild(el('p', 'river-review', riverNotice.message));
-    }
-    const guide = el('details', 'activity-guide');
-    guide.appendChild(el('summary', null, '走江冲分建议'));
-    for (const tip of [
-      '每次行动都有基础分，击杀奖励取决于目标的初始血量。当前排安全时，你可以优先击杀初始血量高、当前血量低的目标。',
-      '你可以在开局时用李追远击破密卷和血瓷瓶，并在休息区留出空位。李追远升到二级、四级时，每轮的符纸数量分别增至两张、四张。',
-      '秦璃的闪电能攻击整列敌人。你可以优先让她防守敌人密集的列，合成前要确认原来的列仍有人防守。',
-      '单列即将失守时，火焰符可以清空整列；多列同时告急时，冰冻符可以为全队争取一轮输出。十倍模式也会消耗十倍的饮料和道具。',
-      '后台会根据每一步的实际结果重新选择走法。自动领奖与自动走江互不影响，系统不会用钻石购买饮料。',
-    ]) guide.appendChild(el('p', 'dim', tip));
-    box.appendChild(guide);
+  if (isRiverActivity(row) && active) {
+    const panel = el('section', 'river-live');
+    box.appendChild(panel);
+    renderRiverLive(panel, activitiesData.status?.[row.id]?.river);
+    return;
   }
   if (row.settingsOnly) return;
   if (!activitiesData) return;
@@ -417,7 +351,6 @@ function renderActivityDetail() {
   const tasks = (row.taskKeys || []).map(key => activitiesData.eventTasks.find(task => task.key === key)).filter(Boolean);
   for (const task of tasks) {
     if (isSeaMerchantActivity(row)) continue;
-    if (isRiverActivity(row) && (task.key === 'snowballFree' || (task.key === 'riverScore' && !activitiesData.status?.[row.id]?.hasScoreTiers))) continue;
     if (row.weekType === 5 && task.key === 'weekOrderSubmit') continue;
     renderActivityTask(box, row, task);
   }
@@ -425,262 +358,82 @@ function renderActivityDetail() {
   if (row.weekType === 5) renderActivityOrder();
 }
 
-// 每次确认只作用于弹窗打开时的角色和战场。只读推演与提交操作严格分离。
-function riverCalibrationButton(row, calibration, session, best, batch = false) {
-  const account = current, key = 'river:' + account;
-  const start = calibration.action === 'start';
-  const button = smallButton(start ? '1 倍开局' : batch ? '自动校准（最多 5 步）' : '只走一步（1 瓶）', false, !batch);
-  const options = start ? null : JSON.stringify(session.options);
-  const unavailable = () => current !== account || activitiesAccount !== account || selectedActivity !== row.id
-    || !account || snapshot.connected !== true || snapshot.paused || disconnected.has(account) || !!riverBatch || $('tab-activities').classList.contains('hidden')
-    || activitiesData?.catalogOnly || activityLifecycle(row) !== 'active' || pendingActivities.has(key)
-    || activitiesData?.status?.[row.id]?.calibration !== calibration
-    || (!start && (riverReview !== session || session.result?.best !== best || JSON.stringify(session.options) !== options));
-  button.disabled = unavailable();
-  button.onclick = () => {
-    if (button.disabled || unavailable()) return;
-    const label = accounts.find(item => item.id === account)?.title || account;
-    const details = [el('p', null, '当前角色：' + label), el('p', null, start
-      ? '系统将为这个角色开启真实的 1 倍对局，不会自动走棋、购买饮料或使用道具。'
-      : `第 ${session.input.round} 回合：${best.action}。本次消耗 1 瓶饮料。坐标和伤害仍在校准中，实际结果可能与预测不同，甚至可能失守。`)];
-    let reserve;
-    if (batch) {
-      const field = el('label', 'river-bar', '至少保留饮料（瓶）');
-      reserve = Object.assign(el('input', 'river-reserve'), { type: 'number', min: '0', max: '50', step: '1', value: '0' });
-      field.appendChild(reserve);
-      details[1].textContent = `从第 ${session.input.round} 回合开始，第一步：${best.action}。本次最多走 5 步，最多使用 5 瓶饮料。每步重新推演，遇到未验证机制或预测不符即停。`;
-      details.push(field, el('p', 'dim', '不会使用道具、购买饮料或另开一局。你可以随时停止后续步骤；已提交的动作无法撤销。'));
-    }
-    if (!start) details.push(el('p', 'dim', '服务器按角色保存最近 5 个连续单步和最近一轮自动校准回放，不包含登录信息。'));
-    openConfirm(start ? '确认开启走江对局？' : batch ? '确认自动校准？' : '确认按建议走一步？', details, async () => {
-      if (unavailable()) throw Error('角色或走江战场已变化，请刷新后重新确认');
-      const keep = batch ? reserve.valueAsNumber : 0;
-      if (batch && (!Number.isSafeInteger(keep) || keep < 0 || keep > 50 || keep >= session.input.stamina)) {
-        throw Error('保留量必须是 0 至 50 之间的整数，且低于当前饮料数量');
-      }
-      const run = batch ? { account, id: row.id, stop: false, message: '正在核对第 1 步…' } : null;
-      if (run) riverBatch = run;
-      pendingActivities.add(key);
-      riverNotice = null;
-      try {
-        renderActivityDetail();
-        const payload = { activityId: row.id, key: calibration.key, action: calibration.action, confirm: true };
-        if (!start) Object.assign(payload, { options: JSON.parse(options), suggestion: best.action, mode: batch ? 'batch' : 'single', reserve: keep });
-        const submit = body => call('/api/activities/river/calibrate?account=' + encodeURIComponent(account), {
-          method: 'POST', body: JSON.stringify(body),
-        });
-        let result = await submit(payload);
-        if (run) {
-          const canContinue = () => !run.stop && current === account && activitiesAccount === account && selectedActivity === row.id
-            && !snapshot.paused && snapshot.connected === true && !disconnected.has(account) && activityLifecycle(row) === 'active'
-            && !activitiesData?.catalogOnly && !$('tab-activities').classList.contains('hidden');
-          for (let step = 1; step < 5 && result.next && result.steps === step; step++) {
-            if (!canContinue()) break;
-            run.message = result.message + ' 即将核对下一步…';
-            renderActivityDetail();
-            await new Promise(resolve => setTimeout(resolve, 1200));
-            if (!canContinue()) break;
-            result = await submit({ activityId: row.id, action: 'step', mode: 'batch', confirm: true,
-              key: result.next.key, ticket: result.next.ticket });
-          }
-          if (result.next) result.message += ' 已停止后续校准。';
-          if (riverReview === session) riverReview = null;
-        }
-        if (account !== current) return;
-        riverNotice = { account, id: row.id, message: result.message };
-        if (!start && session === riverReview) session.executed = { operation: result.operation, gain: result.gain };
-      } catch (error) {
-        if (account === current) riverNotice = { account, id: row.id, message: error.message };
-        throw error;
-      } finally {
-        if (run && riverBatch === run) riverBatch = null;
-        pendingActivities.delete(key);
-        if (account === current) await refreshActivities();
-      }
-    }, start ? '确认开局' : batch ? '确认最多 5 步' : '确认消耗 1 瓶');
-  };
-  return button;
-}
-
-function downloadRiverReplay(replay, name = '') {
-  const { frames } = replay;
-  const file = new Blob([JSON.stringify(replay, null, 2)], { type: 'application/json;charset=utf-8' });
-  const link = document.createElement('a'), url = URL.createObjectURL(file);
-  link.href = url;
-  link.download = `走江${name}回放-${frames[0].input.round}-${frames.at(-1).input.round}.json`;
-  document.body.appendChild(link);
-  try { link.click(); } finally { link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-}
-
-// 每份新快照都要重新核对棋盘。这里只在本地推演，不把预测状态写回活动数据。
-function renderRiverPlanner(box, input, row) {
-  const planner = createRiverPlanner();
-  const scope = JSON.stringify([current, row.id, row.startTime]);
-  if (riverReview?.scope !== scope) riverReview = null;
-  const previous = riverReview;
-  let recompute = false;
-  const panel = el('section', 'river-planner');
+function renderRiverLive(panel, state) {
+  clear(panel);
+  const board = state?.board;
+  const enabled = activityAutomationOwner === current && activityAutomationData?.settings?.['river.enabled'];
+  const status = !enabled ? '自动走江未开启' : !state?.running ? '等待账号挂机' : '后台挂机中';
+  const number = (value, unit = '') => Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString('zh-CN') + unit : '未同步';
   const header = el('div', 'river-bar');
-  const refresh = smallButton('刷新战场');
-  refresh.onclick = () => refreshActivities();
-  header.append(el('strong', null, '走江网页校准 · 第 ' + input.round + ' 回合'), refresh);
-  const controls = el('div', 'river-bar'), grid = el('div', 'river-board');
-  const reserve = el('div'), output = el('div', 'river-advice');
-  output.setAttribute('role', 'status');
-  const calculate = smallButton('推演下一步', false, true);
-  const formats = ['按行从上', '按行从下', '按列从上', '按列从下']
-    .flatMap(text => [text + ' · 0 起', text + ' · 1 起']);
-  const options = { field: previous?.options.field ?? 0, team: previous?.options.team ?? 0,
-    capacity: previous?.options.capacity ?? activitiesData.status[row.id].calibration?.initialCapacity ?? Math.max(2, input.rest.length), spans: {} };
-  if (options.capacity < input.rest.length) options.capacity = input.rest.length;
-  const review = el('p', 'river-review');
-  const tools = el('div', 'dim');
-  const inventory = [['ice', '冰冻符'], ['fire', '火焰符']].map(([key, name]) => {
-    const item = input.items?.[key];
-    return !item ? name + '未同步' : `${name} ${item.count ?? '未知'} 张，本局已用 ${item.used}/${item.limit} 次`;
-  });
-  tools.textContent = inventory.join(' · ');
-  // 渲染设置时可能多次重建同一个面板。只有新快照才复核，不对旧快照重复推演。
-  if (previous?.input === input) {
-    Object.assign(options.spans, previous.options.spans);
-    review.textContent = previous.message;
-  } else if (previous?.board) {
-    try {
-      const next = planner.decode(input, options);
-      if (next.round === previous.board.round) {
-        const same = JSON.stringify([input.battlefield, input.partner, input.rest, input.score]) ===
-          JSON.stringify([previous.input.battlefield, previous.input.partner, previous.input.rest, previous.input.score]);
-        if (same) {
-          Object.assign(options.spans, previous.options.spans);
-          recompute = next.frozen === previous.board.frozen && next.multiplier === previous.board.multiplier;
-        }
-        review.textContent = same ? '回合尚未推进，请在操作后刷新。' : '本回合战场已改变，请重新核对棋盘。';
-      } else {
-        const outcome = planner.compare(previous.board, next);
-        if (outcome.matched) {
-          Object.assign(options.spans, outcome.spans);
-          // 新出现的同名大型目标没有经过占列核对，不自动套用旧的占列。
-          const largeNames = new Set(previous.board.cells.filter(c => c.side).map(c => c.name));
-          recompute = !next.cells.some(c => c.y === 0 && (largeNames.has(c.name) || /大型|巨型/.test(c.name)));
-          review.textContent = `上回合复核相符，实际增加 ${outcome.gain} 分。` +
-            (outcome.action ? '推断操作：' + outcome.action + '。' : '') +
-            (outcome.order ? `本次模拟仅「${outcome.order}」符合。` : '两种攻击顺序均符合。') +
-            (recompute ? '' : '请核对新目标的占列。');
-        } else review.textContent = outcome.reason + '，请重新核对编号、占列和当前战场。';
+  header.append(el('strong', null, '当前战场'), el('span', 'dim', status));
+  const metrics = el('dl', 'river-metrics');
+  for (const [title, value, unit] of [['能量饮料', state?.stamina, ' 瓶'], ['冰冻符', state?.stock?.ice, ' 张'], ['火焰符', state?.stock?.fire, ' 张']]) {
+    const item = el('div');
+    item.append(el('dt', null, title), el('dd', null, number(value, unit)));
+    metrics.appendChild(item);
+  }
+  panel.append(header, metrics);
+  const content = el('div', 'river-content'), field = el('div', 'river-field');
+  if (board) {
+    const partnerName = p => p.name === '男伙伴' ? '李追远' : p.name === '女伙伴' ? '秦璃' : p.name;
+    const unit = p => partnerName(p) + ' ' + number(p.level, '级');
+    const enemies = new Map(board.battlefield.map(cell => [cell.index, cell]));
+    const allies = new Map(board.partner.map(p => [p.index, p]));
+    const grid = el('div', 'river-board');
+    grid.setAttribute('aria-label', '敌方六行，我方两行，每行五列');
+    for (let i = 0; i < 40; i++) {
+      const cell = i < 30 ? enemies.get(i) : allies.get(i - 30);
+      const gift = cell && /信物|密卷|瓷瓶/.test(cell.name);
+      const tile = el('div', !cell ? '' : i >= 30 ? 'river-ally' : gift ? 'river-gift' : 'river-target');
+      if (cell) {
+        const name = i >= 30 ? partnerName(cell) : cell.name;
+        tile.appendChild(el('span', null, name));
+        if (!gift) tile.appendChild(el('strong', null, i >= 30 ? number(cell.level, '级') : number(cell.hp) + '/' + number(cell.maxHp)));
       }
-    } catch (error) { review.textContent = error.message; }
-  }
-  const session = previous?.input === input ? previous : { scope, input, options, message: review.textContent };
-  riverReview = session;
-  if (previous && previous.input !== input) {
-    if (input.round === previous.input.round + 1) session.before = { input: previous.input, options: previous.options, executed: previous.executed };
-    else if (input.round === previous.input.round && input.score === previous.input.score) session.before = previous.before;
-  }
-  // 仅打包 riverPlannerInput 的白名单字段和面板坐标选项，不保存会话、账号、请求或背包明细。
-  const save = smallButton(session.before ? '导出两回合回放' : '导出当前战场');
-  save.onclick = () => {
-    if (riverReview !== session || activitiesData?.status?.[row.id]?.boardInput !== input || activitiesData?.catalogOnly) return;
-    const frames = [...(session.before ? [session.before] : []), { input, options }];
-    downloadRiverReplay({ format: 'river-replay-v1', frames });
-  };
-  header.appendChild(save);
-  function resetPreview() {
-    session.board = null;
-    session.result = null;
-    recompute = false;
-    session.message = review.textContent = '';
-    session.options = options;
-    preview();
-  }
-  const addOption = (label, key, values, offset = 0) => {
-    const field = el('label', null, label), control = el('select');
-    values.forEach((text, i) => control.appendChild(Object.assign(el('option', null, text), { value: String(i + offset) })));
-    control.value = String(options[key]);
-    control.onchange = () => {
-      options[key] = Number(control.value);
-      if (key === 'field') options.spans = {};
-      resetPreview();
-    };
-    field.appendChild(control); controls.appendChild(field);
-  };
-  addOption('敌方编号', 'field', formats);
-  addOption('我方编号', 'team', formats);
-  addOption('休息位', 'capacity', ['1 个', '2 个', '3 个'], 1);
-  const label = unit => unit ? unit.kind + unit.power : '—';
-  function preview() {
-    clear(grid); clear(reserve); clear(output);
-    calculate.disabled = true;
-    let board;
-    try { board = planner.decode(input, options); }
-    catch (error) { output.textContent = error.message; return; }
-    const cells = new Map(board.cells.map(c => [c.y * 5 + c.x, c]));
-    for (let i = 0; i < 30; i++) {
-      const cell = cells.get(i);
-      if (!cell || cell.gift) {
-        const text = !cell ? '·' : cell.name.endsWith('信物') ? cell.name : cell.gift === '男' ? '密卷' : '瓷瓶';
-        grid.appendChild(el('span', cell ? 'river-gift' : '', text));
-        continue;
-      }
-      const btn = el('button', 'river-target', (cell.side === -1 ? '←' : '') + cell.hp + (cell.side === 1 ? '→' : ''));
-      btn.type = 'button';
-      btn.title = cell.name + ' · 血量 ' + cell.hp + '/' + cell.maxHp + ' · 点击调整占列';
-      btn.setAttribute('aria-label', `第${cell.y+1}行第${cell.x+1}列 ${btn.title}`);
-      btn.onclick = () => {
-        const sides = [0, ...(cell.x > 0 ? [-1] : []), ...(cell.x < 4 ? [1] : [])];
-        options.spans[cell.index] = sides[(sides.indexOf(cell.side) + 1) % sides.length];
-        resetPreview();
-      };
-      grid.appendChild(btn);
+      grid.appendChild(tile);
     }
-    for (const unit of board.allies) grid.appendChild(el('span', 'river-ally', label(unit)));
-    reserve.textContent = '休息区：' + (board.rest.map(label).join('、') || '空') + (board.frozen ? ' · 本轮冻结' : '');
-    calculate.disabled = false;
-    calculate.onclick = () => {
-      if (riverReview !== session || activityLifecycle(row) !== 'active' || activitiesData?.catalogOnly
-        || activitiesData?.status?.[row.id]?.boardInput !== input || snapshot.paused || snapshot.connected !== true) {
-        output.textContent = '活动或连接已变化，请刷新战场。';
-        return;
-      }
-      session.board = board;
-      session.options = options;
-      const { checked, best, rescue } = session.result ??= planner.choose(board);
-      clear(output);
-      if (!best) {
-        if (rescue) {
-          output.appendChild(el('strong', null, `普通走法无法稳住防线。可考虑${rescue.action}，预计消耗 ${rescue.cost} 张。`));
-          output.appendChild(el('p', null, '请在游戏内确认道具效果，使用后刷新战场，再决定伙伴操作。' +
-            (rescue.safeNext ? '' : '下一回合仍有失守风险。')));
-        } else output.textContent = checked ? '两种攻击顺序下没有共同的安全走法，当前也未确认可行的单次救场方案。' : '当前棋盘没有可推演的伙伴操作。';
-        return;
-      }
-      const cost = input.cost * input.multiplier;
-      const waiting = !Number.isSafeInteger(input.stamina) || !Number.isSafeInteger(cost) || cost <= 0 || input.stamina < cost;
-      output.appendChild(el('strong', null, (waiting ? '饮料不足或未同步，仅预演：' : '建议：') + best.action + '。'));
-      output.appendChild(el('p', null, `本轮比较了 ${checked} 种操作。两种攻击顺序下，预计至少击杀 ${best.kills} 个目标，获得 ${best.recruits} 名伙伴。`));
-      const gain = (input.base + best.score) * input.multiplier;
-      if (Number.isSafeInteger(gain) && gain > 0) output.appendChild(el('p', 'dim', `两种模拟中较低的本步收益为 ${gain} 分，不含未来回合。`));
-      const calibration = activitiesData.status[row.id].calibration;
-      if (!waiting && input.multiplier === 1 && cost === 1 && calibration?.action === 'step') {
-        const actions = el('div', 'river-actions');
-        const batch = riverCalibrationButton(row, calibration, session, best, true);
-        const reason = planner.batchBlock(input, options, best) || (calibration.initialCapacity !== 1 ? '休息位解锁状态待核对' : '');
-        batch.disabled ||= !!reason;
-        actions.append(riverCalibrationButton(row, calibration, session, best), batch);
-        output.appendChild(actions);
-        if (reason) output.appendChild(el('p', 'dim', '自动校准暂停：' + reason + '。你可以单步确认，系统会保存回放。'));
-      }
-      if (!best.safeNext) output.appendChild(el('p', null, '下一回合仍有失守风险，请提前检查救场道具。'));
-    };
-    if (session.result || recompute) calculate.onclick();
+    field.append(el('p', null, `第 ${number(board.round)} 回合 · ${number(board.multiplier, ' 倍')} · 本局 ${number(board.score, ' 分')}`
+      + (board.frozen ? ' · 已冻结' : '')), grid, el('p', 'dim', '休息区：' + (board.rest.map(unit).join('、') || '空')));
+  } else field.appendChild(el('p', 'dim', state?.stamina == null ? '战场尚未同步' : '当前没有进行中的对局'));
+  field.appendChild(el('p', 'dim', '本期累计 ' + number(state?.total, ' 分')));
+  const journal = el('div', 'river-journal'), list = el('ol');
+  journal.append(el('strong', null, '运行日志'), list);
+  for (const log of state?.logs ?? []) {
+    const item = el('li', log.level === 'error' ? 'river-error' : '');
+    const time = new Date(log.t).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+    item.append(el('time', 'dim', time), el('span', null, log.message));
+    list.appendChild(item);
   }
-  const reason = activitiesData.status[row.id].calibration?.reason;
-  if (reason) tools.textContent += ' · ' + reason;
-  panel.append(header, el('p', 'dim', '你可以先导出当前战场，或在网页上推演下一步。敌人显示剩余血量，男、女后面的数字表示攻击力。点击大型敌人可切换相邻占列，箭头表示额外覆盖的方向。'),
-    review, controls, grid, reserve, tools, calculate, output,
-    el('p', 'dim', '推演不消耗饮料。只有你确认自动校准后，网页才会逐步执行并复核，最多 5 步。切换角色或离开活动页会停止后续步骤。'));
-  box.appendChild(panel);
-  preview();
+  if (!list.children.length) journal.appendChild(el('p', 'dim', '本期暂无走江记录'));
+  content.append(field, journal);
+  panel.appendChild(content);
 }
+
+// 轮询只读取后台已取得的战场和日志，不调用游戏、不重绘设置表单。
+let riverReading = false;
+async function refreshRiverLive() {
+  const account = current, id = selectedActivity, version = activitiesVersion;
+  const panel = $('activities-list').querySelector('.river-live');
+  const visible = () => account && account === current && account === activitiesAccount && id === selectedActivity
+    && version === activitiesVersion && !document.hidden && !$('tab-activities').classList.contains('hidden')
+    && snapshot.connected && !snapshot.paused && !activitiesData?.catalogOnly && activitiesData?.status?.[id]
+    && $('activities-list').contains(panel);
+  if (riverReading || !panel || !id?.startsWith('river:') || !visible()) return;
+  riverReading = true;
+  try {
+    const { river } = await call('/api/activities/river?account=' + encodeURIComponent(account) + '&id=' + encodeURIComponent(id));
+    if (!visible() || river?.id !== id || JSON.stringify(river) === JSON.stringify(activitiesData.status[id].river)) return;
+    const { status } = activitiesData;
+    setConsoleValue('activities', 'activitiesData', { ...activitiesData, status: { ...status, [id]: { ...status[id], river } } });
+    const previous = panel.querySelector('ol');
+    const position = previous?.scrollTop > 0 ? previous.scrollHeight - previous.scrollTop : 0;
+    renderRiverLive(panel, river);
+    const list = panel.querySelector('ol');
+    if (position && list) list.scrollTop = list.scrollHeight - position;
+  } catch { /* 暂时掉线时保留最近的战场，下一次自动重读。 */ }
+  finally { riverReading = false; }
+}
+setInterval(refreshRiverLive, 3000);
 
 function renderWeekChipStatistics(section, plan) {
   const stats = plan.statistics;
@@ -846,9 +599,6 @@ function renderActivityTask(box, row, task) {
     festivalActive: '领取活跃积分已达标的档位。',
     festivalGifts: '领取今天的免费礼包，付费礼包不会购买。',
     snowballFree: '领取免费礼包和通行证已达标的免费奖励，不玩小游戏，也不买体力。',
-    riverScore: '领取走江踏浪已达标的累计积分奖励。',
-    riverPass: '领取走江战令已解锁的奖励，系统不会购买战令。',
-    riverHelp: '领取当前渠道允许的走江踏浪免费助力奖励。',
     compassSpin: '消耗抽奖券抽奖，不花钻石。单次执行和自动运行的每一轮都按设置的张数，不足时有多少用多少。',
     weekLotterySpin: '消耗周转盘币抽奖，每次执行最多 10 次，不花钻石。',
     weekCharge: '领取累充金额已达标的档位，不充值。',
@@ -972,13 +722,17 @@ function renderActivityAutomation(box, row) {
     const mainLabel = river ? '自动领奖' : controls.length === 1 ? '开启自动挂机' : control.label + ' · 开启自动挂机';
     const awards = river && el('div', 'river-subsettings');
     const play = river && el('div', 'river-subsettings');
+    const items = river && el('div', 'river-subsettings river-items');
     for (const setting of [{ ...control, label: mainLabel }, ...(control.fields ?? [])]) {
       if (setting.key === 'schedule.riverScore' && activitiesData?.status?.[row.id]?.hasScoreTiers === false
         && !activityAutomationData.settings[setting.key]) continue;
       if (setting.key === 'schedule.snowballFree' && !activityAutomationData.settings[setting.key]) continue;
+      if (setting.parent && !activityAutomationData.settings[setting.parent]) continue;
       const field = el('label', 'activity-auto');
-      const target = !river || [control.key, 'river.enabled'].includes(setting.key) ? section
-        : setting.key.startsWith('schedule.') ? awards : play;
+      let target = section;
+      if (river && setting.key !== control.key && setting.key !== 'river.enabled') {
+        target = setting.parent === 'river.allowItems' ? items : setting.key.startsWith('schedule.') ? awards : play;
+      }
       const enabled = activityAutomationData.settings[setting.key];
       if (setting.kind === 'number' || setting.kind === 'multiplier') {
         const multiple = setting.kind === 'multiplier';
@@ -1021,16 +775,13 @@ function renderActivityAutomation(box, row) {
       target.appendChild(field);
       if (river && setting.key === control.key) section.appendChild(awards);
       if (setting.key === 'river.enabled') section.appendChild(play);
+      if (setting.key === 'river.allowItems' && enabled) play.appendChild(items);
     }
     if (river) {
       const values = activityAutomationData.settings;
       if (values[control.key] && !control.taskKeys.some(key => values['schedule.' + key])) {
         awards.appendChild(el('p', 'dim', '你尚未选择要领取的奖励，后台暂不执行领奖。'));
       }
-      if (values['river.allowItems'] && !values['river.ice'] && !values['river.fire']) {
-        play.appendChild(el('p', 'dim', '你尚未选择允许使用的道具，后台不会消耗符纸。'));
-      }
-      play.appendChild(el('p', 'dim', '后台每步都会重读战场。饮料不足时，系统会等待恢复，不用钻石补购。'));
     }
   }
   const status = el('p', 'dim', savingActivityAutomation.has(account) ? '正在保存…' : activityAutomationStatus);
@@ -1583,14 +1334,11 @@ function confirmWeekOrderAction(action, payload = {}) {
 }
 
 async function refreshActivities() {
-  if (riverBatch) riverBatch.stop = true;
   const version = ++activitiesVersion, account = current;
   clearTimeout(activityExpiryTimer);
   ++discoveryVersion;
   const changed = activitiesAccount !== account;
   if (changed) {
-    riverReview = null;
-    riverNotice = null;
     setConsoleValue('activities', 'activitiesAccount', account);
     setConsoleValue('activities', 'activitiesData', null);
     setConsoleValue('activities', 'selectedActivity', activitySelections.get(account) || null);
@@ -1688,8 +1436,6 @@ async function refreshActivities() {
       const local = activityTaskEdits.get(account + ':' + task.key);
       if (local && (local.pending || local.version >= version)) task.enabled = local.enabled;
     }
-    if (riverReview && !data.activities.some(row => data.status?.[row.id]?.boardInput &&
-        JSON.stringify([account, row.id, row.startTime]) === riverReview.scope)) riverReview = null;
     setConsoleValue('activities', 'activitiesData', data);
     setConsoleValue('activities', 'activitiesReceivedAt', Date.now());
     status.textContent = [data.catalogError, ...(data.notes || [])].filter(Boolean).join(' ')

@@ -1,5 +1,4 @@
-import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
-import { riverScreens, riverTestConfig, riverTokenRounds, riverOpening, riverMidgame } from './fixtures/river-screens.mjs';
+import { riverOpening } from './fixtures/river-screens.mjs';
 import { newStateFunction } from './fixtures/console-state.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -285,11 +284,10 @@ function fixture() {
       throw Error('未声明前端测试请求 ' + request.route);
     },
   };
-  context.createRiverPlanner = createRiverPlanner;
   vm.createContext(context);
   const multiselect = configScript.slice(configScript.indexOf('function configMultiselect('), configScript.indexOf('function configPriorityEditor('));
   const api = vm.runInContext(multiselect + '\n' + script + `\n({
-    refresh: refreshActivities, readSettings: refreshMerchantSettings, save: saveMerchantSetting,
+    live: refreshRiverLive, refresh: refreshActivities, readSettings: refreshMerchantSettings, save: saveMerchantSetting,
     render: renderActivityTabs, rows: activityRows, select: selectActivity, lifecycle: activityLifecycle,
     get settings() { return merchantSettingsData; },
     get owner() { return merchantSettingsOwner; },
@@ -1302,7 +1300,17 @@ await test('走江可离线预设，复开后复用设置，不重复显示开�
   f.context.snapshot.connected = false;
   await f.api.refresh(); f.api.select('river');
   assert.equal(f.node('activity-kind').textContent, '周期');
-  assert.equal(f.automationControls().length, 11);
+  assert.equal(f.automationControls().length, 8);
+  assert(!f.automationInput('river.ice') && !f.automationInput('river.fire'));
+  await f.clickAutomation('river.allowItems');
+  const items = f.node('activities-list').querySelector('.river-items');
+  assert(items.contains(f.automationInput('river.ice')) && items.contains(f.automationInput('river.fire')));
+  await f.clickAutomation('river.ice');
+  await f.clickAutomation('river.allowItems');
+  assert(!f.automationInput('river.ice') && !f.automationInput('river.fire'));
+  await f.clickAutomation('river.allowItems');
+  assert.equal(f.automationInput('river.ice').getAttribute('aria-checked'), 'true');
+  assert(!f.automationInput('river.stopBeforeLoss'));
   assert.equal(f.automationInput('activityAutomation.river').getAttribute('aria-label'), '自动领奖');
   for (const [key, value] of [['river.multiplier', 10], ['river.reserve', 7]]) {
     const input = f.automationInput(key);
@@ -1327,192 +1335,44 @@ await test('走江可离线预设，复开后复用设置，不重复显示开�
   assert.equal(f.api.rows().filter(row => row.name === '走江踏浪').length, 1);
   assert.equal(f.automationInput('schedule.riverPass').getAttribute('aria-checked'), 'true');
   const box = f.node('activities-list');
-  assert.match(box.textContent, /走江冲分建议/); assert.match(box.textContent, /累计 320 分/);
-  assert.doesNotMatch(box.textContent, /网页校准|确认开局/);
-  assert.match(box.textContent, /自动走江已配置/);
-  assert.equal(box.querySelectorAll('[data-activity-run]').length, 2);
-  assert.equal(box.querySelectorAll('[data-auto-task]').length, 0);
+  assert.doesNotMatch(box.textContent, /校准|确认开局|导出|失败前自动停止|手动推演/);
+  assert.equal(box.querySelectorAll('[data-activity-run]').length, 0);
   assert(!f.state.calls.some(call => call.route === '/api/activities/run'));
 });
 
-await test('走江未开局也显示网页校准，开局与走一步分开确认，切号取消并保留相邻回放', async () => {
+await test('走江只读战场自动更新，不重复请求游戏，不重新创建表单或弹出确认框', async () => {
   const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
-  f.context.accounts = [{ id: 'merchant-a', title: '扫码角色甲' }];
   f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
-  const status = { lines: [], calibration: { action: 'start', key: 'first' } };
-  f.activities.status = { [id]: status };
+  const river = { id, total: 100, board: { ...riverOpening()[2], multiplier: 1 }, running: true,
+    stock: { ice: 0, fire: 5 }, stamina: 37, logs: [{ t: f.state.now, message: '自动走江 · 增加 41 分' }] };
+  f.activities.status = { [id]: { river } };
   await f.api.refresh(); f.api.select(id);
-  const box = f.node('activities-list');
-  const btn = text => box.querySelectorAll('button').find(item => item.textContent.includes(text));
-  const writes = () => f.state.calls.filter(req => req.method === 'POST');
-  assert.match(box.textContent, /走江网页校准.*没有进行中的对局/);
-  btn('1 倍开局').onclick();
-  assert.equal(writes().length, 0);
-  const modal = () => f.state.confirmations.at(-1);
-  assert.match(modal().details[0].textContent, /扫码角色甲/);
-  f.context.current = 'merchant-b';
-  await assert.rejects(modal().accept(), /已变化/);
-  f.context.current = 'merchant-a';
-  assert.equal(writes().length, 0);
-  f.state.respond = req => {
-    if (req.route !== '/api/activities/river/calibrate') return;
-    assert.equal(req.account, 'merchant-a'); assert.equal(req.body.confirm, true);
-    const start = req.body.action === 'start';
-    status.calibration = { action: 'step', key: start ? 'second' : 'third' };
-    status.boardInput = riverPlannerInput(riverScreens()[start ? 0 : 1], riverTestConfig, 2, 1);
-    return { message: start ? '已开局' : '已走一步', gain: 58 };
-  };
-  btn('1 倍开局').onclick(); await modal().accept();
-  assert.equal(writes().length, 1); assert.equal(writes()[0].body.action, 'start');
-  assert(btn('导出当前战场'));
-  btn('推演下一步').onclick(); btn('只走一步').onclick();
-  assert.equal(writes().length, 1);
-  await modal().accept();
-  assert.equal(writes().length, 2); assert.equal(writes()[1].body.key, 'second');
-  assert(writes()[1].body.suggestion);
-  assert(btn('导出两回合回放'));
-});
-
-await test('走江五步校准需单独确认，支持保留饮料、提前停止、切号停止和新机制拦截', async () => {
-  for (const scenario of ['five','stop','switch','unknown']) {
-    const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
-    f.context.accounts = [{ id: 'merchant-a', title: '测试角色甲' }];
-    f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
-    const boardInput = riverPlannerInput(scenario === 'unknown' ? riverMidgame()[0] : scenario === 'five' ? riverMidgame()[5] : riverOpening()[5], riverTestConfig, 50, 1);
-    f.activities.status = { [id]: { lines: [], boardInput, calibration: { action: 'step', initialCapacity: 1, key: 'first' } } };
-    await f.api.refresh(); f.api.select(id);
-    const box = f.node('activities-list');
-    const btn = text => box.querySelectorAll('button').find(item => item.textContent.includes(text));
-    let steps = 0;
-    f.state.respond = req => {
-      if (req.route !== '/api/activities/river/calibrate') return;
-      assert.equal(req.account, 'merchant-a'); assert.equal(req.body.mode, 'batch'); assert.equal(req.body.confirm, true);
-      if (steps === 0) assert.equal(req.body.reserve, 10);
-      else assert.equal(req.body.ticket, 't' + steps);
-      steps++;
-      return { message: '已复核 ' + steps, steps, next: { ticket: 't' + steps, key: 'k' + steps } };
-    };
-    btn('推演下一步').onclick();
-    const batch = btn('自动校准（最多 5 步）');
-    if (scenario === 'unknown') {
-      assert(batch.disabled); assert.match(box.textContent, /大怪的跨列判定尚未确认/);
-      assert(!btn('只走一步').disabled); assert.equal(steps, 0); continue;
-    }
-    assert(!batch.disabled); batch.onclick(); assert.equal(steps, 0);
-    const modal = f.state.confirmations.at(-1);
-    assert.match(modal.title, /自动校准/);
-    modal.details.find(n => n.tagName === 'LABEL').querySelector('input').value = '10';
-    const originalTimer = f.context.setTimeout;
-    f.context.setTimeout = (task, ms) => {
-      if (ms !== 1200) return originalTimer(task, ms);
-      if (scenario === 'stop') btn('停止校准').onclick();
-      if (scenario === 'switch') f.context.current = 'merchant-b';
-      task();
-    };
-    await modal.accept();
-    assert.equal(steps, scenario === 'five' ? 5 : 1);
-  }
-});
-
-await test('走江第 3 回合零血男信物正常显示并参与推演，不自动发送操作', async () => {
-  const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
-  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
-  const box = f.node('activities-list');
-  for (const snap of riverTokenRounds()) {
-    const boardInput = riverPlannerInput(snap, riverTestConfig, 51 - snap.round, 1);
-    f.activities.status = { [id]: { lines: [], boardInput, calibration: { action: 'step', initialCapacity: 1, key: 'round-' + snap.round } } };
-    await f.api.refresh(); f.api.select(id);
-    if (snap.round === 2) box.querySelectorAll('button').find(b => b.textContent === '推演下一步').onclick();
-  }
-  assert.equal(box.querySelector('.river-gift').textContent, '男信物');
-  assert.match(box.querySelector('.river-review').textContent, /复核相符.*41 分/);
-  assert.match(box.querySelector('.river-advice').textContent, /第5列前排.*第3列前排.*获得 1 名伙伴.*40 分.*只走一步/);
+  const box = f.node('activities-list'), input = f.automationInput('river.reserve');
+  assert.equal(box.querySelector('.river-board').children.length, 40);
+  assert.equal(box.querySelector('.river-live').querySelectorAll('button').length, 0);
+  assert.match(box.textContent, /37 瓶.*冰冻符0 张.*火焰符5 张.*第 3 回合.*男信物.*李追远.*运行日志.*增加 41 分/);
+  f.state.respond = () => ({ river: { ...river, board: null, stamina: 0, stock: { ice: null, fire: 3 } } });
+  await f.api.live();
+  assert.equal(f.automationInput('river.reserve'), input);
+  assert.match(box.textContent, /0 瓶.*冰冻符未同步.*火焰符3 张.*当前没有进行中的对局/);
+  f.api.render();
+  assert(!box.querySelector('.river-board'));
+  assert.equal(f.state.confirmations.length, 0);
   assert(!f.state.calls.some(req => req.method === 'POST'));
 });
 
-await test('走江面板核对棋盘后本地推演，刷新后不沿用上一步的建议', async () => {
-  const f = fixture(), now = f.activities.serverNow;
-  const id = 'river:3:' + (now - 10);
-  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100,
-    taskKeys: [], automation: { key: 'activityAutomation.river', enabled: false } }];
-  const input = riverPlannerInput(riverScreens()[2], riverTestConfig, 0, 1);
-  f.activities.status = { [id]: { lines: [], boardInput: input } };
+await test('走江切换角色后丢弃上一角色的迟到战场和日志', async () => {
+  const f = fixture(), now = f.activities.serverNow, id = 'river:2:' + (now - 10);
+  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-10, endTime: now+100, taskKeys: [] }];
+  f.activities.status = { [id]: { river: { id, stamina: 12 } } };
   await f.api.refresh(); f.api.select(id);
-  const box = f.node('activities-list');
-  const advise = () => box.querySelector('.river-advice').textContent;
-  const calculate = () => box.querySelector('.river-planner').querySelectorAll('button').find(b => b.textContent.includes('推演下一步'));
-  assert.equal(box.querySelector('.river-board').children.length, 40);
-  assert.equal(advise(), '');
-  const before = f.state.calls.length;
-  const boss = () => box.querySelectorAll('.river-target').find(b => b.textContent.includes('17'));
-  boss().onclick(); assert.equal(boss().textContent,'←17');
-  calculate().onclick();
-  assert.match(advise(), /仅预演.*李追远.*第2列.*49 种/);
-  boss().onclick(); assert.equal(advise(), '');
-  calculate().onclick(); assert.equal(f.state.calls.length, before, '试算不调用游戏或后台');
-  input.stamina = 1;
-  input.battlefield.push({ name: '邪祟', hp: 6, maxHp: 20, index: 27 });
-  await f.api.refresh();
-  assert.equal(advise(), '');
-  calculate().onclick();
-  assert.match(advise(), /建议：.*第3列/);
-  assert(!f.state.calls.some(call => call.method === 'POST'));
-});
-
-await test('走江相邻回合复核后重算；移动大型目标、错误血量和跨账号刷新都有独立处理', async () => {
-  const f = fixture(), now = f.activities.serverNow, id = 'river:6:' + (now-5);
-  f.activities.activities = [{ id, name: '走江踏浪', kind: 'weekly', startTime: now-5, endTime: now+90,
-    taskKeys: [], automation: { key: 'activityAutomation.river', enabled: false } }];
-  const [a,b,c] = riverScreens();
-  const update = async snap => {
-    const stock = new Map([['打雪仗火焰符', 1], ['打雪仗冰冻符', 6]]);
-    const boardInput = riverPlannerInput({ itemUse: [], ...snap }, riverTestConfig, 2, 1, stock);
-    f.activities.status = { [id]: { lines: [], boardInput } };
-    await f.api.refresh(); f.api.select(id);
-  };
-  const box = f.node('activities-list');
-  const advice = () => box.querySelector('.river-advice').textContent;
-  const review = () => box.querySelector('.river-review').textContent;
-  const calculate = () => box.querySelector('.river-planner').querySelectorAll('button').find(b => b.textContent.includes('推演下一步')).onclick();
-  await update(a);
-  box.querySelectorAll('.river-target').find(btn => btn.textContent === '29').onclick();
-  calculate();
-  await update(a);
-  assert.match(review(), /回合尚未推进/);
-  await update(b);
-  assert.match(review(), /复核相符.*58 分.*第2列前排.*闪电优先/);
-  assert.match(advice(), /建议：/);
-  assert.match(box.textContent, /←23/);
-  let file, saved;
-  f.context.Blob = Blob;
-  f.context.URL = { createObjectURL(blob) { file = blob; return 'blob:test'; }, revokeObjectURL() {} };
-  f.context.document.body = f.node('body');
-  f.context.document.createElement = tag => Object.assign(f.node(tag), { click() { saved = this.download; } });
-  box.querySelectorAll('button').find(btn => btn.textContent === '导出两回合回放').onclick();
-  assert.match(saved, /走江回放-1-2/);
-  const json = await file.text();
-  assert.doesNotMatch(json, /merchant-a|account|scope|token|playerId|session|login/);
-  const { frames } = JSON.parse(json);
-  const model = createRiverPlanner();
-  const [first, second] = frames.map(frame => model.decode(frame.input, frame.options));
-  assert.equal(model.compare(first, second).gain, 58);
-  await update(c);
-  assert.match(review(), /复核相符.*第3列后排/);
-  assert.match(box.textContent, /←17/);
-  assert.match(advice(), /49 种/);
-  await update(a); calculate();
-  await update(b);
-  assert.match(review(), /血量/);
-  assert.equal(advice(), '', '未设置占列不能误确认上一轮结果');
-  const threat = { ...c, battlefield: [{ index: 29, name: '邪祟', hp: 200, maxHp: 200 }] };
-  await update(threat); calculate();
-  assert.match(advice(), /对第5列使用火焰符.*1 张/);
-  assert.match(box.textContent, /冰冻符 6 张/);
+  const late = deferred();
+  f.state.respond = () => late.promise;
+  const pending = f.api.live();
   f.context.current = 'merchant-b';
-  await update(threat);
-  assert.equal(review(), ''); assert.equal(advice(), '');
-  assert.match(box.textContent, /导出当前战场/);
-  assert(!f.state.calls.some(call => call.method === 'POST'));
+  late.resolve({ river: { id, stamina: 999 } });
+  await pending;
+  assert.doesNotMatch(f.node('activities-list').textContent, /999 瓶/);
 });
 
 await test('普通活动每期复用一个总开关，保存只修改所选活动且保留细项', async () => {

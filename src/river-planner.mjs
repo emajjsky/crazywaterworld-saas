@@ -27,20 +27,20 @@ export function riverPlannerInput(snapshot, config, stamina, multiplier, invento
   };
 }
 
-// 由 page.mjs 直接嵌入，和离线回放共用同一份纯函数。坐标只用于预览，不生成游戏请求。
+// 后台走棋和离线回放共用同一份纯函数。
 export function createRiverPlanner() {
   const cols = 5, rows = 6;
   const positive = n => Number.isSafeInteger(n) && n > 0;
   const role = name => ({ 男伙伴: '男', 李追远: '男', 女伙伴: '女', 秦璃: '女' })[name];
   const slot = (index, height, layout) => {
     const i = index - (layout & 1);
-    if (!Number.isInteger(index) || i < 0 || i >= cols * height) throw Error('格子索引越界，请切换编号方式。');
+    if (!Number.isInteger(index) || i < 0 || i >= cols * height) throw Error('格子索引越界，后台将重新读取战场。');
     const y = layout & 4 ? i % height : Math.floor(i / cols);
     const x = layout & 4 ? Math.floor(i / height) : i % cols;
     return (layout & 2 ? height - 1 - y : y) * cols + x;
   };
   function decode(input, { field = 0, team = 0, capacity = 2, spans = {} } = {}) {
-    if (![1, 2, 3].includes(capacity) || input.rest.length > capacity) throw Error('请核对已解锁的休息位数量。');
+    if (![1, 2, 3].includes(capacity) || input.rest.length > capacity) throw Error('休息位数量异常，后台将重新读取战场。');
     if (![field, team].every(n => Number.isInteger(n) && n >= 0 && n < 8)) throw Error('棋盘编号方式无效。');
     const types = new Map();
     for (const { partnerId, level, power, bulletCount } of input.tiers) {
@@ -56,13 +56,13 @@ export function createRiverPlanner() {
     const allies = Array(10).fill(null);
     for (const p of input.partner) {
       const i = slot(p.index, 2, team);
-      if (allies[i]) throw Error('上阵格重复，请刷新活动。');
+      if (allies[i]) throw Error('上阵格重复，后台将重新读取战场。');
       allies[i] = unit(p);
     }
     const occupied = new Set();
     const cells = input.battlefield.map(cell => {
       const i = slot(cell.index, rows, field), x = i % cols, y = Math.floor(i / cols);
-      if (occupied.has(i)) throw Error('战场格重复，请刷新活动。');
+      if (occupied.has(i)) throw Error('战场格重复，后台将重新读取战场。');
       occupied.add(i);
       // 走江回包用信物名而非画面名称，信物的 hp 和 maxHp 均可为 0。未知零血目标仍停止推演。
       const gift = cell.name === '男信物' || /密卷/.test(cell.name) ? '男'
@@ -189,7 +189,7 @@ export function createRiverPlanner() {
       const score = Math.min(...outcomes.map(o => o.score));
       const safe = outcomes.filter(o => !o.breaches.length).length;
       if (safe !== outcomes.length) {
-        // 不提前停局时，先争取存活机会，再最大化本步保底击杀分。
+        // 没有必守解时，先争取存活机会，再最大化本步保底击杀分。
         if (!fallback || safe > fallback.safe || (safe === fallback.safe && score > fallback.score)) {
           fallback = { move, safe, score, action: describe(move), safeNext: false };
         }
@@ -260,7 +260,7 @@ export function createRiverPlanner() {
     const matches = [];
     let differences = ['上阵伙伴位置或等级不符'];
     let closest = Infinity;
-    // 自动校准必须复核实际提交的那一步，不能用另一种碰巧相符的走法代替。
+    // 离线回放必须复核实际提交的那一步，不能用另一种碰巧相符的走法代替。
     for (const move of executedMove ? [executedMove] : moves(previous)) {
       for (const arrowsFirst of [false, true]) {
         const result = step(previous, move, arrowsFirst), predicted = result.next;
@@ -304,44 +304,8 @@ export function createRiverPlanner() {
     const source = rest ? input.rest : input.partner;
     const toIndex = wire(move.to);
     if (!Number.isSafeInteger(fromIndex) || fromIndex < 0 || source.filter(p => p.index === fromIndex).length !== 1
-      || toIndex === undefined) throw Error('伙伴编号不明确，请先导出当前战场。');
+      || toIndex === undefined) throw Error('伙伴编号不明确，后台将重新读取战场。');
     return { fromZone: rest ? 1 : 2, fromIndex, toIndex };
   }
-  // 网页与服务端共用实战校准范围。已有二级伙伴不等于已经验证了合成操作。
-  function batchBlock(input, options, best) {
-    if (input.multiplier !== 1 || input.cost !== 1 || input.base !== 40) return '仅支持 1 倍、每步 1 瓶和 40 基础分';
-    if (options.field !== 0 || options.team !== 0 || options.capacity !== 1 || Object.values(options.spans ?? {}).some(Boolean)) {
-      return '仅支持默认编号、单休息位和单列目标';
-    }
-    if (input.frozen || ['ice', 'fire'].some(k => input.items?.[k]?.used !== 0)) return '本局道具状态尚未验证';
-    if (input.rest.length > 1 || input.rest.some(p => p.index !== 0 || p.name !== '男伙伴' || p.level !== 1)) {
-      return '休息区仅验证过首位的一级李追远';
-    }
-    for (const p of [...input.partner, ...input.rest]) {
-      const supported = p.name === '男伙伴' ? [1, 2].includes(p.level) : p.name === '女伙伴' && p.level === 1;
-      if (!supported) return '上阵伙伴仅验证过一、二级李追远和一级秦璃';
-      const tiers = input.tiers.filter(t => t.partnerId === p.name && t.level === p.level);
-      if (tiers.length !== 1 || tiers[0].power !== p.level || tiers[0].bulletCount !== p.level) return '伙伴伤害配置已变化';
-    }
-    for (const cell of input.battlefield) {
-      if (cell.name === '男信物' && cell.hp === 0 && cell.maxHp === 0) continue;
-      if (cell.name === '大怪') return '大怪的跨列判定尚未确认';
-      if (cell.name !== '小怪') return `尚未验证目标「${cell.name}」`;
-      if (!positive(cell.maxHp) || cell.maxHp > 4 || !positive(cell.hp) || cell.hp > cell.maxHp) {
-        return `尚未验证 ${cell.maxHp} 血小怪的伤害与计分`;
-      }
-    }
-    if (!best || !best.safeNext) return '未找到连续两回合都能守住防线的走法';
-    if (!['放置', '移动', '交换'].includes(best.move.kind)) return `尚未验证${best.move.kind}操作`;
-    // 第 12～17 回合只验证了秦璃攻击单个敌人。检查换位后的实际攻击列，而非她的原列。
-    const { allies } = step(decode(input, options), best.move).next;
-    for (let x = 0; x < cols; x++) {
-      if (allies[x] && allies[x + cols]) return '同列前后排伙伴的攻击顺序尚未确认';
-      if ((allies[x] ?? allies[x + cols])?.kind !== '女') continue;
-      const targets = input.battlefield.filter(cell => cell.index % cols === x);
-      if (targets.length > 1 || targets.some(cell => cell.name !== '小怪')) return '秦璃同列多目标或信物结算尚未确认';
-    }
-    return '';
-  }
-  return { decode, moves, step, choose, compare, operation, batchBlock };
+  return { decode, moves, step, choose, compare, operation };
 }

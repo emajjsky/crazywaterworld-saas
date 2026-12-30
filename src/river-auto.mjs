@@ -1,11 +1,19 @@
 import { rewardData } from './missing-rewards.mjs';
 import { openRiverPeriod, riverId } from './river-period.mjs';
 import { createRiverPlanner, riverPlannerInput } from './river-planner.mjs';
-import { loadRiverAuto, saveRiverAuto } from './river-batch.mjs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { dataDirectory } from './usage-ledger.mjs';
+import { atomicJson, readJson } from './json-store.mjs';
+import { rememberRiver, riverBagStock, riverItems as names } from './river-live.mjs';
+
+// 沿用已有的待核对记录，重启或升级后不能重复消耗饮料和道具。
+const file = owner => path.join(dataDirectory(), 'river-replays', createHash('sha256').update(owner).digest('hex') + '-auto.json');
+export const loadRiverAuto = owner => readJson(file(owner), null);
+const saveRiverAuto = (owner, record) => atomicJson(file(owner), record, 0);
 
 const planner = createRiverPlanner();
 const valid = n => Number.isSafeInteger(n) && n >= 0;
-const names = { ice: '打雪仗冰冻符', fire: '打雪仗火焰符' };
 const wait = (reason, delay = 60000) => ({ skipped: true, reason, delay });
 
 // 大怪没有占列字段。对单格和左右延伸的合理排法做保守比较，不能盖住另一目标。
@@ -64,6 +72,13 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
   }
   const previous = loadRiverAuto(owner);
   const record = previous?.activityId === id ? previous : { activityId: id, frames: [], mode: 'auto', format: 'river-replay-v1' };
+  // 用符后的库存必须重新读取，不能把预测消耗当作真实余额。普通回合沿用上次背包快照。
+  let inventory;
+  if (Object.hasOwn(names, record.pending?.action)) {
+    try { inventory = await ask('AllItem'); } catch { inventory = null; }
+    check();
+  }
+  rememberRiver(client, id, detail, stamina, inventory === undefined ? undefined : riverBagStock(inventory));
   if (record.pending) {
     if (!advanced(record.pending, session)) return wait('上次走江操作尚未反映在战场中，后台会继续核对', 15000);
     const last = record.frames.at(-1);
@@ -101,14 +116,13 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
     const search = { variants: layouts(board), finalStep };
     let plan = planner.choose(board, search);
     if (!plan.best && plan.checked && pref.allowItems === true && (pref.ice || pref.fire)) {
-      const bag = await ask('AllItem');
+      if (inventory === undefined) inventory = await ask('AllItem');
       check();
+      const counts = riverBagStock(inventory);
+      rememberRiver(client, id, detail, stamina, counts);
       const stock = new Map();
       for (const [kind, itemId] of Object.entries(names)) {
-        const rows = bag?.items?.filter(r => r.itemId === itemId);
-        if (pref[kind] === true && !record.rejected?.items.includes(kind) && rows?.length === 1 && valid(rows[0].num)) {
-          stock.set(itemId, rows[0].num);
-        }
+        if (pref[kind] === true && !record.rejected?.items.includes(kind) && valid(counts[kind])) stock.set(itemId, counts[kind]);
       }
       input = riverPlannerInput(snapshot, config, stamina, multiplier, stock);
       board.items = input.items;
@@ -123,7 +137,6 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
       body = { itemName: names[action], column: item.column };
     } else {
       if (!plan.checked) return wait('当前战场没有可执行的合法操作');
-      if (!plan.best && pref.stopBeforeLoss) return wait('预计防线将失守，系统按设置暂停本局并定时重新推演');
       const choice = plan.best ?? plan.fallback;
       request = 'SnowballOp';
       action = 'step';
@@ -166,7 +179,7 @@ export async function runRiverAuto(client, config, { owner, enabled, getSettings
     if (frame.predicted) frame.scoreMatched = frame.predicted.gain === gain;
   }
   const note = (input ? `第 ${input.round} 回合，` : '') + label + (gain === null ? '' : `，增加 ${gain} 分`)
-    + (reply.failed ? '，本局结束' : valid(actual?.score) ? `，本局 ${actual.score} 分` : '');
+    + (reply.failed ? '，本局结束，饮料足够时自动重开' : valid(actual?.score) ? `，本局 ${actual.score} 分` : '');
   record.message = note;
   saveRiverAuto(owner, record);
   return { ok: true, note, delay: 2000 };

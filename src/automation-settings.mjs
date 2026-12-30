@@ -27,7 +27,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 87;
+export const SETTINGS_SCHEMA_VERSION = 88;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -63,7 +63,7 @@ export const DEFAULT_SETTINGS = {
   discountShop: { rules: [], fallbackCheapest: false },
   eventActions: { compassThreshold: 10, compassDrawCount: 10 },
   activityAutomation: activityAutomationDefaults,
-  river: { enabled: false, multiplier: 1, reserve: 0, allowItems: false, ice: false, fire: false, stopBeforeLoss: false },
+  river: { enabled: false, multiplier: 1, reserve: 0, allowItems: false, ice: false, fire: false },
   weeklyActivity: WEEKLY_ACTIVITY_DEFAULTS,
   weekOrder: { enabled: false, allowDiamonds: false },
   merchant: { enabled: false, fullCargoRoutes: false, autoShareIntel: false, quoteMaxAgeSeconds: 300, estimateDiscountPercent: 0, refreshWaitSeconds: 120, liquidationMinutes: 120,
@@ -377,6 +377,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'mergeOrders')) input = { ...input, homeland: { ...input.homeland, mergeOrders: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'warehouseBuffer')) input = { ...input, homeland: { ...input.homeland, warehouseBuffer: false } };
   if (plain(input?.homeland) && !Object.hasOwn(input.homeland, 'autoOrganize')) input = { ...input, homeland: { ...input.homeland, autoOrganize: false } };
+  input = migrateVersion87Settings(input);
   input = migrateVersion85Settings(migrateVersion84Settings(migrateVersion83Settings(migrateVersion82Settings(input))));
   // An already-open settings page can still submit the retired fields.
   // Ignore only these known fields; every other setting remains strict.
@@ -940,6 +941,12 @@ settingsMigrations.set(85, migrateVersion85Settings);
 // 旧账号的领奖权限不包含消耗饮料进行对局的权限。
 settingsMigrations.set(86, settings => plain(settings) && !Object.hasOwn(settings, 'river')
   ? { ...settings, river: copy(DEFAULT_SETTINGS.river) } : settings);
+function migrateVersion87Settings(settings) {
+  if (!plain(settings?.river) || !Object.hasOwn(settings.river, 'stopBeforeLoss')) return settings;
+  const { stopBeforeLoss, ...river } = settings.river;
+  return { ...settings, river };
+}
+settingsMigrations.set(87, migrateVersion87Settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {

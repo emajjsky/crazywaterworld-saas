@@ -324,7 +324,7 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
   const rivers = activities.filter(item => isRiverId(item.id));
   for (const item of rivers) await safely(item.id, async () => {
     if (rivers.length !== 1) throw Error('走江期次不唯一，暂不读取进度');
-    status[item.id] = await riverProgress(client, config, item, null, readInventory, owner);
+    status[item.id] = await riverProgress(client, config, item, null, readInventory);
   });
   for (const row of client.festivals ?? []) {
     if (isHoliday(row)) {

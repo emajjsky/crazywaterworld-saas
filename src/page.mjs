@@ -23,7 +23,6 @@ const siliconOverviewScript = readFileSync(new URL('./silicon-overview-ui.js', i
 const siliconOverviewCss = readFileSync(new URL('./silicon-overview.css', import.meta.url), 'utf8');
 const resourceFieldsScript = readFileSync(new URL('./resource-fields-ui.js', import.meta.url), 'utf8');
 const resourceFieldsCss = readFileSync(new URL('./resource-fields.css', import.meta.url), 'utf8');
-import {createRiverPlanner} from './river-planner.mjs';
 import {mapMotionPosition} from './world-map-geometry.mjs';
 const roleSelectionScript = readFileSync(new URL('./role-selection-ui.js', import.meta.url), 'utf8');
 const phoneLoginScript = readFileSync(new URL('./phone-login-ui.js', import.meta.url), 'utf8');
@@ -2650,7 +2649,6 @@ function putCell(td, spec) {
   td.textContent = spec.text || '';
 }
 
-${createRiverPlanner.toString()}
 ${activitiesScript}
 
 function table(headers, rows, mobileLayout = headers.length >= 4 ? 'table-stack' : '') {
@@ -3522,7 +3520,6 @@ function activateConsolePage(button, resource = selectedResource) {
     }
     if(target==='giftcodes')void refreshGiftCodes();
     if (target === 'activities') refreshActivities();
-    else if (riverBatch) riverBatch.stop = true;
     if (button.dataset.tab === 'stages') {refreshStages();void refreshSavedLineups();}
 }
 document.querySelectorAll('#tabs button').forEach(button => { button.onclick = () => activateConsolePage(button); });

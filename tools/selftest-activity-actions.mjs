@@ -5,7 +5,6 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { riverScreens, riverTestConfig } from './fixtures/river-screens.mjs';
-import { createRiverPlanner, riverPlannerInput } from '../src/river-planner.mjs';
 import { activityEntries, runActivity } from '../src/activities.mjs';
 import { createUsageLedger } from '../src/automation-settings.mjs';
 import { classifyLog, LOG_CATEGORIES, LOG_GROUPS } from '../src/log-categories.mjs';
@@ -438,234 +437,37 @@ try {
   assert.equal(kills, 1, '两个并发点击共享同一个队列任务');
   assert.deepEqual(session.loop.tasks, savedTasks, '手动执行不改变自动任务开关');
 
-  // 整个网页校准链路只连本地模拟客户端，不对真实角色执行任何操作。
+  // 活动页只拿当前角色的库存、战场和日志。持续查看时不允许发送新的游戏请求。
   {
     const original = game.request;
     game.riverWindow = { period: 1, startTime: initialTime - 30, endTime: initialTime + 60 };
-    const activityId = 'river:1:' + game.riverWindow.startTime;
-    const detail = { totalScore: 0, bestScore: 0, todayScore: 0, session: null };
-    let stamina = 50;
-    const writes = [];
-    game.request = async (name, body, response, timeout, beforeSend) => {
-      if (name === 'SnowballDetailRequest') return detail;
-      if (name === 'AllResourceRequest') return { list: [{ res: 7, amount: stamina }] };
+    const id = 'river:1:' + game.riverWindow.startTime;
+    let calls = 0;
+    game.request = async (name, body) => {
+      calls++;
+      if (name === 'SnowballDetailRequest') return { totalScore: 200, bestScore: 190, todayScore: 45,
+        session: { multiplier: 1, snapshot: riverScreens()[2] } };
+      if (name === 'AllResourceRequest') return { list: [{ res: 7, amount: 12 }] };
       if (name === 'BattlePassRequest' || name === 'ActivityRankRequest') return {};
-      if (name === 'AllItemRequest') return { items: [] };
-      if (name === 'SnowballStartRequest' || name === 'SnowballOpRequest') {
-        beforeSend(); writes.push([name,body]);
-        if (name === 'SnowballStartRequest') {
-          detail.session = { multiplier: 1, snapshot: { ...riverScreens()[2], rest: [{ index: 2, name: '男伙伴', level: 1 }] } };
-          return { session: detail.session };
-        }
-        detail.session.snapshot.round++;
-        return { scoreGain: 40, snapshot: detail.session.snapshot };
-      }
-      return original(name,body);
+      if (name === 'AllItemRequest') return { items: [{ itemId: '打雪仗火焰符', num: 7 }] };
+      return original(name, body);
     };
     block = null;
-    const read = async () => (await request('activities')).data.status[activityId];
-    const send = body => request('activities/river/calibrate', body);
-    const preview = (await read()).calibration;
-    assert.equal(preview.action, 'start');
-    const start = { ...preview, activityId, confirm: true };
-    assert.equal((await send({ ...start, confirm: false })).status, 400);
-    assert.equal((await send({ ...start, activityId: activityId + '0' })).status, 400);
-    assert.equal((await send({ ...start, key: '0'.repeat(64) })).status, 400);
-    stamina = 0;
-    assert.equal((await send(start)).status, 400);
-    stamina = 50;
-    assert.equal(writes.length, 0);
-    const result = await send(start);
-    assert.equal(result.status, 200, JSON.stringify(result.data));
-    assert.equal((await send(start)).status, 400);
-    assert.deepEqual(writes, [['SnowballStartRequest', { multiplier: 1 }]]);
-    const { calibration, boardInput } = await read();
-    assert.equal(calibration.action, 'step');
-    const planner = createRiverPlanner(), options = { field: 0, team: 0, capacity: 2, spans: { 14: -1 } };
-    const suggestion = planner.choose(planner.decode(boardInput, options)).best.action;
-    const step = { ...calibration, activityId, options, suggestion, confirm: true };
-    assert.equal((await send({ ...step, suggestion: '自行指定操作' })).status, 400);
-    detail.session.multiplier = 10;
-    assert.equal((await send(step)).status, 400);
-    detail.session.multiplier = 1;
-    detail.session.snapshot.score++;
-    assert.equal((await send(step)).status, 400);
-    detail.session.snapshot.score--;
-    assert.equal(writes.length, 1);
-    const moved = await send(step);
-    assert.equal(moved.status, 200, JSON.stringify(moved.data));
-    assert.equal(moved.data.gain, 40);
-    assert.deepEqual(writes[1], ['SnowballOpRequest', { fromZone: 1, fromIndex: 2, toIndex: 1 }]);
-    assert.equal((await send(step)).status, 400);
-    assert.equal(writes.length, 2);
-    // 从真实的五次操作检查单次授权边界。模拟服务器只接受对应走法，绝不连接游戏。
-    const { riverOpening, riverMidgame } = await import('./fixtures/river-screens.mjs');
-    const rounds = riverOpening();
-    const originalRequest = game.request;
-    let turn = 0;
-    detail.session.snapshot = rounds[0];
-    game.request = async (name, body, response, timeout, beforeSend) => {
-      if (name !== 'SnowballOpRequest') return originalRequest(name, body, response, timeout, beforeSend);
-      beforeSend();
-      assert.deepEqual(body, rounds[turn].operation);
-      const previous = rounds[turn++];
-      detail.session.snapshot = rounds[turn];
-      stamina--;
-      return { scoreGain: rounds[turn].score - previous.score, snapshot: rounds[turn] };
-    };
-    const initial = await read();
-    const opts = { field: 0, team: 0, capacity: 1, spans: {} };
-    const firstBatch = { activityId, key: initial.calibration.key, action: 'step', mode: 'batch', confirm: true,
-      reserve: 1, options: opts, suggestion: planner.choose(planner.decode(initial.boardInput, opts)).best.action };
-    assert.equal((await send({ ...firstBatch, reserve: stamina })).status, 400);
-    assert.equal((await send({ ...firstBatch, confirm: false })).status, 400);
-    assert.equal((await send({ ...firstBatch, mode: 'batch', action: 'start' })).status, 400);
-    assert.equal(turn, 0);
-    let next = firstBatch;
-    for (let i = 1; i <= 5; i++) {
-      const result = await send(next);
-      assert.equal(result.status, 200, JSON.stringify(result.data));
-      assert.equal(result.data.steps, i);
-      assert.equal(turn, i);
-      if (i === 5) { assert(!result.data.next); break; }
-      assert(result.data.next, JSON.stringify(result.data));
-      next = { activityId, action: 'step', confirm: true, mode: 'batch', ...result.data.next };
-    }
-    assert.equal((await send(next)).status, 400);
-    assert.equal(turn, 5);
-    const replay = (await read()).replays[0];
-    assert.equal(replay.frames.length, 6);
-    assert.deepEqual(replay.frames.map(f => f.input.score), [0, 41, 82, 122, 163, 204]);
-    assert(replay.frames.slice(0, 5).every(frame => frame.verified));
-    assert.doesNotMatch(JSON.stringify(replay), /activity-test|ticket|account|session|login|secret/);
-    const highHp = await read();
-    const probe = { ...firstBatch, key: highHp.calibration.key,
-      suggestion: planner.choose(planner.decode(highHp.boardInput, opts)).best.action };
-    const mid = riverMidgame();
-    detail.session.snapshot = mid[0];
-    const boss = await read();
-    const rejected = await send({ ...firstBatch, key: boss.calibration.key,
-      suggestion: planner.choose(planner.decode(boss.boardInput, opts)).best.action });
-    assert.equal(rejected.status, 400);
-    assert.match(rejected.data.error, /大怪/);
-    assert.equal(turn, 5);
-    // 第 13～17 回合的四步必须经 HTTP 逐步重新推演，且不能延用首步建议。
-    let roundIndex = 1;
-    detail.session.snapshot = mid[roundIndex];
-    stamina = 41;
-    game.request = async (name, body, response, timeout, beforeSend) => {
-      if (name !== 'SnowballOpRequest') return originalRequest(name, body, response, timeout, beforeSend);
-      beforeSend();
-      const prev = mid[roundIndex];
-      assert.deepEqual(body, prev.operation);
-      detail.session.snapshot = mid[++roundIndex];
-      stamina--;
-      return { scoreGain: mid[roundIndex].score - prev.score, snapshot: mid[roundIndex] };
-    };
-    const startMid = await read();
-    let current = { ...firstBatch, key: startMid.calibration.key, reserve: 37,
-      suggestion: planner.choose(planner.decode(startMid.boardInput, opts)).best.action };
-    for (let i = 1; i <= 4; i++) {
-      const result = await send(current);
-      assert.equal(result.status, 200, JSON.stringify(result.data));
-      assert.equal(result.data.steps, i);
-      if (i === 4) {
-        assert(!result.data.next); assert.match(result.data.message, /保留量/);
-      } else {
-        assert(result.data.next);
-        current = { activityId, action: 'step', confirm: true, mode: 'batch', ...result.data.next };
-      }
-    }
-    const midReplay = (await read()).replays[0];
-    assert.deepEqual(midReplay.frames.map(f => f.input.score), [499, 541, 588, 630, 670]);
-    assert(midReplay.frames.slice(0, 4).every(frame => frame.verified));
-    const { riverRecordedStep, riverReplays } = await import('../src/river-batch.mjs');
-    const { riverPreview } = await import('../src/river-progress.mjs');
-    for (const scenario of ['gain', 'unknown', 'moved', 'reply', 'reserve', 'readback', 'lost', 'single', 'changed', 'cancel']) {
-      const owner = 'batch-' + scenario;
-      const single = scenario === 'single';
-      const snapshot = structuredClone(single ? rounds[5] : rounds[0]);
-      const before = { totalScore: snapshot.score, todayScore: snapshot.score, bestScore: snapshot.score,
-        session: { snapshot, multiplier: 1 } };
-      const preview = riverPreview(owner, activityId, before, config, 10);
-      let count = 0, connected = true;
-      const fake = { riverWindow: game.riverWindow, serverClockOffsetMs: game.serverClockOffsetMs,
-        async request(name, body, response, timeout, beforeSend) {
-          if (name === 'AllResourceRequest') return { list: [{ res: 7, amount: 10 - count }] };
-          if (name === 'SnowballDetailRequest') {
-            if (count && scenario === 'readback') throw Error('模拟断线');
-            return before;
-          }
-          assert.equal(name, 'SnowballOpRequest');
-          if (scenario === 'cancel') connected = false;
-          beforeSend();
-          count++;
-          if (scenario === 'lost') throw Error('模拟回包丢失');
-          const updated = structuredClone(rounds[1]);
-          if (scenario === 'unknown') updated.battlefield[0].name = '未知目标';
-          if (scenario === 'moved') updated.partner[0].index = 3;
-          if (single) {
-            Object.assign(updated, { round: 7, score: 245, rest: [],
-              partner: [...snapshot.partner, { ...snapshot.rest[0], index: 0 }], battlefield: [{ index: 9, hp: 1, maxHp: 2, name: '小怪' }] });
-          }
-          before.session.snapshot = updated;
-          const reply = structuredClone(updated);
-          if (scenario === 'reply') reply.score++;
-          return { scoreGain: scenario === 'gain' ? 45 : 41, snapshot: reply };
-        } };
-      const req = { ...firstBatch, mode: single ? 'single' : 'batch', key: preview.key,
-        suggestion: single ? probe.suggestion : firstBatch.suggestion, reserve: scenario === 'reserve' ? 9 : 0 };
-      const invoke = payload => riverRecordedStep(fake, config, owner, payload, () => connected);
-      if (scenario === 'lost' || scenario === 'cancel') {
-        await assert.rejects(invoke(req), scenario === 'lost' ? /待核实/ : /已变化/);
-        if (scenario === 'lost') await assert.rejects(invoke(req), /已提交/);
-        assert.equal(count, scenario === 'lost' ? 1 : 0);
-        continue;
-      }
-      const result = await invoke(req);
-      if (scenario === 'changed') {
-        assert(result.next);
-        before.session.snapshot.score++;
-        await assert.rejects(invoke({ ...req, ...result.next }), /已变化/);
-        await assert.rejects(invoke({ ...req, ...result.next }), /已失效/);
-      } else {
-        assert(!result.next, scenario);
-        assert.match(result.message, ({ gain: /得分/, unknown: /未知目标/, moved: /上阵伙伴/, reply: /回读不一致/,
-          reserve: /保留量/, readback: /回读失败/, single: /复核相符/ })[scenario]);
-      }
-      assert.equal(count, 1);
-      assert.equal(riverReplays(owner, activityId)[0].frames.length, 2);
-      assert.equal(riverReplays(owner, activityId + '0').length, 0);
-      assert.equal(riverReplays('other-role', activityId).length, 0);
-    }
-    // 手动走棋不自动续步；不同次确认之间，只拼接相同棋盘，且滚动保留最近五步。
-    {
-      const owner = 'manual-series';
-      let at = 0;
-      const final = { ...rounds[5], round: 7, score: 245, rest: [],
-        partner: [...rounds[5].partner, { ...rounds[5].rest[0], index: 0 }], battlefield: [{ index: 9, hp: 1, maxHp: 2, name: '小怪' }] };
-      const sequence = [...rounds, final];
-      const state = { totalScore: 0, todayScore: 0, bestScore: 0, session: { multiplier: 1, snapshot: sequence[0] } };
-      const fake = { riverWindow: game.riverWindow, serverClockOffsetMs: game.serverClockOffsetMs,
-        async request(name) {
-          if (name === 'AllResourceRequest') return { list: [{ res: 7, amount: 50 - at }] };
-          if (name === 'SnowballDetailRequest') return state;
-          assert.equal(name, 'SnowballOpRequest');
-          const previous = state.session.snapshot;
-          state.session.snapshot = sequence[++at];
-          return { snapshot: state.session.snapshot, scoreGain: state.session.snapshot.score - previous.score };
-        } };
-      for (let i = 0; i < 6; i++) {
-        const { key } = riverPreview(owner, activityId, state, config, 50 - at);
-        const input = riverPlannerInput(sequence[i], config, 50 - at, 1);
-        const suggestion = planner.choose(planner.decode(input, opts)).best.action;
-        const result = await riverRecordedStep(fake, config, owner, { ...firstBatch, key, suggestion, mode: 'single' }, () => true);
-        assert(!result.next); assert.equal(result.steps, Math.min(5, i + 1));
-      }
-      const saved = riverReplays(owner, activityId)[0];
-      assert.deepEqual(saved.frames.map(f => f.input.round), [2, 3, 4, 5, 6, 7]);
-      assert(saved.frames.slice(0, -1).every(f => f.verified));
-    }
+    session.log.push({ t: Date.now(), level: 'info', extra: { taskKey: 'river.enabled' }, message: '走江本局结束' },
+      { t: Date.now(), level: 'info', extra: { taskKey: 'other' }, message: '无关日志' });
+    const status = (await request('activities')).data.status[id];
+    assert(!status.calibration && !status.replays);
+    assert.equal(status.river.board.round, 3);
+    assert.equal(status.river.stamina, 12);
+    assert.deepEqual(status.river.stock, { ice: 0, fire: 7 });
+    assert.deepEqual(status.river.logs.map(log => log.message), ['走江本局结束']);
+    const before = calls;
+    const live = async key => (await fetch(base + '/api/activities/river?account=activity-test&id=' + encodeURIComponent(key))).json();
+    assert.deepEqual((await live(id)).river, status.river);
+    assert.equal((await live(id + '0')).river, null);
+    const retired = await fetch(base + '/api/activities/river/calibrate?account=activity-test', { method: 'POST', body: '{}' });
+    assert(!retired.ok);
+    assert.equal(calls, before);
     delete game.riverWindow;
     game.request = original;
   }

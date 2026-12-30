@@ -1,32 +1,13 @@
 // 只读活动面板。积分档、战令及排行榜由不同的服务端状态决定，不能相互代替。
 import { automationWireId } from './automation-policy.mjs';
 import { rewardData } from './missing-rewards.mjs';
-import { createHash } from 'node:crypto';
-import { riverPlannerInput } from './river-planner.mjs';
+import { rememberRiver, riverStock } from './river-live.mjs';
 import { riverRank, riverId, openRiverPeriod } from './river-period.mjs';
 
 const valid = n => Number.isSafeInteger(n) && n >= 0;
 const number = n => valid(n) ? n.toLocaleString('zh-CN') : '未同步';
 
-// 预览只绑定所选角色、期次与战场；自然恢复的饮料不应让棋盘失效，执行时另查余额。
-export function riverPreview(owner, id, detail, config, stamina) {
-  const params = config?.tables?.SnowBallParamCfg?.data?.[0];
-  const current = detail?.session;
-  const input = current && riverPlannerInput(current.snapshot, config, undefined, current.multiplier);
-  if (!owner || !valid(detail?.totalScore) || !valid(detail?.todayScore) || !valid(detail?.bestScore)) return { reason: '走江进度未同步，请刷新战场。' };
-  if (current && !input) return { reason: '已有对局，但棋盘或伙伴配置不完整，请刷新战场。' };
-  if (current && current.multiplier !== 1) return { reason: '当前对局不是 1 倍，网页只提供推演和导出。' };
-  if (params?.actionCostStamina !== 1 || !config.tables.SnowBallPartnerCfg?.data?.length) return { reason: '无法确认单步消耗或伙伴配置，暂不能操作。' };
-  if (!valid(stamina) || stamina < 1) return { reason: '能量饮料不足或未同步，请稍后刷新。' };
-  const key = createHash('sha256').update(JSON.stringify([owner, id, detail.totalScore, detail.todayScore, detail.bestScore, input])).digest('hex');
-  // 重新加载网页时，首局已拿分但仍低于解锁线，不能直接假定已有两个休息位。
-  const threshold = params.secondRestUnlockScore;
-  const initialCapacity = current && valid(threshold) && valid(input.score) && input.rest.length <= 1
-    && Math.max(detail.totalScore, detail.bestScore, input.score) < threshold ? 1 : undefined;
-  return { key, initialCapacity, action: current ? 'step' : 'start' };
-}
-
-export async function riverProgress(client, config, event, request, readInventory, owner) {
+export async function riverProgress(client, config, event, request, readInventory) {
   const table = key => config?.tables?.[key]?.data ?? [];
   const ask = request ?? ((name, body = {}) => client.request(name + 'Request', body, name + 'Response').then(rewardData));
   const check = () => {
@@ -99,13 +80,13 @@ export async function riverProgress(client, config, event, request, readInventor
     return `${pack.price === 0 ? '免费' : '广告'}助力 ${number(count)}/${number(pack.limitCount)}`;
   }).join(' · ') || '暂无免费助力配置';
   lines.push(rewards, welfare);
-  let inventory;
-  if (!request && snapshot && readInventory && table('SnowBallItemCfg').length) {
-    try { inventory = await readInventory(); } catch { /* 库存未知时禁用救场建议，不影响战场展示。 */ }
+  let river;
+  if (!request) {
+    let inventory;
+    try { inventory = await readInventory?.(); } catch { /* 未同步不等于库存为零。 */ }
     check();
+    river = rememberRiver(client, event.id, detail, stamina, riverStock(inventory));
   }
-  const boardInput = request ? null : riverPlannerInput(snapshot, config, stamina, multiplier, inventory);
-  const calibration = !request && event.period && riverPreview(owner, event.id, detail, config, stamina);
-  return { lines, ...(calibration && { calibration }), ...(boardInput && { boardInput }), ready: ready || scoreReady, badge: '可领', hasScoreTiers: scoreTiers.length > 0,
+  return { lines, ...(river && { river }), ready: ready || scoreReady, badge: '可领', hasScoreTiers: scoreTiers.length > 0,
     progress, rewards, welfare, rank: rankText, rankKey: rank.key };
 }
